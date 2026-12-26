@@ -18,12 +18,56 @@
     background:#161b22;color:#e6edf3;font-size:11.5px;font-weight:400;cursor:pointer}
   .sub{color:#8b949e;font-size:11.5px;margin:0 0 14px}
   label{display:block;font-size:11.5px;color:#8b949e;margin:11px 0 4px}
-  input{
+  input,select{
     width:100%;padding:8px 10px;border-radius:7px;
     border:1px solid #30363d;background:#161b22;color:#e6edf3;font-size:12.5px;
     font-family:ui-monospace,SFMono-Regular,Consolas,monospace;
   }
-  input:focus{outline:none;border-color:#4f8cff}
+  select{font-family:inherit;cursor:pointer}
+  input:focus,select:focus{outline:none;border-color:#4f8cff}
+  .mode-group{
+    display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:4px;
+  }
+  .mode-option{
+    display:flex;align-items:center;gap:6px;margin:0;padding:8px 10px;
+    border:1px solid #30363d;border-radius:7px;background:#161b22;
+    color:#e6edf3;font-size:12px;cursor:pointer;
+  }
+  .mode-option input{width:auto;margin:0;padding:0;accent-color:#4f8cff}
+  .mode-option.active{border-color:#4f8cff;background:#13233a}
+  .row-head{
+    display:flex;align-items:center;justify-content:space-between;gap:8px;margin:11px 0 4px;
+  }
+  .row-head label{margin:0}
+  .btn-secondary{
+    width:auto;margin:0;padding:4px 9px;border:1px solid #30363d;border-radius:6px;
+    background:#161b22;color:#c9d1d9;font-size:11.5px;font-weight:500;cursor:pointer;
+  }
+  .btn-secondary:hover{border-color:#4f8cff;color:#fff;filter:none}
+  .btn-secondary:disabled{opacity:.55;cursor:default}
+  .hint{
+    margin-top:6px;font-size:11.5px;color:#8b949e;line-height:1.6;
+  }
+  .identity-warn{
+    margin-top:8px;padding:8px 10px;border-radius:7px;
+    border:1px solid #5c4316;background:#1f190e;color:#e3b341;
+    font-size:11.5px;line-height:1.6;
+  }
+  .confirm-box{
+    display:none;margin-top:12px;padding:10px 12px;border-radius:8px;
+    border:1px solid #9e6a03;background:#1d160b;font-size:12px;line-height:1.65;
+  }
+  .confirm-box.show{display:block}
+  .confirm-title{font-weight:600;color:#f0c674;margin-bottom:4px}
+  .confirm-target{
+    padding:6px 8px;border-radius:6px;background:#161b22;border:1px solid #30363d;
+    font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:11.5px;
+    color:#e6edf3;margin:6px 0;word-break:break-all;
+  }
+  .confirm-actions{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:10px}
+  .confirm-actions button{margin-top:0;padding:8px 10px;font-size:12.5px}
+  .btn-confirm{background:linear-gradient(180deg,#d29922,#b07d16)}
+  .btn-cancel{background:#21262d;border:1px solid #30363d;color:#c9d1d9}
   button{
     width:100%;margin-top:16px;padding:11px;border:0;border-radius:8px;
     background:linear-gradient(180deg,#4f8cff,#3d7bf0);color:#fff;
@@ -44,7 +88,7 @@
 </style>
 </head>
 <body>
-  <h1><span class="dot"></span><span data-i18n-text>Muse2API Cookie 导入</span><span id="extensionVersion" style="font-size:11px;color:#8b949e">v1.0.3</span>
+  <h1><span class="dot"></span><span data-i18n-text>Muse2API Cookie 导入</span><span id="extensionVersion" style="font-size:11px;color:#8b949e">v1.0.5</span>
     <select id="langSel" class="langsel" title="Language / 语言">
       <option value="zh">中文</option>
       <option value="en">English</option>
@@ -58,10 +102,48 @@
   <label>API Key</label>
   <input id="key" placeholder="m2a_..." spellcheck="false">
 
-  <label data-i18n-text>账号标签（可留空）</label>
-  <input id="label" placeholder="例如 muse-main" spellcheck="false">
+  <label data-i18n-text>同步模式</label>
+  <div class="mode-group" role="radiogroup">
+    <label id="modeAddWrap" class="mode-option active">
+      <input type="radio" id="modeAdd" name="syncMode" value="add" checked>
+      <span data-i18n-text>新增账号</span>
+    </label>
+    <label id="modeUpdateWrap" class="mode-option">
+      <input type="radio" id="modeUpdate" name="syncMode" value="update">
+      <span data-i18n-text>更新已有账号</span>
+    </label>
+  </div>
+
+  <div id="addSection">
+    <label data-i18n-text>账号标签（可留空）</label>
+    <input id="label" placeholder="例如 muse-main" spellcheck="false">
+  </div>
+
+  <div id="updateSection" style="display:none">
+    <div class="row-head">
+      <label for="targetAccount" data-i18n-text>目标已有账号（按标签与 ID 区分）</label>
+      <button type="button" id="refreshAccounts" class="btn-secondary" data-i18n-text>刷新列表</button>
+    </div>
+    <select id="targetAccount">
+      <option value="" data-i18n-text>请先刷新并明确选择目标账号…</option>
+    </select>
+    <div id="accountsStatus" class="hint" data-i18n-text>点击「刷新列表」从服务读取脱敏账号列表，不会自动选中。</div>
+    <div class="identity-warn" data-i18n-text>请务必核对当前浏览器窗口登录的 muse.ai 身份与所选目标一致。本扩展不会按标签猜测身份；更新仅替换 Cookie，保持原 ID、标签与管理配置不变。</div>
+    <div class="hint" data-i18n-text>本次仅核对本机账号 ID、标签与创建时间，不能验证 muse.ai 官网身份。</div>
+  </div>
 
   <button id="go" data-i18n-text>读取并导入</button>
+
+  <div id="confirmBox" class="confirm-box">
+    <div class="confirm-title" data-i18n-text>请再次确认更新目标</div>
+    <div id="confirmTarget" class="confirm-target"></div>
+    <div class="hint" data-i18n-text>确认当前窗口登录的 muse.ai 身份与该目标一致。本次操作仅更新该账号的 Cookie，保持原 ID、标签与管理配置不变；取消或失败不会新增账号。</div>
+    <div class="hint" data-i18n-text>本次仅核对本机账号 ID、标签与创建时间，不能验证 muse.ai 官网身份。</div>
+    <div class="confirm-actions">
+      <button type="button" id="confirmUpdate" class="btn-confirm" data-i18n-text>确认更新</button>
+      <button type="button" id="cancelUpdate" class="btn-cancel" data-i18n-text>取消</button>
+    </div>
+  </div>
 
   <div class="steps" data-i18n="steps">
     <b>用之前先确认两件事：</b><br>
@@ -74,7 +156,7 @@
 
   <div class="foot" data-i18n="foot">
     本扩展只做一件事：用浏览器的 <code>chrome.cookies</code> 接口读取 muse.ai 的
-    Cookie（能读到 httpOnly 的那些），POST 到你填的服务地址。
+    Cookie（能读到 httpOnly 的那些），发送到你填的服务地址（新增账号或更新你明确选中的已有账号）。
     不收集、不上传到任何第三方服务器。
   </div>
 
