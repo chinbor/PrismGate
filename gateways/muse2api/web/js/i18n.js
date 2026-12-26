@@ -432,6 +432,12 @@ const I18N_EN = {
   "会话有效；额度读取失败": "Session valid; quota read failed",
   "会话有效，可正常生成": "Session valid; generation should work",
   "已更新 cookie": "Cookies updated",
+  "更新确认缺少 expected_id，已拒绝更新且未新增账号": "Update confirmation is missing expected_id; the update was rejected and no account was added",
+  "确认目标与提交账号不一致，已拒绝更新且未新增账号": "Confirmed target does not match the submitted account; the update was rejected and no account was added",
+  "更新确认字段无效，已拒绝更新且未新增账号": "Update confirmation fields are invalid; the update was rejected and no account was added",
+  "确认目标已变化或过时，请重新选择并确认（未新增账号）": "The confirmed target changed or is stale. Select and confirm again (no account was added)",
+  "所选目标账号无效或已失效，请刷新后重试（未新增账号）": "The selected target account is invalid or missing. Refresh and retry (no account was added)",
+  "仅核对本机账号记录的 ID、标签与创建时间，未验证 muse.ai 官网身份": "Only the local account ID, label, and created time were checked; muse.ai identity was not verified",
   "已生成新 Key 并立即生效；旧 Key 已失效，请更新下游项目": "New key generated and active immediately; the old key is now invalid, please update downstream projects",
   "助手脚本缺失": "Helper script missing",
   "扩展目录缺失": "Extension directory missing",
@@ -477,7 +483,7 @@ const I18N_EN = {
 };
 /* 含富文本的块：data-i18n="key" → 英文 innerHTML（须保留原有子元素的 id/class/属性） */
 const I18N_EN_HTML = {
-  "extension-upgrade-notice": "<b>Important: manually upgrade the extension to 1.0.3</b><br>Updating the service does not update unpacked extensions. Replace files in the original folder and click Reload at <code>chrome://extensions</code> or <code>edge://extensions</code>, separately for each browser profile.<br><a href=\"/admin/extension\">Download extension 1.0.3</a>; upgrade the userscript to 1.1.2.",
+  "extension-upgrade-notice": "<b>Important: manually upgrade the extension to 1.0.5</b><br>Updating the service does not update unpacked extensions. 1.0.5 sends local target confirmation (ID / label / created time) when updating an existing account; this only checks the local target and still requires the user to verify the muse.ai website identity. If the extension was loaded from a local folder, replace files in that folder and click Reload at <code>chrome://extensions</code> or <code>edge://extensions</code>. If you download the ZIP from the admin page, unzip it to a durable folder, then either replace the originally loaded folder or load the new unpacked folder, and reload; downloading the ZIP alone does not upgrade the extension. Do this separately for each browser profile. The popup title should show <b>v1.0.5</b>.<br><a href=\"/admin/extension\">Download extension 1.0.5</a>; upgrade the userscript to 1.1.2.",
   "repo-status-desc": "Comparing your local version with the latest version in the official GitHub repository… (online upgrades keep your <code>.env</code> keys and the <code>data/</code> Account Pool and media data)",
   "auth-banner": "\n      <b>Enter your API Key first so the page can load data</b><br>\n      <span style=\"color:var(--muted)\">\n        The API Key is this service's own \"access password\". It stops other people from using your Muse account quota.\n        It is <b style=\"color:var(--text)\">not</b> your Muse password. It is a random string generated at deploy time.<br>\n        Paste to verify and use the key on this page. Click Save or press Enter to remember it in this browser.\n      </span>\n    ",
   "model-names-hint": "\n        Model names: <code>muse-spark</code> (chat/code), <code>muse-image</code> (images), <code>muse-video</code> (videos).\n        See the \"Integration Docs\" tab for full examples.\n      ",
@@ -541,6 +547,7 @@ const I18N_EN_PATTERNS = ([
   ["✗ 保活失败: (.*)", "✗ Keep-alive failed: $1"],
   ["✓ 成功保活 (\\d+) 个账号，跳过 (\\d+) 个", "✓ Kept $1 account(s) alive, skipped $2"],
   ["Cookie 已更新（(\\d+) 条）", "Cookies updated ($1)"],
+  ["Cookie 已更新（(\\d+) 条）。仅核对本机目标，未验证官网身份。", "Cookies updated ($1). Only the local target was checked; official identity was not verified."],
   ["确定删除账号「(.*)」？此操作不可撤销。", "Delete account \"$1\"? This cannot be undone."],
   ["已清空 (\\d+) 条记录", "Cleared $1 record(s)"],
   ["确定要删除媒体文件「(.*)」？此操作无法撤销。", "Delete media file \"$1\"? This cannot be undone."],

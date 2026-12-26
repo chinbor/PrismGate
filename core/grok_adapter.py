@@ -304,6 +304,8 @@ def account_summary(workspace_dir: str = "") -> dict[str, Any]:
 
 
 def _summarize_db(conn: sqlite3.Connection) -> dict[str, Any]:
+    from core.grok_billing import blocked_build_accounts
+    payment_blocks = blocked_build_accounts(conn)
     now = time.time()
     recovery_ids = {
         int(row["account_id"])
@@ -338,6 +340,7 @@ def _summarize_db(conn: sqlite3.Connection) -> dict[str, Any]:
             and str(row["auth_status"] or "") == "active"
             and not cooling
             and acc_id not in recovery_ids
+            and not (channel == "build" and acc_id in payment_blocks)
         )
         paid = _paid_billing(billing.get(acc_id)) or (
             channel == "build" and bool(row["build_super_entitled"])

@@ -16,6 +16,13 @@ def verify(path):
         if archive.testzip() is not None:
             raise ValueError("Windows ZIP CRC failure")
         names = {i.filename.replace("\\", "/").lower(): i for i in archive.infolist()}
+        extension = Path(__file__).resolve().parents[2] / "gateways/muse2api/extension"
+        for relative in ("manifest.json", "popup.js", "popup.html", "_locales/en/messages.json",
+                         "_locales/zh_CN/messages.json"):
+            entry = names["gateways/muse2api/extension/" + relative.lower()]
+            if archive.read(entry) != (extension / relative).read_bytes():
+                raise ValueError(f"Muse extension differs from checkout: {relative}")
+        print("PASS Muse extension", json.loads((extension / "manifest.json").read_bytes())["version"])
         for name in ("PrismGate.exe", "runtime/python/python.exe",
                      "gateways/AIStudio2API/aistudio2api.exe", "gateways/Gemini2API/gemini-web2api.exe",
                      "gateways/FlowMusic2API/flowmusic2api.exe", "gateways/Grok2API/grok2api.exe"):
