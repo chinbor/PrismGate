@@ -50,3 +50,13 @@ class DeliveryTests(unittest.TestCase):
         self.cli.side_effect = OSError()
         self.assertEqual(self.check(), "unconfirmed")
         self.assertIsNotNone(daily.pending(self.db, self.ticket["day"]))
+
+    def test_receipt_removes_only_confirmed_body(self):
+        tomorrow = self.now + 86400
+        other = daily.reserve(self.db, tomorrow)
+        daily.stage(self.db, other["owner"], "待补发", tomorrow)
+        self.messages("assistant", self.text)
+        self.assertEqual(self.check(), "done")
+        with daily.closing(daily.sqlite3.connect(self.db)) as conn:
+            rows = conn.execute("SELECT body,confirmed FROM outbox ORDER BY day").fetchall()
+        self.assertEqual(rows, [("", self.later), ("待补发", None)])

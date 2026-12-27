@@ -59,7 +59,9 @@ def reconcile(db, day, thread, cli, now, run=subprocess.run):
            or (anchor and m.get("runId") == anchor and (m["text"] or "").strip() == body))
            for m in messages):
         with closing(sqlite3.connect(db, timeout=10)) as conn, conn:
-            conn.execute("UPDATE outbox SET confirmed=? WHERE day=? AND marker=? AND confirmed IS NULL",
+            conn.execute("PRAGMA secure_delete=ON")
+            conn.execute("UPDATE outbox SET confirmed=?, body='' "
+                         "WHERE day=? AND marker=? AND confirmed IS NULL",
                          (now, day, marker))
             conn.execute("UPDATE runs SET done=1 WHERE day=?", (day,))
         return "done"
