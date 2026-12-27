@@ -87,7 +87,13 @@ def main():
     directory = (ROOT / command("git", "rev-parse", "--git-common-dir")).resolve()
     now = time.time()
     try:
-        state = dispatch(directory, args.thread, Path.home() / ".t3/bin/t3.cmd", now)
+        cli = Path.home() / ".t3/bin/t3.cmd"
+        state = dispatch(directory, args.thread, cli, now)
+        if state == "done" and dt.datetime.fromtimestamp(now, TAIPEI).hour >= 12:
+            from scripts.iteration import tick
+            outcome = tick(directory, args.thread, cli, now)
+            if outcome != "idle":
+                state += "/" + outcome
     except Exception as exc:
         state = "error-" + type(exc).__name__
     with (directory / "radar-windows.log").open("a", encoding="utf-8") as log:

@@ -153,6 +153,10 @@ def main():
         try:
             raw = subprocess.check_output(cmd, cwd=ROOT, timeout=600, encoding="utf-8")
             ticket["report"] = json.loads(raw)
+            if (directory / "iteration.sqlite3").exists():
+                from scripts.iteration import summary, transaction
+                with transaction(directory) as queue:
+                    ticket["report"]["iteration"] = summary(queue, time.time())
         except BaseException:
             complete(db, ticket["owner"], False)
             raise
