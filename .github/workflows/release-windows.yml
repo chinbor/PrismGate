@@ -53,7 +53,7 @@ jobs:
         shell: pwsh
         run: ./gateways/Grok2API/build.ps1
 
-      - name: Build Go gateways (Gemini2API & FlowMusic2API from source, AIStudio2API official release)
+      - name: Build Go gateways (Gemini2API & FlowMusic2API from source, AIStudio2API pinned source)
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
@@ -83,23 +83,53 @@ jobs:
           go build -trimpath -ldflags "-s -w" -o "flowmusic2api.exe" ./cmd/server
           Pop-Location
 
-          # 3. AIStudio2API (fetch official prebuilt Windows binary to avoid heavy SpiderMonkey C++ toolchain in CI)
-          $rel = Invoke-RestMethod -Uri "https://api.github.com/repos/Mag1cFall/AIStudio2API/releases/latest" -Headers @{ "User-Agent" = "PrismGate-Release" }
-          $asset = $rel.assets | Where-Object { $_.name -match "windows.*amd64.*\.zip$|windows.*x64.*\.zip$|aistudio2api.*\.exe$" } | Select-Object -First 1
-          if (-not $asset) {
-            throw "Could not find Windows asset in AIStudio2API latest release"
+      - name: Build AIStudio2API from pinned source
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $PSNativeCommandUseErrorActionPreference = $true
+          $revision = "af8df1b3970e028c197470de82f63bc15822fea9"
+          $work = Join-Path $env:RUNNER_TEMP ("aistudio-" + [guid]::NewGuid().ToString("N"))
+          $src = Join-Path $work "src"
+          $output = Join-Path $PWD "gateways/AIStudio2API/aistudio2api.exe"
+          git init -q $src
+          git -C $src fetch --depth=1 --no-tags https://github.com/Mag1cFall/AIStudio2API.git $revision
+          git -C $src checkout --detach FETCH_HEAD
+          if ((git -C $src rev-parse HEAD) -ne $revision) { throw "AIStudio2API revision mismatch" }
+
+          function Expand-VerifiedArchive($url, $digest, $dest) {
+            $archive = Join-Path $work ([IO.Path]::GetFileName($url))
+            Invoke-WebRequest -Uri $url -OutFile $archive
+            if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne $digest) {
+              throw "Unexpected archive digest for $url"
+            }
+            New-Item -ItemType Directory -Path $dest | Out-Null
+            & "$env:SystemRoot/System32/tar.exe" -xf $archive -C $dest
           }
-          $dlPath = Join-Path $env:TEMP $asset.name
-          Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $dlPath
-          if ($asset.name.EndsWith(".zip")) {
-            $extDir = Join-Path $env:TEMP "aistudio_extract"
-            if (Test-Path $extDir) { Remove-Item $extDir -Recurse -Force }
-            Expand-Archive -Path $dlPath -DestinationPath $extDir -Force
-            $exe = Get-ChildItem $extDir -Recurse -Filter "*.exe" | Select-Object -First 1
-            Copy-Item $exe.FullName "gateways/AIStudio2API/aistudio2api.exe" -Force
-          } else {
-            Copy-Item $dlPath "gateways/AIStudio2API/aistudio2api.exe" -Force
-          }
+          $llvm = Join-Path $work "llvm"
+          $sm = Join-Path $work "spidermonkey"
+          $wp = Join-Path $work "libwebp"
+          Expand-VerifiedArchive "https://github.com/mstorsjo/llvm-mingw/releases/download/20261020/llvm-mingw-20261020-ucrt-x86_64.zip" "fd5462b7f5d93b2ff981fcd3f9c7e427e47f3203c64ea91c27bcc444eebd74cd" $llvm
+          Expand-VerifiedArchive "https://github.com/Mag1cFall/firefox/releases/download/v159.0-aistudio2api.7/spidermonkey-v159.0-aistudio2api.7-windows-amd64.tar.gz" "40af87680e1db637e24e235c0aa8ab0774132a0cdea2dc8367a7f14513ba8ba8" $sm
+          Expand-VerifiedArchive "https://github.com/Mag1cFall/libwebp/releases/download/v1.6.0-aistudio2api.1/libwebp-v1.6.0-aistudio2api.1-windows-amd64.tar.gz" "ca38ca4cfae9bfe5808dbcfa11707d81efd534d723d2b7622cd32ef1114dea1d" $wp
+          $bin = Join-Path $llvm "llvm-mingw-20261020-ucrt-x86_64/bin"
+          if (!(Test-Path "$bin/x86_64-w64-mingw32-clang.exe")) { throw "Missing pinned LLVM-MinGW" }
+          $env:PATH = "$bin;$env:PATH"
+          $env:CGO_ENABLED = "1"
+          $env:CC = "x86_64-w64-mingw32-clang"
+          $env:CXX = "x86_64-w64-mingw32-clang++"
+          $env:CGO_CPPFLAGS = "-I$sm\include -I$wp\include"
+          $env:CGO_LDFLAGS = "-L$sm\lib -L$wp\lib"
+          Push-Location "$src/web"
+          npm ci --no-audit --no-fund
+          npm run build
+          Pop-Location
+          Push-Location $src
+          if (!(Test-Path "internal/webui/dist/index.html")) { throw "Missing AIStudio2API web build" }
+          go build -mod=readonly -buildvcs=true -trimpath -tags desktop,production -ldflags "-s -w -H windowsgui" -o $output ./cmd/aistudio2api
+          $metadata = go version -m $output
+          if (!($metadata -match "vcs.revision=$revision$")) { throw "Unexpected AIStudio2API binary revision" }
+          Pop-Location
           Get-Item "gateways/AIStudio2API/aistudio2api.exe","gateways/Gemini2API/gemini-web2api.exe","gateways/FlowMusic2API/flowmusic2api.exe" | Select-Object Name, Length
 
       - name: Build PrismGate.exe with PyInstaller
@@ -214,11 +244,11 @@ jobs:
 
           $zipName = "PrismGate-$ver-windows-amd64.zip"
           Compress-Archive -Path "$stage/*" -DestinationPath $zipName -Force
-          python -m tests.e2e.windows_archive $zipName --first-boot
-          if ($LASTEXITCODE) { throw 'Windows archive validation failed' }
           python -m tests.integration.grok_package_check $zipName
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $hash = (Get-FileHash $zipName -Algorithm SHA256).Hash.ToLower()
+          python -m scripts.iteration_deploy --zip $zipName --sha256 $hash --root "$env:RUNNER_TEMP/PrismGate-candidates"
+          if ($LASTEXITCODE) { throw 'Windows archive validation failed' }
           "$hash  $zipName" | Out-File -Encoding ascii "SHA256SUMS.txt"
           "ZIP_NAME=$zipName" >> $env:GITHUB_ENV
           Get-Item $zipName, "SHA256SUMS.txt" | Select-Object Name, Length
