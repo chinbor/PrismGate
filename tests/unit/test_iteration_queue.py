@@ -38,6 +38,9 @@ class Queue(unittest.TestCase):
             with self.assertRaises(ValueError):
                 move("approved", head="b"*40, proof=evidence())
             move("approved", head=HEAD, proof=evidence())
+            self.assertEqual(it.resume(db,123,self.now)["state"],"approved")
+            with self.assertRaises(ValueError):
+                it.resume(db,123,self.now+86400)
             move("merged", head=HEAD)
             it.ingest(db, self.items, self.now)
             self.assertIsNone(it.available(db, self.now))

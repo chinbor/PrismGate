@@ -164,6 +164,14 @@ def tick(directory, thread, cli, now, run=subprocess.run):
     return "dispatched"
 
 
+def resume(db, pr, now):
+    rows = db.execute("SELECT * FROM jobs WHERE pr=? AND state IN ('ci','approved') AND until>?",
+                      (pr, now)).fetchall()
+    if len(rows) != 1:
+        raise ValueError("无唯一且未过期的匹配任务")
+    return dict(rows[0])
+
+
 def main():
     sys.stdout.reconfigure(encoding="utf-8")
     parser = argparse.ArgumentParser()
@@ -182,10 +190,7 @@ def main():
         elif a.action == "claim":
             result = {"status": "idle"} if (directory / "iteration.pause").exists() else claim(db, now)
         elif a.action == "resume":
-            rows = db.execute("SELECT * FROM jobs WHERE pr=? AND state IN ('ci','approved')", (a.pr,)).fetchall()
-            if len(rows) != 1:
-                parser.error("无唯一匹配任务")
-            result = dict(rows[0])
+            result = resume(db, a.pr, now)
         else:
             result = advance(db, now, a.owner, a.action, pr=a.pr, head=a.head, proof=proof, note=a.note)
     print(json.dumps(result, ensure_ascii=False))
