@@ -55,6 +55,11 @@ def ingest(db, records, now):
         if item["state"] in ("ignored", "done", "deferred"):
             db.execute("UPDATE jobs SET state='closed',owner=NULL WHERE id=?", (key,))
             continue
+        if current and item["state"] == "verify":
+            db.execute("UPDATE jobs SET state='decision',owner=NULL,note='verify' WHERE id=?", (key,))
+            continue
+        if current and current["note"] == "verify":
+            current = None
         if current and current["fingerprint"] == fp and current["state"] != "closed":
             continue
         if current and current["state"] in ("working", "ci", "approved"):
@@ -66,6 +71,8 @@ def ingest(db, records, now):
             state = "decision"
         db.execute("INSERT OR REPLACE INTO jobs(id,fingerprint,state,priority) VALUES(?,?,?,?)",
                    (key, fp, state, int(item["state"] == "urgent")))
+        if item["state"] == "verify":
+            db.execute("UPDATE jobs SET note='verify' WHERE id=?", (key,))
         event(db, now, key, state)
 
 
@@ -99,9 +106,12 @@ def advance(db, now, owner, action, *, pr=None, head=None, proof=None, note=""):
     job = db.execute("SELECT * FROM jobs WHERE owner=?", (owner,)).fetchone()
     if not job or job["state"] not in ("working", "ci", "approved"):
         raise ValueError("任务已失效")
-    if job["state"] == "working" and job["until"] <= now:
+    if job["until"] <= now:
         raise ValueError("任务已过期")
     if action == "ci":
+        if db.execute("SELECT 1 FROM jobs WHERE pr=? AND id<>? AND state IN ('ci','approved')",
+                      (pr, job["id"])).fetchone():
+            raise ValueError("已有任务跟踪该 PR")
         if not pr or pr < 1 or not re.fullmatch("[a-f0-9]{40}", head or ""):
             raise ValueError("需要 PR 和完整提交")
     elif action == "approved":

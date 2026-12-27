@@ -11,6 +11,7 @@ def evidence():
         "head": HEAD, "base": "main", "draft": False, "mergeable": True,
         "kind": "dependency", "author": "developer", "paid": False,
         "files": ["requirements.txt", "tests/unit/test_demo.py", "tests/e2e/e2e_demo.py"],
+        "build": {"head": HEAD, "passed": True},
         "versions": [{"before": "1.1.0", "after": "1.2.0"}],
         "checks": {name: {"head": HEAD, "conclusion": "success"} for name in CHECKS},
         "review": {"head": HEAD, "reviewer": "reviewer", "approved": True, "low_risk": True},
@@ -50,3 +51,9 @@ class GateTests(unittest.TestCase):
             data[key].update(patch)
             self.assertFalse(evaluate(data, HEAD)["allow"])
         self.assertFalse(evaluate(dict(evidence(), paid=True), HEAD)["allow"])
+
+class GuardTests(unittest.TestCase):
+    def test_control_files_and_candidate(self):
+        for change in (dict(files=["docs/iteration.md"], kind="docs", versions=[]),
+                       dict(build={"head": "0"*40, "passed": True})):
+            self.assertFalse(evaluate(dict(evidence(), **change), HEAD)["allow"])

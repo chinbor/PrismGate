@@ -11,9 +11,9 @@
 ## 开发、验证、合并
 
 4. 先验证能复现，限定为明确需求、普通缺陷、文档、测试、兼容补丁或依赖小版本。通过 T3 delegate_task 的 isolation=worktree 派开发任务，基于与最新 origin/main 一致的干净提交；若父级落后或分叉，要求子任务仅在独立且干净的工作树从 origin/main 新建功能分支，禁止重置。开发者不得合并。外部 PR 先只读审查，未经审查的代码不能在有凭据的环境执行。子任务传递源码范围、复现条件与验收标准，不传凭据。禁止修改自动化规则绕过门禁。
-5. 按 AGENTS.md 补单元及 E2E，执行 python scripts/check.py --e2e、对应上游回归和编译。改到网关或构建时对可信分支手动触发 release-windows.yml，核实构建运行的 head_sha 与 PR 一致、候选包通过解压、独立启动、127.0.0.1 直连和关停，失败保留旧候选。禁止打标签、发布、替换生产程序、调用计费接口。仅在实际验收后随同一 PR 更新上游基线和构建锁，变更后重新验证。
+5. 按 AGENTS.md 补单元及 E2E，执行 python scripts/check.py --e2e、对应上游回归和编译。改到网关、requirements.txt 或构建时对可信分支手动触发 release-windows.yml，核实构建运行的 head_sha 与 PR 一致、候选包通过解压、独立启动、127.0.0.1 直连和关停，失败保留旧候选。禁止打标签、发布、替换生产程序、调用计费接口。仅在实际验收后随同一 PR 更新上游基线和构建锁，变更后重新验证。
 6. 使用 T3 PR 工具创建或接续 PR。运行 python -m scripts.iteration ci --owner OWNER --pr NUMBER --head SHA。由独立 reviewer 阅读同一 SHA 全部改动与测试，核查安全、回归、测试有效性和风险。用 watch_pull_request 等待必过检查。收到 PR 更新后运行 python -m scripts.iteration resume --pr NUMBER，核实当前 SHA、分支和状态。失败时用 retry 记录原因，下一轮修复原分支，第三轮失败自动阻断。不得反复重跑规避失败。
-7. 仅父调度器根据实时 PR 工具、独立 reviewer 与测试输出构造 JSON，格式见 tests/unit/test_iteration_gate.py 的 evidence()。files 必须包含全部旧名与新名，versions 包含全部实际变更。证据缺失、截断、存在冲突或任何异议均不允许合并。用 UTF-8 标准输入执行 python -m scripts.iteration approved --owner OWNER --head SHA。门禁通过后重新获取当前 SHA 和三项检查，使用带预期 SHA 的合并操作，禁止绕过保护。若工具不支持锁定 SHA，转 decision。确认已合并后才执行 python -m scripts.iteration merged --owner OWNER --head SHA --note "PR 与验收结果"。不是低风险则汇总待决，不擅自扩大授权。
+7. 仅父调度器根据实时 PR 工具、独立 reviewer 与测试输出构造 JSON，格式见 tests/unit/test_iteration_gate.py 的 evidence()。files 必须包含全部旧名与新名，versions 包含全部实际变更。网关和依赖还需 build 字段，包含同一 head 与 passed=true。证据缺失、截断、存在冲突或任何异议均不允许合并。用 UTF-8 标准输入执行 python -m scripts.iteration approved --owner OWNER --head SHA。门禁通过后重新获取当前 SHA 和三项检查，使用带预期 SHA 的合并操作，禁止绕过保护。若工具不支持锁定 SHA，转 decision。确认已合并后才执行 python -m scripts.iteration merged --owner OWNER --head SHA --note "PR 与验收结果"。不是低风险则汇总待决，不擅自扩大授权。
 8. 日报按 report.iteration 汇总合并、在途、失败、剩余额度和待决，区分候选包验收和正式上线。不另发重复日报。正常完成保留简短结果；仅需用户决策时提问。
 
 ## 运行边界

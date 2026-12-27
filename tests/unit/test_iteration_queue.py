@@ -51,3 +51,16 @@ class Queue(unittest.TestCase):
                 it.advance(db, self.now, it.claim(db, self.now)["owner"], "dismissed")
             self.assertIsNone(it.available(db, self.now))
             self.assertIsNotNone(it.available(db, self.now+86400))
+
+    def test_stale_ci_and_duplicate_pr(self):
+        with it.transaction(self.root) as db:
+            it.ingest(db, dict.fromkeys(["issues/1","issues/2"], self.items["issues/1"]), self.now)
+            owner = it.claim(db, self.now)["owner"]
+            it.advance(db,self.now,owner,"ci",pr=5,head=HEAD)
+            with self.assertRaises(ValueError):
+                it.advance(db,self.now,it.claim(db,self.now)["owner"],"ci",pr=5,head=HEAD)
+            with self.assertRaises(ValueError):
+                it.advance(db,self.now+86400,owner,"approved",proof=evidence(),head=HEAD)
+            self.items["issues/1"]["state"]="verify"
+            it.ingest(db,self.items,self.now)
+            self.assertEqual(it.summary(db,self.now)["jobs"][0]["state"],"decision")

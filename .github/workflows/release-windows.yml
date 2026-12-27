@@ -244,11 +244,11 @@ jobs:
 
           $zipName = "PrismGate-$ver-windows-amd64.zip"
           Compress-Archive -Path "$stage/*" -DestinationPath $zipName -Force
+          python -m tests.integration.grok_package_check $zipName
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $hash = (Get-FileHash $zipName -Algorithm SHA256).Hash.ToLower()
           python -m scripts.iteration_deploy --zip $zipName --sha256 $hash --root "$env:RUNNER_TEMP/PrismGate-candidates"
           if ($LASTEXITCODE) { throw 'Windows archive validation failed' }
-          python -m tests.integration.grok_package_check $zipName
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           "$hash  $zipName" | Out-File -Encoding ascii "SHA256SUMS.txt"
           "ZIP_NAME=$zipName" >> $env:GITHUB_ENV
           Get-Item $zipName, "SHA256SUMS.txt" | Select-Object Name, Length

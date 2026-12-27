@@ -25,7 +25,8 @@ def names(value):
 
 
 def allowed_path(path, kind):
-    if (not re.fullmatch(r"[\w./-]+", path)
+    if (path.casefold() in {"docs/iteration.md","docs/daily-triage-prompt.md","docs/radar-windows.md"}
+            or not re.fullmatch(r"[\w./-]+", path)
             or any(not part or part.startswith(".") or part.endswith(".") for part in path.split("/"))
             or SENSITIVE.search(path)):
         return False
@@ -85,6 +86,10 @@ def evaluate(data, head):
                 or not names(files) or not any(f.startswith("tests/unit/") for f in files)
                 or not any(f.startswith("tests/e2e/") for f in files)))):
         reasons.append("tests")
+    if names(files) and any(f.startswith("gateways/") or f == "requirements.txt" for f in files):
+        build = data.get("build")
+        if not isinstance(build, dict) or build.get("head") != head or build.get("passed") is not True:
+            reasons.append("candidate")
     versions = data.get("versions")
     if (not isinstance(versions, list) or bool(versions) != (kind in ("dependency", "patch"))
             or not all(version_ok(v, kind) for v in versions)):
