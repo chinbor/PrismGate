@@ -1399,7 +1399,7 @@
       web_id: String(src.web_id || (src.provider === 'web' ? src.id : '') || ''),
       build_id: String(src.build_id || (src.provider === 'build' ? src.id : '') || ''),
       web_ready: src.web_ready !== false && !!(src.web_id || src.provider === 'web'),
-      build_ready: !!src.build_ready || src.provider === 'build',
+      build_ready: typeof src.build_ready === 'boolean' ? src.build_ready : src.provider === 'build',
       providers: Array.isArray(src.providers) ? src.providers.map(String) : [normalizeGrokProvider(src.provider) || 'web'],
     };
   }
@@ -1539,7 +1539,7 @@
       const healText = !loggedIn ? '登录后可自动续登' : (acc.has_profile ? '失效后自动续登' : '已登录，独立续登环境待补齐');
       const channelText = [
         acc.web_ready ? 'Web 已接入' : 'Web 待登录',
-        acc.build_ready ? 'Build 已同步' : 'Build 待同步',
+        acc.build_id ? 'Build 已同步' : 'Build 待同步',
       ].join(' · ');
       return `
         <div class="pg-acc-card grok-acc-card" data-grok-account-id="${id}" data-grok-provider="${esc(acc.provider)}" data-grok-enabled="${acc.enabled ? '1' : '0'}" data-grok-reauth="${acc.needs_reauth ? '1' : '0'}">
@@ -1548,14 +1548,14 @@
               <strong class="pg-acc-email">${esc(acc.label)}</strong>
               ${acc.plan ? `<span class="pg-badge pg-badge-run">${esc(acc.plan)}</span>` : ''}
               <span class="pg-badge ${acc.web_ready ? 'pg-badge-ok' : 'pg-badge-warn'}">${acc.web_ready ? 'Web' : 'Web 待登录'}</span>
-              <span class="pg-badge ${acc.build_ready ? 'pg-badge-ok' : 'pg-badge-warn'}">${acc.build_ready ? 'Build' : 'Build 待同步'}</span>
+              <span class="pg-badge ${acc.build_ready ? 'pg-badge-ok' : 'pg-badge-warn'}">${acc.build_ready ? 'Build' : (acc.build_id ? 'Build 待处理' : 'Build 待同步')}</span>
               ${acc.enabled ? '' : '<span class="pg-badge pg-badge-muted">已停用</span>'}
               ${acc.needs_reauth ? `<span class="pg-badge ${meta.cls}">${esc(meta.text)}</span>` : ''}
               ${acc.browser_open ? '<span class="pg-badge pg-badge-run">登录窗口已开</span>' : ''}
             </div>
             <div class="pg-acc-actions">
               <button type="button" class="btn btn-sm${loggedIn ? '' : ' btn-primary'}" data-pg-grok-action="web-login-start" data-grok-id="${esc(loginId)}">${esc(loginLabel)}</button>
-              ${acc.build_ready ? '' : `<button type="button" class="btn btn-sm btn-primary" data-pg-grok-action="build-sync" data-grok-id="${esc(loginId || id)}">补齐 Build</button>`}
+              ${acc.build_id ? '' : `<button type="button" class="btn btn-sm btn-primary" data-pg-grok-action="build-sync" data-grok-id="${esc(loginId || id)}">补齐 Build</button>`}
               <button type="button" class="btn btn-sm" data-pg-grok-action="refresh" data-grok-id="${id}">刷新</button>
               <button type="button" class="btn btn-sm" data-pg-grok-action="toggle" data-grok-id="${id}" data-grok-enabled="${acc.enabled ? '0' : '1'}">${acc.enabled ? '停用' : '启用'}</button>
               <button type="button" class="btn btn-sm btn-danger" data-pg-grok-action="delete" data-grok-id="${id}" data-grok-label="${esc(acc.label)}">删除</button>
@@ -1568,7 +1568,7 @@
               <div class="pg-gw-msg">${esc(acc.web_quota || acc.quota || '额度未同步')}</div>
             </div>
             <div class="pg-gw-row grok-channel-row">
-              <div class="pg-gw-name">Build<span class="pg-gw-live">${acc.build_ready ? '已同步' : '待同步'}</span></div>
+              <div class="pg-gw-name">Build<span class="pg-gw-live">${acc.build_id ? '已同步' : '待同步'}</span></div>
               <span class="pg-badge ${acc.build_ready ? 'pg-badge-ok' : 'pg-badge-warn'}">${acc.build_ready ? '可用' : '待处理'}</span>
               <div class="pg-gw-msg">${esc(acc.build_quota || '额度未同步')}</div>
             </div>

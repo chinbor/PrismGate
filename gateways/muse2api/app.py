@@ -2885,6 +2885,42 @@ async def relogin_account(aid: str, _=Depends(auth)):
     return await test_account(aid, _)
 
 
+_COOKIE_UPDATE_CONFIRM_KEYS = ("expected_id", "expected_label", "expected_created_at")
+_LOCAL_TARGET_NOTE = "仅核对本机账号记录的 ID、标签与创建时间，未验证 muse.ai 官网身份"
+
+
+def _cookie_update_confirm_requested(payload: dict) -> bool:
+    return any(key in payload for key in _COOKIE_UPDATE_CONFIRM_KEYS)
+
+
+def _require_local_update_target(aid: str, payload: dict, acc: dict) -> None:
+    """Bind a confirmed local account record to the submit path.
+
+    This is not official Muse identity verification. There is no stored
+    immutable muse.ai user id in the management metadata.
+    """
+    if not _cookie_update_confirm_requested(payload):
+        return
+    expected_id = payload.get("expected_id")
+    if not isinstance(expected_id, str) or not expected_id.strip():
+        raise HTTPException(400, "更新确认缺少 expected_id，已拒绝更新且未新增账号")
+    if expected_id.strip() != aid:
+        raise HTTPException(409, "确认目标与提交账号不一致，已拒绝更新且未新增账号")
+    if "expected_label" in payload:
+        expected_label = payload.get("expected_label")
+        if not isinstance(expected_label, str):
+            raise HTTPException(400, "更新确认字段无效，已拒绝更新且未新增账号")
+        if expected_label != str(acc.get("label") or ""):
+            raise HTTPException(409, "确认目标已变化或过时，请重新选择并确认（未新增账号）")
+    if "expected_created_at" in payload and payload.get("expected_created_at") is not None:
+        try:
+            expected_created_at = int(payload.get("expected_created_at"))
+        except (TypeError, ValueError):
+            raise HTTPException(400, "更新确认字段无效，已拒绝更新且未新增账号") from None
+        if int(acc.get("created_at") or 0) != expected_created_at:
+            raise HTTPException(409, "确认目标已变化或过时，请重新选择并确认（未新增账号）")
+
+
 @app.post("/admin/accounts/{aid}/cookies")
 def update_cookies(aid: str, payload: dict = Body(...), _=Depends(auth)):
     """更新某个账号的 cookie（用于会话过期后补新 cookie）。"""
@@ -2897,14 +2933,23 @@ def update_cookies(aid: str, payload: dict = Body(...), _=Depends(auth)):
            if _pos(v)}
     # 补入的是「全新会话」的 cookie，有效期估算锚点必须重置到当下，
     # 否则会沿用旧会话的锚点，把剩余天数算少。
-    acc = store.update_account(aid, cookies=cookies, ok=None,
-                               note="已更新 cookie",
-                               expiry_anchor=int(time.time()),
-                               cookies_exp=exp or None)
-    if not acc:
-        raise HTTPException(404, "账号不存在")
-    return {"ok": True, "id": aid, "cookie_count": len(cookies),
-            "expires_at": acc.get("expires_at")}
+    with ACCOUNT_POOL.cond:
+        current = store.get_account(aid)
+        if not current:
+            raise HTTPException(404, "账号不存在")
+        _require_local_update_target(aid, payload, current)
+        acc = store.update_account(aid, cookies=cookies, ok=None,
+                                   note="已更新 cookie",
+                                   expiry_anchor=int(time.time()),
+                                   cookies_exp=exp or None)
+        if not acc:
+            raise HTTPException(404, "账号不存在")
+        return {"ok": True, "id": aid, "cookie_count": len(cookies),
+                "expires_at": acc.get("expires_at"),
+                "label": acc.get("label") or "",
+                "created_at": acc.get("created_at"),
+                "identity_check": "local_target_only",
+                "identity_note": _LOCAL_TARGET_NOTE}
 
 
 @app.post("/admin/relogin")

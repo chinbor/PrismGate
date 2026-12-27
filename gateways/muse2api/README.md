@@ -321,21 +321,25 @@ Extension 1.0.3 requires a manual reload in every browser profile. Update checks
 
 ## 🧩 账号导入（Chrome 扩展 / 油猴脚本）
 
-> **v1.6.6 用户请务必手动升级插件：Chrome/Edge 扩展最低 1.0.2，油猴脚本最低 1.1.2。**
-> 服务端更新不会自动替换已加载的扩展。下载本 Release 的 ZIP，覆盖原扩展目录文件，在 chrome://extensions / edge://extensions 点击“重新加载”；不同个人资料分别升级。弹窗标题旁应显示 **v1.0.2**。
-> [下载扩展 1.0.2](https://github.com/czg86389-hub/muse2api/releases/download/v1.6.6/muse2api-chrome-extension-v1.6.6.zip)。只有 hatch_sess 是导入必要项；hatch_vml 和 hatch_gw 缺失不能据此判定未登录。重新导入后再点击账号“测试”。
+> **当前内置插件版本：Chrome/Edge 扩展 1.0.5，油猴脚本 1.1.2（请务必手动升级旧版扩展）。**
+> 服务端更新不会自动替换已加载的扩展。1.0.5 在更新已有账号时提交本机目标确认字段，仅核对本机 ID / 标签 / 创建时间，仍需用户自行核对 muse.ai 官网身份。旧版扩展（含 1.0.4）不传这些字段时，服务端仍按原路径更新，保持兼容。
+> **本地目录重载**：若浏览器已从某个本地 `extension/` 目录加载，覆盖该目录文件后到 `chrome://extensions` / `edge://extensions` 点击「重新加载」。
+> **下载 ZIP 安装**：从本实例管理页 `/admin/extension` 下载 `muse2api-extension.zip` 后必须解压到固定目录；若覆盖的是原先已加载的目录，再点「重新加载」；若解压到新目录，需重新「加载已解压的扩展程序」并移除旧扩展，避免两套并存。只下载 ZIP、不替换已加载文件并重新加载，不会完成升级。不同浏览器个人资料需分别升级。弹窗标题旁应显示 **v1.0.5**。
+> 只有 `hatch_sess` 是必要项；`hatch_vml` 和 `hatch_gw` 缺失不能据此判定未登录。导入或更新后再到管理页点击账号「测试」。（注：早期 v1.6.6 最低要求为扩展 1.0.2 / 油猴脚本 1.1.2。）
 >
-> **Manual extension upgrade required:** extension 1.0.2+ / userscript 1.1.2+. A server update does not upgrade unpacked extensions. Replace files in the original folder and click Reload, separately for every browser profile.
+> **Manual extension upgrade required:** bundled extension **1.0.5** / userscript **1.1.2**. A server update does not upgrade unpacked extensions. 1.0.5 sends local target confirmation on existing-account updates; this only checks local ID/label/created time and still requires the user to verify the muse.ai website identity. Reloading a local folder and installing from the downloaded ZIP are different: replace files in the already loaded folder and click Reload, or unzip the ZIP to a durable folder and load/reload that folder. Downloading the ZIP alone does not upgrade the extension.
 
 
-### 方式 A：Chrome / Edge 扩展
-项目内置了专用 Chrome 导号扩展（目录位于 `extension/`），告别复杂的 F12 Cookie 提取：
+### 方式 A：Chrome / Edge 扩展（v1.0.5）
+项目内置了专用 Chrome / Edge 导号扩展（目录位于 `extension/`），告别复杂的 F12 Cookie 提取，支持 **「新增账号」** 与 **「更新已有账号」** 两种模式：
 
-1. 打开 Chrome / Edge 浏览器，访问 `chrome://extensions`，开启右上角的 **「开发者模式」**。
-2. 点击 **「加载已解压的扩展程序」**，选择本项目中的 `extension` 目录。
-3. 在该浏览器中登录 [muse.ai](https://muse.ai/) 至聊天主界面。
+1. 打开 Chrome / Edge 浏览器，访问 `chrome://extensions`（或 `edge://extensions`），开启 **「开发者模式 / 开发人员模式」**。
+2. 点击 **「加载已解压的扩展程序」**，选择本项目中的 `extension` 目录（从旧版升级时，覆盖原目录后在扩展管理页点「重新加载」，确认标题旁显示 `v1.0.5`）。
+3. 在该浏览器中登录 [muse.ai](https://muse.ai/) 至聊天主界面（无痕/InPrivate 窗口使用前需在扩展详情中开启「允许在无痕模式下运行」）。
 4. 点击浏览器右上角插件图标，填入你的服务地址（例如 `http://1.2.3.4:18610`）和 `MUSE2API_KEY`。
-5. 点击 **「读取并导入」**，秒级同步入库！
+5. 选择同步模式并执行：
+   - **新增账号（默认）**：可选填账号标签，点击 **「读取并导入」** 同步入库。
+   - **更新已有账号**：点击 **「刷新列表」** 拉取脱敏目标列表（按「标签 + ID」区分同名账号，不自动选中、不按标签猜测身份）→ 自行核对当前窗口登录的 `muse.ai` 身份与目标一致后明确选中目标 → 点击 **「读取并更新所选账号」** 并在二次确认区点 **「确认更新」**。1.0.5 会把确认时的本机 ID / 标签 / 创建时间随更新提交；这只核对本机目标，不能验证官网身份。更新仅替换该账号的 Cookie，保持原 ID、标签与管理配置不变；取消、目标失效（HTTP 404）、确认过时（HTTP 409）或失败绝不回退新增账号。
 
 ### 方式 B：Tampermonkey 油猴脚本（跨浏览器免安装扩展）
 对于不想开启开发者模式或使用 Firefox / Safari 的用户，推荐直接使用油猴脚本一键安装：

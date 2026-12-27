@@ -749,7 +749,7 @@
 
   <div class="notice-card" id="extensionUpgradeNotice" role="note">
     <span class="notice-ic" aria-hidden="true">⚠️</span>
-    <div class="notice-body" data-i18n="extension-upgrade-notice"><b>重要：请手动升级浏览器插件至 1.0.3</b><br>更新服务不会自动升级已加载的扩展。下载新包，替换原扩展目录文件，再到 <code>chrome://extensions</code> 或 <code>edge://extensions</code> 点击“重新加载”。不同浏览器个人资料需分别升级。<br><a href="/admin/extension">下载扩展 1.0.3</a>；油猴用户请升级脚本至 1.1.2。</div>
+    <div class="notice-body" data-i18n="extension-upgrade-notice"><b>重要：请手动升级浏览器插件至 1.0.5</b><br>更新服务不会自动升级已加载的扩展。1.0.5 在更新已有账号时提交本机目标确认（ID / 标签 / 创建时间），仅核对本机目标，仍需用户自行核对 muse.ai 官网身份。若扩展已从本地目录加载：覆盖该目录文件后到 <code>chrome://extensions</code> 或 <code>edge://extensions</code> 点击“重新加载”。若从管理页下载 ZIP：先解压到固定目录，再覆盖原已加载目录或重新“加载已解压的扩展程序”，然后重新加载；只下载 ZIP 不会自动升级。不同浏览器个人资料需分别升级。弹窗标题旁应显示 <b>v1.0.5</b>。<br><a href="/admin/extension">下载扩展 1.0.5</a>；油猴用户请升级脚本至 1.1.2。</div>
     <button class="notice-close" type="button" aria-label="关闭提示" onclick="this.parentElement.style.display='none'">×</button>
   </div>
 
@@ -1387,7 +1387,7 @@ t = requests.post(<span class="s">"BASE/v1/videos"</span>, json={<span class="s"
           <tr><td class="mono">DELETE</td><td class="mono">/admin/accounts/{id}</td><td>删除账号</td></tr>
           <tr><td class="mono">POST</td><td class="mono">/admin/accounts/{id}/test</td><td>真实校验会话有效性（顺带刷新额度）</td></tr>
           <tr><td class="mono">POST</td><td class="mono">/admin/accounts/{id}/quota</td><td>实时读取该账号剩余额度</td></tr>
-          <tr><td class="mono">POST</td><td class="mono">/admin/accounts/{id}/cookies</td><td>更新该账号 cookie</td></tr>
+          <tr><td class="mono">POST</td><td class="mono">/admin/accounts/{id}/cookies</td><td>更新该账号 cookie（可附带 expected_id / expected_label / expected_created_at 做本机目标核对；失败不会新增账号）</td></tr>
           <tr><td class="mono">GET</td><td class="mono">/admin/tasks</td><td>任务记录</td></tr>
           <tr><td class="mono">GET</td><td class="mono">/admin/media</td><td>媒体库列表</td></tr>
           <tr><td class="mono">POST</td><td class="mono">/admin/media/delete</td><td>批量删除媒体文件</td></tr>
@@ -1994,6 +1994,12 @@ const I18N_EN = {
   "会话有效；额度读取失败": "Session valid; quota read failed",
   "会话有效，可正常生成": "Session valid; generation should work",
   "已更新 cookie": "Cookies updated",
+  "更新确认缺少 expected_id，已拒绝更新且未新增账号": "Update confirmation is missing expected_id; the update was rejected and no account was added",
+  "确认目标与提交账号不一致，已拒绝更新且未新增账号": "Confirmed target does not match the submitted account; the update was rejected and no account was added",
+  "更新确认字段无效，已拒绝更新且未新增账号": "Update confirmation fields are invalid; the update was rejected and no account was added",
+  "确认目标已变化或过时，请重新选择并确认（未新增账号）": "The confirmed target changed or is stale. Select and confirm again (no account was added)",
+  "所选目标账号无效或已失效，请刷新后重试（未新增账号）": "The selected target account is invalid or missing. Refresh and retry (no account was added)",
+  "仅核对本机账号记录的 ID、标签与创建时间，未验证 muse.ai 官网身份": "Only the local account ID, label, and created time were checked; muse.ai identity was not verified",
   "已生成新 Key 并立即生效；旧 Key 已失效，请更新下游项目": "New key generated and active immediately; the old key is now invalid, please update downstream projects",
   "助手脚本缺失": "Helper script missing",
   "扩展目录缺失": "Extension directory missing",
@@ -2039,7 +2045,7 @@ const I18N_EN = {
 };
 /* 含富文本的块：data-i18n="key" → 英文 innerHTML（须保留原有子元素的 id/class/属性） */
 const I18N_EN_HTML = {
-  "extension-upgrade-notice": "<b>Important: manually upgrade the extension to 1.0.3</b><br>Updating the service does not update unpacked extensions. Replace files in the original folder and click Reload at <code>chrome://extensions</code> or <code>edge://extensions</code>, separately for each browser profile.<br><a href=\"/admin/extension\">Download extension 1.0.3</a>; upgrade the userscript to 1.1.2.",
+  "extension-upgrade-notice": "<b>Important: manually upgrade the extension to 1.0.5</b><br>Updating the service does not update unpacked extensions. 1.0.5 sends local target confirmation (ID / label / created time) when updating an existing account; this only checks the local target and still requires the user to verify the muse.ai website identity. If the extension was loaded from a local folder, replace files in that folder and click Reload at <code>chrome://extensions</code> or <code>edge://extensions</code>. If you download the ZIP from the admin page, unzip it to a durable folder, then either replace the originally loaded folder or load the new unpacked folder, and reload; downloading the ZIP alone does not upgrade the extension. Do this separately for each browser profile. The popup title should show <b>v1.0.5</b>.<br><a href=\"/admin/extension\">Download extension 1.0.5</a>; upgrade the userscript to 1.1.2.",
   "repo-status-desc": "Comparing your local version with the latest version in the official GitHub repository… (online upgrades keep your <code>.env</code> keys and the <code>data/</code> Account Pool and media data)",
   "auth-banner": "\n      <b>Enter your API Key first so the page can load data</b><br>\n      <span style=\"color:var(--muted)\">\n        The API Key is this service's own \"access password\". It stops other people from using your Muse account quota.\n        It is <b style=\"color:var(--text)\">not</b> your Muse password. It is a random string generated at deploy time.<br>\n        Paste to verify and use the key on this page. Click Save or press Enter to remember it in this browser.\n      </span>\n    ",
   "model-names-hint": "\n        Model names: <code>muse-spark</code> (chat/code), <code>muse-image</code> (images), <code>muse-video</code> (videos).\n        See the \"Integration Docs\" tab for full examples.\n      ",
@@ -2103,6 +2109,7 @@ const I18N_EN_PATTERNS = ([
   ["✗ 保活失败: (.*)", "✗ Keep-alive failed: $1"],
   ["✓ 成功保活 (\\d+) 个账号，跳过 (\\d+) 个", "✓ Kept $1 account(s) alive, skipped $2"],
   ["Cookie 已更新（(\\d+) 条）", "Cookies updated ($1)"],
+  ["Cookie 已更新（(\\d+) 条）。仅核对本机目标，未验证官网身份。", "Cookies updated ($1). Only the local target was checked; official identity was not verified."],
   ["确定删除账号「(.*)」？此操作不可撤销。", "Delete account \"$1\"? This cannot be undone."],
   ["已清空 (\\d+) 条记录", "Cleared $1 record(s)"],
   ["确定要删除媒体文件「(.*)」？此操作无法撤销。", "Delete media file \"$1\"? This cannot be undone."],
@@ -2918,11 +2925,29 @@ async function renameAcc(id, old){
 }
 
 async function updateCookies(id){
+  const current = accounts.find((a) => a.id === id);
+  if (!current){
+    toast('所选目标账号无效或已失效，请刷新后重试（未新增账号）', 'bad');
+    return;
+  }
   const v = prompt('粘贴该账号最新的 Cookie 字符串：');
   if (!v || !v.trim()) return;
+  const latest = accounts.find((a) => a.id === id);
+  if (!latest || latest.id !== current.id
+      || String(latest.label || '') !== String(current.label || '')
+      || Number(latest.created_at || 0) !== Number(current.created_at || 0)){
+    toast('确认目标已变化或过时，请重新选择并确认（未新增账号）', 'bad');
+    return;
+  }
   try{
-    const r = await api(`/admin/accounts/${id}/cookies`, {method:'POST', body: JSON.stringify({cookie_header: v.trim()})});
-    toast(`Cookie 已更新（${r.cookie_count} 条）`, 'ok'); loadPool();
+    const body = {
+      cookie_header: v.trim(),
+      expected_id: latest.id,
+      expected_label: latest.label || '',
+    };
+    if (latest.created_at) body.expected_created_at = latest.created_at;
+    const r = await api(`/admin/accounts/${id}/cookies`, {method:'POST', body: JSON.stringify(body)});
+    toast(`Cookie 已更新（${r.cookie_count} 条）。仅核对本机目标，未验证官网身份。`, 'ok'); loadPool();
   }catch(e){ toast('更新失败：' + e.message, 'bad'); }
 }
 

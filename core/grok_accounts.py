@@ -188,6 +188,8 @@ def _enrich_grouped_accounts(accounts: list[dict[str, Any]]) -> list[dict[str, A
     conn = None
     try:
         conn = _connect_ro(path)
+        from core.grok_billing import blocked_build_accounts, apply_build_status
+        payment_blocks = blocked_build_accounts(conn)
         windows: dict[str, list[str]] = {}
         for row in conn.execute(
             "SELECT account_id, mode, remaining, total FROM account_quota_windows ORDER BY account_id, mode"
@@ -268,6 +270,7 @@ def _enrich_grouped_accounts(accounts: list[dict[str, Any]]) -> list[dict[str, A
         item["web_quota"] = web_quota
         item["build_quota"] = build_quota
         item["quota"] = f"Web {web_quota}；Build {build_quota}"
+    apply_build_status(payment_blocks, accounts)
     return accounts
 
 

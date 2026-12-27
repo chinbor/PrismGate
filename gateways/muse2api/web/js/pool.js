@@ -391,11 +391,29 @@ async function renameAcc(id, old){
 }
 
 async function updateCookies(id){
+  const current = accounts.find((a) => a.id === id);
+  if (!current){
+    toast('所选目标账号无效或已失效，请刷新后重试（未新增账号）', 'bad');
+    return;
+  }
   const v = prompt('粘贴该账号最新的 Cookie 字符串：');
   if (!v || !v.trim()) return;
+  const latest = accounts.find((a) => a.id === id);
+  if (!latest || latest.id !== current.id
+      || String(latest.label || '') !== String(current.label || '')
+      || Number(latest.created_at || 0) !== Number(current.created_at || 0)){
+    toast('确认目标已变化或过时，请重新选择并确认（未新增账号）', 'bad');
+    return;
+  }
   try{
-    const r = await api(`/admin/accounts/${id}/cookies`, {method:'POST', body: JSON.stringify({cookie_header: v.trim()})});
-    toast(`Cookie 已更新（${r.cookie_count} 条）`, 'ok'); loadPool();
+    const body = {
+      cookie_header: v.trim(),
+      expected_id: latest.id,
+      expected_label: latest.label || '',
+    };
+    if (latest.created_at) body.expected_created_at = latest.created_at;
+    const r = await api(`/admin/accounts/${id}/cookies`, {method:'POST', body: JSON.stringify(body)});
+    toast(`Cookie 已更新（${r.cookie_count} 条）。仅核对本机目标，未验证官网身份。`, 'ok'); loadPool();
   }catch(e){ toast('更新失败：' + e.message, 'bad'); }
 }
 
