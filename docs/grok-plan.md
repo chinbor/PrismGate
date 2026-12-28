@@ -1,5 +1,7 @@
 # Grok 订阅网关实施与验收方案
 
+> **历史基线说明**：本文为 Grok2API v3.2.0 初期实施与验收计划。当前桌面侧版本已收敛为仅开放 **Web / Build** 渠道，不再支持 Console 按量渠道的导入、刷新与调用（见 `README.md` 与 `tests/unit/test_grok_web_build_only.py`）；下文涉及 Console 的条目仅作历史方案留档。
+
 适用版本为 [chenyme/grok2api v3.2.0](https://github.com/chenyme/grok2api/tree/v3.2.0)。PrismCanvas 继续访问 PrismGate 的 `127.0.0.1:18999/v1`。PrismGate 管理独立的 Grok2API 进程，进程只监听 `127.0.0.1:8010`。Grok 账号与 Google 账号、Cookie 和续登流程分开存放。
 
 ## 交付顺序和通过条件

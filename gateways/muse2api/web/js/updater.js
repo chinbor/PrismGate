@@ -139,6 +139,20 @@ function taskDuration(task) {
 }
 
 
+function browserStatusView(d){
+  const labels = {
+    reused: '已连接复用',
+    owned: '自己启动',
+    disconnected: '已断开',
+    idle: '未启动',
+  };
+  const state = d && d.browser_state;
+  if (state && labels[state]){
+    return {on: state === 'reused' || state === 'owned', label: labels[state]};
+  }
+  return {on: !!(d && d.browser_running), label: (d && d.browser_running) ? '运行中' : '空闲'};
+}
+
 /* ================= 总览刷新 ================= */
 async function loadStatus(){
   try{
@@ -146,8 +160,9 @@ async function loadStatus(){
     renderGenerationQueue(d.generation_queue, d.config);
     $('pSvc').className = 'pill on';
     $('pSvc').innerHTML = '<span class="led"></span>服务 <b>正常</b>';
-    $('pBr').className = 'pill ' + (d.browser_running ? 'on' : 'off');
-    $('pBr').innerHTML = `<span class="led"></span>浏览器 <b>${d.browser_running ? '运行中' : '空闲'}</b>`;
+    const browserView = browserStatusView(d);
+    $('pBr').className = 'pill ' + (browserView.on ? 'on' : 'off');
+    $('pBr').innerHTML = `<span class="led"></span>浏览器 <b>${browserView.label}</b>`;
     $('sMedia').textContent = d.media_count ?? 0;
     if (d.base_url){ $('dBase').textContent = d.base_url; $('inBase').value = d.base_url; }
   }catch(e){

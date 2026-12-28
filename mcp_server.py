@@ -24,9 +24,12 @@ import sys
 import tempfile
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 import uuid
 from typing import Any
+
+from core import v1_http_security
 
 MANAGER_DIR = os.path.dirname(os.path.abspath(__file__))
 BASE_URL = os.environ.get("GM_BASE_URL", "http://127.0.0.1:18999").rstrip("/")
@@ -103,8 +106,61 @@ def _save_data_url(data_url: str, save_path: str = "", idx: int = 0) -> str | No
     return target
 
 
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """严格禁止受保护媒体下载跟随任何 3xx 重定向，防止凭据外泄或 SSRF 跳转。"""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        raise urllib.error.HTTPError(req.full_url, code, "受保护媒体下载拒绝重定向", headers, fp)
+
+
+def _resolve_local_asset_url(item: str) -> tuple[str | None, str | None]:
+    """严格校验受保护资产下载目标（资产 ID、可信基址、路径前缀与无 query/fragment）。"""
+    return v1_http_security.validate_protected_asset_download_url(item, BASE_URL)
+
+
+def _download_local_asset(asset_url: str, save_path: str, idx: int = 0) -> str:
+    safe_url, err = _resolve_local_asset_url(asset_url)
+    if err or not safe_url:
+        raise RuntimeError(err or "受保护资产地址校验失败，已拒绝下载")
+    headers: dict[str, str] = {}
+    key = _load_api_key()
+    if key:
+        headers["Authorization"] = f"Bearer {key}"
+    req = urllib.request.Request(safe_url, headers=headers, method="GET")
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirectHandler())
+    try:
+        with opener.open(req, timeout=60.0) as resp:
+            status = int(getattr(resp, "status", 200) or 200)
+            if 300 <= status < 400:
+                raise RuntimeError(f"受保护媒体下载拒绝重定向 (HTTP {status})")
+            raw = resp.read()
+            ctype = (resp.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
+    except urllib.error.HTTPError as exc:
+        if 300 <= int(exc.code) < 400:
+            raise RuntimeError(f"受保护媒体下载拒绝重定向 (HTTP {exc.code})") from exc
+        raise RuntimeError(f"受保护媒体下载失败 (HTTP {exc.code})") from exc
+    except RuntimeError:
+        raise
+    except Exception as exc:
+        raise RuntimeError(f"受保护媒体下载失败 ({type(exc).__name__})") from exc
+
+    ext = _MIME_EXT.get(ctype) or mimetypes.guess_extension(ctype) or ".bin"
+    base, cur_ext = os.path.splitext(save_path)
+    if idx == 0:
+        target = save_path if cur_ext else (save_path + ext)
+    else:
+        target = f"{base}_{idx + 1}{cur_ext or ext}"
+    try:
+        os.makedirs(os.path.dirname(os.path.abspath(target)), exist_ok=True)
+        with open(target, "wb") as f:
+            f.write(raw)
+    except OSError as exc:
+        raise RuntimeError(f"保存媒体文件失败 ({type(exc).__name__})") from exc
+    return target
+
+
 def _materialize_large_media(result: dict[str, Any], save_path: str = "", inline_limit: int = 8192) -> dict[str, Any]:
-    """将结果中过大的 data URL 落盘为本地文件，避免撑爆调用方 Agent 上下文。"""
+    """将结果中过大的 data URL 或指定 save_path 时的受保护本机资产落盘为本地文件。"""
     if not isinstance(result, dict):
         return result
     out = dict(result)
@@ -123,8 +179,22 @@ def _materialize_large_media(result: dict[str, Any], save_path: str = "", inline
                     new_vals.append(saved)
                     file_idx += 1
                     continue
+                if save_path:
+                    raise RuntimeError("内联媒体解码或写入 save_path 失败")
+            if save_path and isinstance(item, str):
+                safe_url, err = _resolve_local_asset_url(item)
+                if err or not safe_url:
+                    raise RuntimeError(err or "媒体地址未通过可信校验，已拒绝保存")
+                saved = _download_local_asset(safe_url, save_path=save_path, idx=file_idx)
+                saved_files.append(saved)
+                new_vals.append(saved)
+                file_idx += 1
+                continue
             new_vals.append(item)
         out[field] = new_vals
+
+    if save_path and str(out.get("status") or "").lower() == "succeeded" and not saved_files:
+        raise RuntimeError("任务成功但未包含可保存到 save_path 的媒体输出")
 
     # 同步清理重复的 data / audio_url 大内联字段
     if saved_files:

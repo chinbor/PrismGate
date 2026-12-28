@@ -24,6 +24,16 @@ PROVIDER_CHANNEL = {"grok_web": "web", "grok_build": "build", "grok_console": "c
 CHANNEL_PROVIDER = {v: k for k, v in PROVIDER_CHANNEL.items()}
 CHANNEL_SCOPE_BIT = {"build": 1, "web": 2, "console": 4}
 DEFAULT_CHANNELS = ("web",)
+PUBLIC_CHANNELS = ("web", "build")
+PAID_CHANNELS = frozenset({"console"})
+_REAUTH_AUTH_STATUSES = {
+    "reauthrequired",
+    "reauth_required",
+    "expired",
+    "invalid",
+    "revoked",
+    "unauthorized",
+}
 WEB_BASIC_MEDIA_MODELS = {
     "grok-imagine-image-quality",
     "grok-imagine-image-2.0",
@@ -150,15 +160,26 @@ def enabled_channels(settings: dict[str, Any] | None = None) -> tuple[str, ...]:
                     values = [_normalize_channel(str(part)) for part in data.get("grok_channels") or []]
         except Exception:
             values = []
-    cleaned = tuple(dict.fromkeys(ch for ch in values if ch))
+    cleaned = tuple(dict.fromkeys(ch for ch in values if ch and ch not in PAID_CHANNELS))
     base = cleaned or DEFAULT_CHANNELS
     if env_raw or not _managed_build_enabled():
         return base
     merged = list(base)
-    for channel in ("web", "build"):
+    for channel in PUBLIC_CHANNELS:
         if channel not in merged:
             merged.append(channel)
-    return tuple(merged)
+    return tuple(ch for ch in merged if ch not in PAID_CHANNELS)
+
+
+def public_channels(channels: tuple[str, ...] | list[str] | None = None) -> tuple[str, ...]:
+    source = channels if channels is not None else enabled_channels()
+    cleaned = tuple(dict.fromkeys(ch for ch in source if ch in PUBLIC_CHANNELS))
+    return cleaned or DEFAULT_CHANNELS
+
+
+def _reject_paid_channel(channel: str) -> None:
+    if channel in PAID_CHANNELS:
+        raise ValueError("Grok Console 为按量付费渠道，当前未开放")
 
 
 def split_model(model_id: str) -> tuple[str, str]:
@@ -172,11 +193,12 @@ def split_model(model_id: str) -> tuple[str, str]:
 
 
 def qualify_model(model_id: str, channels: tuple[str, ...] | None = None) -> str:
-    allowed = channels or enabled_channels()
+    allowed = public_channels(channels or enabled_channels())
     channel, bare = split_model(model_id)
     if not bare or _blocked(bare):
         raise ValueError("Grok 尚未接入该模型，请检查音乐或实时语音能力")
     if channel:
+        _reject_paid_channel(channel)
         if channel not in allowed:
             raise ValueError(f"Grok 渠道 {CHANNEL_PREFIX[channel]} 未启用")
         return f"{CHANNEL_PREFIX[channel]}/{bare}"
@@ -185,7 +207,7 @@ def qualify_model(model_id: str, channels: tuple[str, ...] | None = None) -> str
         return f"{CHANNEL_PREFIX[matches[0]]}/{bare}"
     if not matches:
         raise ValueError(f"模型 {bare} 不在已启用的 Grok 渠道中")
-    raise ValueError(f"模型 {bare} 属于多个 Grok 渠道，请使用 Web/、Build/ 或 Console/ 前缀")
+    raise ValueError(f"模型 {bare} 属于多个 Grok 渠道，请使用 Web/ 或 Build/ 前缀")
 
 
 def _model_belongs(channel: str, bare: str) -> bool:
@@ -273,7 +295,34 @@ def _strip_public_id(public_id: str, channel: str) -> str:
 
 
 def _empty_channel_counts() -> dict[str, dict[str, int]]:
-    return {ch: {"total": 0, "enabled": 0, "healthy": 0} for ch in CHANNEL_PREFIX}
+    return {ch: {"total": 0, "enabled": 0, "healthy": 0} for ch in PUBLIC_CHANNELS}
+
+
+def _auth_status_low(value: Any) -> str:
+    return str(value or "").strip().lower()
+
+
+def _account_evidence(
+    *,
+    enabled: bool,
+    auth_status: str,
+    cooling: bool,
+    recovery: str,
+) -> str:
+    auth_low = _auth_status_low(auth_status)
+    if auth_low in _REAUTH_AUTH_STATUSES:
+        return "expired"
+    if cooling:
+        return "cooling"
+    if recovery == "exhausted":
+        return "quota_exhausted"
+    if recovery == "probing":
+        return "probing"
+    if not enabled:
+        return "disabled"
+    if auth_low == "active":
+        return "ok"
+    return auth_low or "unknown"
 
 
 def account_summary(workspace_dir: str = "") -> dict[str, Any]:
@@ -287,7 +336,15 @@ def account_summary(workspace_dir: str = "") -> dict[str, Any]:
         "model_account_counts": {},
         "route_channels": {},
         "key_scopes": [],
-        "key_allows": {ch: False for ch in CHANNEL_PREFIX},
+        "key_allows": {ch: False for ch in PUBLIC_CHANNELS},
+        "grouped_total": 0,
+        "grouped_healthy": 0,
+        "grouped_callable": 0,
+        "grouped_degraded": 0,
+        "grouped_total_for_channels": 0,
+        "grouped_healthy_for_channels": 0,
+        "grouped_callable_for_channels": 0,
+        "grouped_degraded_for_channels": 0,
     }
     path = grok_db_path(workspace_dir)
     if not os.path.isfile(path):
@@ -307,12 +364,13 @@ def _summarize_db(conn: sqlite3.Connection) -> dict[str, Any]:
     from core.grok_billing import blocked_build_accounts
     payment_blocks = blocked_build_accounts(conn)
     now = time.time()
-    recovery_ids = {
-        int(row["account_id"])
+    recovery_status = {
+        int(row["account_id"]): str(row["status"] or "")
         for row in conn.execute(
-            "SELECT account_id FROM account_quota_recovery WHERE status IN ('exhausted', 'probing')"
+            "SELECT account_id, status FROM account_quota_recovery WHERE status IN ('exhausted', 'probing')"
         )
     }
+    recovery_ids = set(recovery_status)
     billing = {
         int(row["account_id"]): row
         for row in conn.execute(
@@ -335,9 +393,19 @@ def _summarize_db(conn: sqlite3.Connection) -> dict[str, Any]:
         cool_ts = _parse_ts(row["cooldown_until"])
         if cool_ts is not None and cool_ts > now:
             cooling = True
+        auth_status = str(row["auth_status"] or "")
+        rec_st = recovery_status.get(acc_id) or ""
+        if channel == "build" and acc_id in payment_blocks:
+            rec_st = "exhausted"
+        evidence = _account_evidence(
+            enabled=is_enabled,
+            auth_status=auth_status,
+            cooling=cooling,
+            recovery=rec_st,
+        )
         is_healthy = (
             is_enabled
-            and str(row["auth_status"] or "") == "active"
+            and _auth_status_low(auth_status) == "active"
             and not cooling
             and acc_id not in recovery_ids
             and not (channel == "build" and acc_id in payment_blocks)
@@ -350,7 +418,13 @@ def _summarize_db(conn: sqlite3.Connection) -> dict[str, Any]:
             "enabled": is_enabled,
             "healthy": is_healthy,
             "paid": paid,
+            "evidence": evidence,
+            "cooling": cooling,
+            "recovery": rec_st,
+            "auth_status": auth_status,
         }
+        if channel in PAID_CHANNELS:
+            continue
         total += 1
         by_channel[channel]["total"] += 1
         if is_enabled:
@@ -399,7 +473,7 @@ def _summarize_db(conn: sqlite3.Connection) -> dict[str, Any]:
         if not bool(row["enabled"]):
             continue
         channel = PROVIDER_CHANNEL.get(str(row["provider"] or ""), "")
-        if not channel:
+        if not channel or channel in PAID_CHANNELS:
             continue
         bare = _strip_public_id(str(row["public_id"] or ""), channel)
         upstream = str(row["upstream_model"] or "").strip()
@@ -416,11 +490,6 @@ def _summarize_db(conn: sqlite3.Connection) -> dict[str, Any]:
             if bound:
                 if acc_id in bound:
                     supported += 1
-                continue
-            if channel == "console" and (
-                origin == "catalog" or (upstream, capability) in catalog_console
-            ):
-                supported += 1
                 continue
             if channel == "web" and upstream in WEB_BASIC_MEDIA_MODELS and (
                 origin == "catalog" or (upstream, capability) in catalog_web_media
@@ -448,7 +517,7 @@ def _summarize_db(conn: sqlite3.Connection) -> dict[str, Any]:
                     alt.append(channel)
 
     key_scopes: list[int] = []
-    key_allows = {ch: False for ch in CHANNEL_PREFIX}
+    key_allows = {ch: False for ch in PUBLIC_CHANNELS}
     try:
         for row in conn.execute("SELECT enabled, provider_scope_mask FROM client_keys"):
             if not bool(row["enabled"]):
@@ -456,19 +525,29 @@ def _summarize_db(conn: sqlite3.Connection) -> dict[str, Any]:
             mask = int(row["provider_scope_mask"] or 0)
             key_scopes.append(mask)
             for channel, bit in CHANNEL_SCOPE_BIT.items():
+                if channel in PAID_CHANNELS:
+                    continue
                 if mask & bit:
                     key_allows[channel] = True
     except sqlite3.Error:
         pass
 
-    grouped_total, grouped_healthy = _grouped_identity_counts(conn, accounts)
+    grouped = _grouped_identity_stats(conn, accounts)
+    active_channels = set(public_channels())
+    grouped_ch = _grouped_identity_stats(conn, accounts, channels=active_channels)
     return {
         "ok": True,
         "total": total,
         "enabled": enabled,
         "healthy": healthy,
-        "grouped_total": grouped_total,
-        "grouped_healthy": grouped_healthy,
+        "grouped_total": grouped["total"],
+        "grouped_healthy": grouped["healthy"],
+        "grouped_callable": grouped["callable"],
+        "grouped_degraded": grouped["degraded"],
+        "grouped_total_for_channels": grouped_ch["total"],
+        "grouped_healthy_for_channels": grouped_ch["healthy"],
+        "grouped_callable_for_channels": grouped_ch["callable"],
+        "grouped_degraded_for_channels": grouped_ch["degraded"],
         "by_channel": by_channel,
         "model_account_counts": model_counts,
         "route_channels": route_channels,
@@ -477,8 +556,37 @@ def _summarize_db(conn: sqlite3.Connection) -> dict[str, Any]:
     }
 
 
-def _grouped_identity_counts(conn: sqlite3.Connection, accounts: dict[int, dict[str, Any]]) -> tuple[int, int]:
-    """Web 和 Build 是同一人的两条渠道记录，首页按账号人数统计，不按渠道记录数统计。"""
+def _scoped_members(
+    members: list[dict[str, Any]],
+    channels: set[str] | None,
+) -> list[dict[str, Any]]:
+    scoped = [item for item in members if item.get("channel") not in PAID_CHANNELS]
+    if channels is not None:
+        scoped = [item for item in scoped if item.get("channel") in channels]
+    return scoped
+
+
+def _identity_health(members: list[dict[str, Any]]) -> tuple[bool, bool, bool]:
+    """返回 (healthy, callable, degraded)。手动停用不算凭证异常，单渠道失效不被健康渠道掩盖。"""
+    enabled_members = [item for item in members if item.get("enabled")]
+    if not enabled_members:
+        return False, False, False
+    callable_ok = any(bool(item.get("healthy")) for item in enabled_members)
+    degraded = any(not bool(item.get("healthy")) for item in enabled_members)
+    healthy = callable_ok and not degraded
+    return healthy, callable_ok, degraded
+
+
+def _grouped_identity_stats(
+    conn: sqlite3.Connection,
+    accounts: dict[int, dict[str, Any]],
+    channels: set[str] | None = None,
+) -> dict[str, int]:
+    """Web 和 Build 是同一人的两条渠道记录，首页按账号人数统计，不按渠道记录数统计。
+
+    手动停用的渠道不计入凭证异常；已启用渠道的 cooling / quota_exhausted / probing / expired
+    仍单独记为 degraded，不会被另一条健康渠道掩盖。
+    """
     links: list[tuple[int, int]] = []
     try:
         links = [
@@ -488,22 +596,47 @@ def _grouped_identity_counts(conn: sqlite3.Connection, accounts: dict[int, dict[
     except sqlite3.Error:
         links = []
     used: set[int] = set()
-    total = healthy = 0
+    total = healthy = callable_n = degraded = 0
+
+    def _add(members: list[dict[str, Any]]) -> None:
+        nonlocal total, healthy, callable_n, degraded
+        scoped = _scoped_members(members, channels)
+        if not scoped:
+            return
+        total += 1
+        is_healthy, is_callable, is_degraded = _identity_health(scoped)
+        if is_healthy:
+            healthy += 1
+        if is_callable:
+            callable_n += 1
+        if is_degraded:
+            degraded += 1
+
     for web_id, build_id in links:
         members = [accounts[item] for item in (web_id, build_id) if item in accounts]
         if not members:
             continue
         used.update(item for item in (web_id, build_id) if item in accounts)
-        total += 1
-        if all(bool(item.get("healthy")) for item in members):
-            healthy += 1
+        _add(members)
     for acc_id, info in accounts.items():
-        if acc_id in used or info.get("channel") == "console":
+        if acc_id in used or info.get("channel") in PAID_CHANNELS:
             continue
-        total += 1
-        if info.get("healthy"):
-            healthy += 1
-    return total, healthy
+        _add([info])
+    return {
+        "total": total,
+        "healthy": healthy,
+        "callable": callable_n,
+        "degraded": degraded,
+    }
+
+
+def _grouped_identity_counts(
+    conn: sqlite3.Connection,
+    accounts: dict[int, dict[str, Any]],
+    channels: set[str] | None = None,
+) -> tuple[int, int]:
+    stats = _grouped_identity_stats(conn, accounts, channels=channels)
+    return stats["total"], stats["healthy"]
 
 
 def _channels_for_unprefixed(
@@ -512,11 +645,12 @@ def _channels_for_unprefixed(
     summary: dict[str, Any] | None = None,
 ) -> list[str]:
     info = summary if isinstance(summary, dict) else account_summary()
+    allowed = public_channels(allowed)
     if info.get("ok"):
         mapped = [
             ch
             for ch in (info.get("route_channels") or {}).get(bare.lower(), [])
-            if ch in allowed
+            if ch in allowed and ch not in PAID_CHANNELS
         ]
         if mapped:
             return mapped
@@ -530,7 +664,9 @@ def _channels_for_unprefixed(
             return supported
         if int(info.get("total") or 0) > 0:
             return []
-    return [ch for ch in allowed if _model_belongs(ch, bare)]
+        # 仅有 Console 账号时公开总数为 0，禁止按内置目录回退到付费渠道
+        return [ch for ch in allowed if ch not in PAID_CHANNELS and _model_belongs(ch, bare)]
+    return [ch for ch in allowed if ch not in PAID_CHANNELS and _model_belongs(ch, bare)]
 
 
 def _item_channel(item: dict[str, Any]) -> str:
@@ -544,7 +680,7 @@ def _item_channel(item: dict[str, Any]) -> str:
 
 def callable_hint(summary: dict[str, Any] | None = None, channels: tuple[str, ...] | None = None) -> str:
     info = summary if isinstance(summary, dict) else account_summary()
-    allowed = channels or enabled_channels()
+    allowed = public_channels(channels or enabled_channels())
     by_channel = info.get("by_channel") or {}
     build_healthy = int((by_channel.get("build") or {}).get("healthy") or 0)
     web_healthy = int((by_channel.get("web") or {}).get("healthy") or 0)
@@ -614,14 +750,30 @@ def probe_status(port: int = DEFAULT_PORT) -> dict[str, Any]:
 
 def probe_account(port: int = DEFAULT_PORT, workspace_dir: str = "") -> dict[str, Any]:
     summary = account_summary(workspace_dir)
-    channels = enabled_channels()
-    healthy_enabled = int(summary.get("grouped_healthy") or 0)
+    channels = public_channels()
+    grouped_healthy = int(summary.get("grouped_healthy") or 0)
     grouped_total = int(summary.get("grouped_total") or 0)
+    callable_for_channels = summary.get("grouped_callable_for_channels")
+    healthy_for_channels = summary.get("grouped_healthy_for_channels")
+    degraded_for_channels = summary.get("grouped_degraded_for_channels")
+    total_for_channels = summary.get("grouped_total_for_channels")
+    callable_enabled = (
+        int(callable_for_channels)
+        if isinstance(callable_for_channels, int)
+        else int(summary.get("grouped_callable") or grouped_healthy)
+    )
+    healthy_enabled = int(healthy_for_channels) if isinstance(healthy_for_channels, int) else grouped_healthy
+    degraded_enabled = (
+        int(degraded_for_channels)
+        if isinstance(degraded_for_channels, int)
+        else int(summary.get("grouped_degraded") or 0)
+    )
     payload = {
         "total": grouped_total,
         "enabled": int(summary.get("enabled") or 0),
-        "healthy": healthy_enabled,
-        "healthy_enabled": healthy_enabled,
+        "healthy": grouped_healthy,
+        "healthy_enabled": callable_enabled,
+        "degraded_enabled": degraded_enabled,
         "by_channel": summary.get("by_channel") or _empty_channel_counts(),
         "model_account_counts": summary.get("model_account_counts") or {},
     }
@@ -636,7 +788,7 @@ def probe_account(port: int = DEFAULT_PORT, workspace_dir: str = "") -> dict[str
         }
     status = probe_status(port)
     if not status["alive"]:
-        return {"state": "err", "summary": "进程未响应 /healthz", "detail": "", **payload, "healthy_enabled": 0}
+        return {"state": "err", "summary": "进程未响应 /healthz", "detail": "Grok 服务离线", **payload, "healthy_enabled": 0}
     if status["ready_status"] == 503 or not status["ready"] or int(summary.get("total") or 0) <= 0:
         hint = callable_hint(summary, channels) or "进程存活，/readyz 未就绪。请在 Grok2API 后台添加账号。"
         return {
@@ -650,23 +802,36 @@ def probe_account(port: int = DEFAULT_PORT, workspace_dir: str = "") -> dict[str
     models = list_models(port, api_key(), workspace_dir=workspace_dir)
     by_channel = summary.get("by_channel") or {}
     channel_bits = []
+    partial_channel_degraded = False
     for ch in channels:
         info = by_channel.get(ch) or {}
-        channel_bits.append(f"{CHANNEL_PREFIX[ch]} {int(info.get('healthy') or 0)}/{int(info.get('total') or 0)}")
+        ch_h = int(info.get("healthy") or 0)
+        ch_e = int(info.get("enabled") or 0)
+        if ch_e > 0 and ch_h < ch_e:
+            partial_channel_degraded = True
+        channel_bits.append(f"{CHANNEL_PREFIX[ch]} {ch_h}/{ch_e}")
     channel_label = " · ".join(channel_bits) if channel_bits else ",".join(CHANNEL_PREFIX[ch] for ch in channels)
-    if healthy_enabled <= 0 or not models:
+    if callable_enabled <= 0 or not models:
         detail = hint or "当前启用渠道没有可调用模型，或客户端密钥无匹配权限"
         if not hint and int((summary.get("by_channel") or {}).get("build", {}).get("healthy") or 0) > 0 and "build" not in channels:
             detail = "当前仅启用 Web，已登录 Build 账号。请到 Grok 多账号开启 Build"
         return {
             "state": "warn",
-            "summary": f"{healthy_enabled}/{grouped_total} 个账号可调用 · {channel_label}",
+            "summary": f"{callable_enabled}/{grouped_total} 个账号可调用 · {channel_label}",
             "detail": detail,
             **payload,
         }
+    if partial_channel_degraded or degraded_enabled > 0:
+        return {
+            "state": "warn",
+            "summary": f"{callable_enabled}/{grouped_total} 个账号就绪 · 含异常渠道 · {channel_label}",
+            "detail": "部分 Grok 账号或渠道异常/过期，请在 Grok 多账号中检查",
+            **payload,
+        }
+    ready_total = int(total_for_channels) if isinstance(total_for_channels, int) and total_for_channels > 0 else grouped_total
     return {
         "state": "ok",
-        "summary": f"{healthy_enabled}/{grouped_total} 个账号就绪 · {channel_label}",
+        "summary": f"{callable_enabled}/{ready_total} 个账号就绪 · {channel_label}",
         "detail": "独立 Grok 账号，不走 Google 续登",
         **payload,
     }
@@ -688,7 +853,7 @@ def list_models(port: int = DEFAULT_PORT, key: str | None = None, workspace_dir:
     for item in payload.get("data") or []:
         if isinstance(item, dict) and item.get("id"):
             live_items.append(item)
-    allowed = enabled_channels()
+    allowed = public_channels()
     summary = account_summary(workspace_dir)
     counts = summary.get("model_account_counts") or {}
     published: list[dict[str, str]] = []
@@ -706,10 +871,10 @@ def list_models(port: int = DEFAULT_PORT, key: str | None = None, workspace_dir:
             for ch in _channels_for_unprefixed(bare, allowed, summary):
                 candidates.append((ch, bare))
         for ch, name in candidates:
-            if ch not in allowed or _blocked(name):
+            if ch in PAID_CHANNELS or ch not in allowed or _blocked(name):
                 continue
             pub = f"{CHANNEL_PREFIX[ch]}/{name}"
-            if summary.get("ok") and int(summary.get("total") or 0) > 0:
+            if summary.get("ok"):
                 if int(counts.get(pub.lower()) or 0) <= 0:
                     continue
             if pub in seen:
@@ -871,6 +1036,7 @@ def run_video(
     if video_media_id or source_videos:
         if channel != "console":
             return {"ok": False, "error": "视频编辑/续写仅在 Console 渠道开放"}
+        return {"ok": False, "error": "Grok Console 为按量付费渠道，当前未开放"}
         video_ref = ""
         if source_videos:
             video_ref = source_videos[0]
@@ -955,6 +1121,7 @@ def transcribe(port: int, key: str, audio_bytes: bytes, content_type: str, model
         model = qualify_model(model)
         if model != "Console/grok-stt":
             raise ValueError("转写仅支持 Console/grok-stt")
+        raise ValueError("Grok Console 为按量付费渠道，当前未开放")
     except ValueError as exc:
         return {"ok": False, "status": 400, "error": str(exc)}
     boundary = "----PrismGateGrok" + uuid.uuid4().hex
@@ -989,6 +1156,8 @@ def run_model(payload: dict[str, Any], port: int, key: str, check_active=None) -
         return {"ok": False, "error": "Grok 未配置 PRISMGATE_GROK_API_KEY，默认禁用"}
     try:
         model = qualify_model(str(payload.get("model") or ""))
+        channel, _bare = split_model(model)
+        _reject_paid_channel(channel)
     except ValueError as exc:
         return {"ok": False, "error": str(exc)}
     prompt = str(payload.get("prompt") or "").strip()

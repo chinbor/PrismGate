@@ -12,12 +12,14 @@
 """
 from __future__ import annotations
 
+import base64
 import ctypes
 import glob
 import json
 import os
 import re
 import secrets
+import shutil
 import socket
 import sqlite3
 import subprocess
@@ -28,17 +30,38 @@ import urllib.parse
 import urllib.request
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from typing import Any
 
 from core.config import APP_DIR
 from core.grok_admin_http import GrokAdminSessions
+from core.muse_accounts import MuseAccounts, MuseKeepaliveTracker
+from core.muse_admin_http import MuseAdminSessions
 from core import layout
 
 if __name__ == "__main__":
     layout.prepare(APP_DIR)
 
-from core import account_probe, account_sync, admin_auth, analytics, api_keys, asset_store, colab_client, colab_studio, colab_voice_clone, config as gm_config, diagnostics, health_check_runner, log_manager, model_catalog, model_health, model_tester, openapi, preflight, v1_gateway
+from core import account_probe, account_sync, admin_auth, admin_http_security, analytics, api_keys, asset_store, colab_client, colab_studio, colab_voice_clone, config as gm_config, desktop_shell, diagnostics, health_check_runner, log_manager, model_catalog, model_health, model_tester, openapi, preflight, settings_backup, v1_gateway, v1_http_security
 from core.config import BUNDLE_DIR, gateway_path, load_services
+from core.manager_exit import ManagerExitController
+from core.service_lifecycle import (
+    SHUTDOWN_EXIT,
+    SHUTDOWN_HIDE,
+    SOURCE_LAUNCH,
+    SOURCE_WATCHDOG,
+    ServiceLifecycle,
+    managed_ids_from_catalog,
+    process_belongs_to_install,
+)
+from core.settings_store import (
+    USER_STOPPED_KEY,
+    SettingsCorruptError,
+    SettingsStore,
+    SettingsWriteError,
+    manager_settings_defaults,
+    merge_settings,
+)
 
 MANAGER_DIR = APP_DIR
 WORKSPACE_DIR = MANAGER_DIR
@@ -88,6 +111,10 @@ _SETTINGS: dict[str, Any] = {
     # 聚合网关（/v1）鉴权：require_v1_auth 为 False 时保持旧行为（不校验）
     "require_v1_auth": True,
     "v1_api_key": "",
+    # 聚合网关（/v1 与受保护媒体读取）明确来源 CORS 白名单（默认空，拒绝所有跨域）
+    "v1_cors_allowed_origins": [],
+    # 对外返回受保护媒体绝对地址时的可信基址（留空时仅使用本机监听回环地址，绝不信任任意 Host）
+    "v1_public_base_url": "",
     # 异步任务并发上限（运行时可通过面板修改）
     "v1_max_concurrent": 4,
     # 网关后台统一凭据与免登录设置
@@ -97,11 +124,161 @@ _SETTINGS: dict[str, Any] = {
         "local_no_auth": True,
         "auto_login_enabled": True,
     },
+    USER_STOPPED_KEY: [],
 }
 
+_SETTINGS_STORE = SettingsStore(SETTINGS_PATH, manager_settings_defaults(PROXY_URL))
+_LIFECYCLE: ServiceLifecycle | None = None
+
+def _get_v1_cors_allowed_origins() -> tuple[str, ...]:
+    return v1_http_security.get_allowed_origins(_SETTINGS)
+
+
+def _get_trusted_public_base_url(port: int = SERVER_PORT) -> str:
+    return v1_http_security.resolve_public_base_url(_SETTINGS, default_port=port)
+
+
+def _resolve_assets_dir(db_path: str) -> str:
+    db_dir = os.path.dirname(os.path.abspath(db_path))
+    return os.path.join(db_dir, "..", "assets") if os.path.basename(db_dir) == "databases" else os.path.join(db_dir, "assets")
+
+
+class DesktopAssetBridge:
+    """仅供 pywebview 桌面窗口进程内调用的受信任资产预览与受控保存桥。
+
+    安全边界：
+    - 仅通过 pywebview js_api 注入桌面原生窗口，不通过任何 HTTP 端点或 Cookie 暴露；
+    - 绝不接触、返回或记录 v1 主 API Key；
+    - 保存走原生文件保存对话框并由 Python 受控落盘，无需开启全局 ALLOW_DOWNLOADS。
+    """
+
+    MAX_INLINE_PREVIEW_BYTES = 16 * 1024 * 1024
+
+    def __init__(self, db_path_getter, window_getter):
+        self._db_path_getter = db_path_getter
+        self._window_getter = window_getter
+
+    def _resolve_asset(self, asset_id: str) -> tuple[Path, str] | None:
+        aid = str(asset_id or "").strip()
+        if not v1_http_security.is_valid_asset_id(aid):
+            return None
+        db_path = str(self._db_path_getter() or "")
+        if not db_path:
+            return None
+        assets_dir = _resolve_assets_dir(db_path)
+        return asset_store.resolve_asset_path(assets_dir, db_path, aid)
+
+    def preview_asset(self, asset_id: str) -> dict[str, Any]:
+        resolved = self._resolve_asset(asset_id)
+        if resolved is None:
+            return {"ok": False, "error": "资产不存在或标识无效"}
+        file_path, mime_type = resolved
+        try:
+            size = file_path.stat().st_size
+        except OSError:
+            return {"ok": False, "error": "无法读取本地资产文件"}
+        if size > self.MAX_INLINE_PREVIEW_BYTES:
+            return {
+                "ok": False,
+                "too_large": True,
+                "file_name": file_path.name,
+                "mime_type": mime_type,
+                "size_bytes": size,
+                "error": f"文件较大（{round(size / (1024 * 1024), 1)} MB），不支持页内直接预览，请点击「保存到本地」查看",
+            }
+        try:
+            raw = file_path.read_bytes()
+        except OSError:
+            return {"ok": False, "error": "读取本地资产文件失败"}
+        return {
+            "ok": True,
+            "id": str(asset_id).strip(),
+            "file_name": file_path.name,
+            "mime_type": mime_type,
+            "size_bytes": len(raw),
+            "base64": base64.b64encode(raw).decode("ascii"),
+        }
+
+    def save_asset(self, asset_id: str) -> dict[str, Any]:
+        resolved = self._resolve_asset(asset_id)
+        if resolved is None:
+            return {"ok": False, "error": "资产不存在或标识无效"}
+        file_path, mime_type = resolved
+        win = self._window_getter()
+        if win is None or not hasattr(win, "create_file_dialog"):
+            return {"ok": False, "error": "桌面保存对话框当前不可用"}
+        dialog_type: Any = None
+        try:
+            import webview as _webview
+
+            dialog_type = getattr(getattr(_webview, "FileDialog", None), "SAVE", None)
+            if dialog_type is None:
+                dialog_type = getattr(_webview, "SAVE_DIALOG", None)
+        except Exception:
+            dialog_type = None
+        if dialog_type is None:
+            dialog_type = 30
+        try:
+            selected = win.create_file_dialog(dialog_type, save_filename=file_path.name)
+        except Exception:
+            return {"ok": False, "error": "打开保存对话框失败"}
+        if isinstance(selected, (list, tuple)):
+            target_str = str(selected[0]).strip() if selected else ""
+        else:
+            target_str = str(selected or "").strip()
+        if not target_str:
+            return {"ok": False, "cancelled": True, "message": "已取消保存"}
+        dest = Path(target_str)
+        if dest.is_dir():
+            return {"ok": False, "error": "保存目标不能是目录"}
+        try:
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(file_path, dest)
+            size = dest.stat().st_size
+        except OSError:
+            return {"ok": False, "error": "写入保存文件失败，请检查目标目录权限"}
+        return {
+            "ok": True,
+            "file_name": dest.name,
+            "mime_type": mime_type,
+            "size_bytes": size,
+            "saved_path": str(dest),
+        }
+
+
+_DESKTOP_BRIDGE = DesktopAssetBridge(
+    lambda: v1_gateway._TASK_DB_PATH,
+    lambda: _WEBVIEW_WINDOW,
+)
+
 v1_gateway.set_event_hook(lambda msg: log_manager.append_event(msg, "V1"))
+v1_gateway.set_public_base_url_getter(lambda: _get_trusted_public_base_url(SERVER_PORT))
 
 _ADMIN_PROXY = admin_auth.AdminProxyManager(WORKSPACE_DIR, lambda: _SETTINGS)
+_MANAGER_EXIT = ManagerExitController()
+_MANAGER_EXIT.add_cleanup(_ADMIN_PROXY.stop)
+
+
+def track_settings_writes(store: SettingsStore) -> None:
+    """把设置落盘登记为活跃写入，避免退出把慢写当成 GUI 卡死。"""
+    if getattr(store, "_manager_write_tracked", False):
+        return
+    for name in ("update", "save", "patch", "ensure_secret", "replace_secret", "update_existing", "transact_existing"):
+        original = getattr(store, name)
+
+        def _wrapped(*args: Any, _original: Any = original, **kwargs: Any) -> Any:
+            if not _MANAGER_EXIT.begin_write():
+                raise SettingsWriteError("管家正在退出，拒绝新的设置写入")
+            try:
+                return _original(*args, **kwargs)
+            finally:
+                _MANAGER_EXIT.end_write()
+
+        setattr(store, name, _wrapped)
+    store._manager_write_tracked = True
+
+
+track_settings_writes(_SETTINGS_STORE)
 
 
 def _get_gateway_admin_token(sid: str) -> str:
@@ -115,6 +292,11 @@ def _on_after_account_sync() -> None:
         pass
 
 
+def track_account_sync_writes(manager: account_sync.AccountSyncManager) -> None:
+    """把账号档案落盘登记为活跃写入，避免退出截断或与封印检查竞态。"""
+    manager.set_persist_guard(_MANAGER_EXIT.begin_write, _MANAGER_EXIT.end_write)
+
+
 _ACCOUNT_SYNC = account_sync.AccountSyncManager(
     manager_dir=os.path.dirname(layout.location(MANAGER_DIR, "account-profiles.json")),
     workspace_dir=WORKSPACE_DIR,
@@ -124,6 +306,7 @@ _ACCOUNT_SYNC = account_sync.AccountSyncManager(
     on_event=lambda msg, lvl="INFO": log_manager.append_event(msg, lvl),
     account_cache_getter=lambda: _ACCOUNT_CACHE,
 )
+track_account_sync_writes(_ACCOUNT_SYNC)
 
 _COLAB_CLIENT = colab_client.ColabClient(
     manager_dir=MANAGER_DIR,
@@ -139,24 +322,118 @@ _TRAY_ICON: Any = None
 _FORCE_EXIT = False
 
 
+def _sync_settings_memory(data: dict[str, Any] | None) -> None:
+    if not isinstance(data, dict):
+        return
+    _SETTINGS.clear()
+    _SETTINGS.update(manager_settings_defaults(PROXY_URL))
+    _SETTINGS.update(data)
+
+
+def _settings_corrupt() -> bool:
+    return bool(_SETTINGS_STORE.corrupt)
+
+
 def _load_settings() -> None:
-    if os.path.isfile(SETTINGS_PATH):
-        try:
-            with open(SETTINGS_PATH, "r", encoding="utf-8") as f:
-                data = json.load(f)
-            if isinstance(data, dict):
-                _SETTINGS.update(data)
-        except Exception:
-            pass
+    """启动加载设置。损坏文件只保留内存默认快照，绝不回写或重置密钥。"""
+    loaded = _SETTINGS_STORE.load()
+    _sync_settings_memory(loaded)
 
 
-def _save_settings() -> None:
+def _save_settings() -> bool:
+    """整表落盘走原子读改写；损坏文件拒绝覆盖。"""
+    if _settings_corrupt():
+        return False
     try:
-        os.makedirs(os.path.dirname(SETTINGS_PATH), exist_ok=True)
-        with open(SETTINGS_PATH, "w", encoding="utf-8") as f:
-            json.dump(_SETTINGS, f, ensure_ascii=False, indent=2)
+        saved = _SETTINGS_STORE.update(lambda current: merge_settings(current, dict(_SETTINGS)))
+    except (SettingsCorruptError, SettingsWriteError):
+        return False
+    _sync_settings_memory(saved)
+    return True
+
+
+def _patch_settings(updates: dict[str, Any], *, allow_secret_reset: bool = False) -> bool:
+    if _settings_corrupt():
+        return False
+    try:
+        saved = _SETTINGS_STORE.patch(updates, allow_secret_reset=allow_secret_reset)
+    except (SettingsCorruptError, SettingsWriteError):
+        return False
+    _sync_settings_memory(saved)
+    return True
+
+
+def _lifecycle() -> ServiceLifecycle:
+    global _LIFECYCLE
+    if _LIFECYCLE is None:
+        _LIFECYCLE = ServiceLifecycle(
+            _SETTINGS_STORE,
+            managed_ids_from_catalog(SERVICES),
+            process_inspector=_inspect_managed_process,
+        )
+        _LIFECYCLE.load_intent()
+        _sync_user_stopped_memory()
+    return _LIFECYCLE
+
+
+def _sync_user_stopped_memory() -> None:
+    stopped = set(_lifecycle().user_stopped_ids()) if _LIFECYCLE is not None else set()
+    _USER_STOPPED.clear()
+    _USER_STOPPED.update(stopped)
+
+
+def _pid_command_line(pid: Any) -> str:
+    try:
+        pid_i = int(pid)
+    except (TypeError, ValueError):
+        return ""
+    if pid_i <= 0:
+        return ""
+    try:
+        out = subprocess.check_output(
+            [
+                POWERSHELL_EXE,
+                "-NoProfile",
+                "-Command",
+                f"(Get-CimInstance Win32_Process -Filter \"ProcessId={pid_i}\").CommandLine",
+            ],
+            stderr=subprocess.DEVNULL,
+            text=True,
+            encoding="utf-8",
+            errors="ignore",
+            timeout=3,
+            creationflags=subprocess.CREATE_NO_WINDOW,
+        )
+        return str(out or "").strip()
     except Exception:
-        pass
+        return ""
+
+
+def _inspect_managed_process(service_id: str, runtime: dict[str, Any] | Any) -> bool:
+    info = dict(runtime or {})
+    if not info.get("running"):
+        return True
+    if "managed" in info:
+        return bool(info.get("managed"))
+    cmdline = str(info.get("cmdline") or "").strip() or _pid_command_line(info.get("pid"))
+    svc = next((item for item in SERVICES if item.get("id") == service_id), None)
+    if not svc or not cmdline:
+        return False
+    return process_belongs_to_install(cmdline, str(svc.get("folder") or ""), WORKSPACE_DIR)
+
+
+def _account_heal_email_list(account_state: dict[str, Any] | None) -> list[str]:
+    """自动续期优先 heal_emails；仅缺字段时回退 bad_emails；空名单不全量。"""
+    acc = account_state if isinstance(account_state, dict) else {}
+    if "heal_emails" in acc:
+        raw = acc.get("heal_emails")
+    elif "bad_emails" in acc:
+        raw = acc.get("bad_emails")
+    else:
+        return []
+    if not isinstance(raw, (list, tuple, set)):
+        return []
+    return [str(item).strip() for item in raw if str(item).strip()]
 
 
 def _apply_proxy_url(new_proxy: str) -> None:
@@ -172,34 +449,47 @@ def _apply_proxy_url(new_proxy: str) -> None:
 
 _load_settings()
 _apply_proxy_url(str(_SETTINGS.get("proxy_url") if "proxy_url" in _SETTINGS else PROXY_URL))
+_lifecycle()
 
 
 def _ensure_v1_api_key() -> str:
-    """保证聚合网关有一个 API Key；首次启动自动生成。"""
+    """保证聚合网关有一个 API Key；首次启动自动生成。损坏配置拒绝生成。"""
+    if _settings_corrupt():
+        return ""
     key = str(_SETTINGS.get("v1_api_key") or "").strip()
     if key:
         return key
-    key = "gm_" + secrets.token_hex(24)
-    _SETTINGS["v1_api_key"] = key
-    _save_settings()
+    try:
+        key = _SETTINGS_STORE.ensure_secret("v1_api_key", lambda: "gm_" + secrets.token_hex(24))
+    except (SettingsCorruptError, SettingsWriteError):
+        return ""
+    _sync_settings_memory(_SETTINGS_STORE.snapshot())
     return key
 
 
 def _regenerate_v1_api_key() -> str:
+    if _settings_corrupt():
+        return str(_SETTINGS.get("v1_api_key") or "")
     key = "gm_" + secrets.token_hex(24)
-    _SETTINGS["v1_api_key"] = key
-    _save_settings()
+    try:
+        key = _SETTINGS_STORE.replace_secret("v1_api_key", key)
+    except (SettingsCorruptError, SettingsWriteError):
+        return str(_SETTINGS.get("v1_api_key") or "")
+    _sync_settings_memory(_SETTINGS_STORE.snapshot())
     return key
 
 
 def _v1_auth_required() -> bool:
-    return bool(_SETTINGS.get("require_v1_auth", True)) and bool(str(_SETTINGS.get("v1_api_key") or "").strip())
+    """鉴权失败安全关闭：配置损坏或显式开启鉴权时必须校验，不再因空密钥放行。"""
+    if _settings_corrupt():
+        return True
+    return bool(_SETTINGS.get("require_v1_auth", True))
 
 
 def _v1_gateway_info() -> dict[str, Any]:
     """面板展示用：聚合网关地址、密钥、端点与模型统计。"""
     key = _ensure_v1_api_key()
-    base = f"http://127.0.0.1:{SERVER_PORT}"
+    base = _get_trusted_public_base_url(SERVER_PORT)
     try:
         all_models = v1_gateway.aggregate_models(SERVICES, _get_service_api_key).get("data") or []
         models = [m for m in all_models if not m.get("is_alias")]
@@ -217,6 +507,7 @@ def _v1_gateway_info() -> dict[str, Any]:
         "openai_base_url": f"{base}/v1",
         "api_key": key,
         "auth_required": _v1_auth_required(),
+        "cors_allowed_origins": list(_get_v1_cors_allowed_origins()),
         "max_concurrent": v1_gateway.max_concurrent_tasks(),
         "model_total": len(models),
         "models_by_category": by_cat,
@@ -233,19 +524,19 @@ def _v1_gateway_info() -> dict[str, Any]:
             {"method": "GET", "path": "/v1/audio/tasks/{id}", "desc": "轮询音频任务"},
             {"method": "POST", "path": "/v1/audio/speech", "desc": "OpenAI 标准语音合成（TTS，返回音频流）"},
             {"method": "POST", "path": "/v1/audio/transcriptions", "desc": "OpenAI 标准语音转写（ASR，返回文本）"},
+            {"method": "GET", "path": "/v1/assets/{id}", "desc": "受保护媒体资产读取（Bearer 鉴权）"},
         ],
     }
 
 
 def _notify_tray(title: str, message: str) -> None:
     log_manager.append_event(f"{title}：{message}", "WARN" if "⚠" in title else "INFO")
-    if not _SETTINGS.get("notify_enabled", True):
-        return
-    if _TRAY_ICON is not None:
-        try:
-            _TRAY_ICON.notify(message[:200], title[:60])
-        except Exception:
-            pass
+    desktop_shell.send_tray_notification(
+        _TRAY_ICON,
+        title,
+        message,
+        enabled=bool(_SETTINGS.get("notify_enabled", True)),
+    )
 
 
 def _refresh_model_summary_once(force: bool = False) -> dict[str, Any]:
@@ -370,6 +661,9 @@ def _get_service_api_key(svc_id: str) -> str:
             if "KEY" in k.upper() and v:
                 return v
     return ""
+
+
+v1_gateway.set_recovery_context(lambda: SERVICES, _get_service_api_key)
 
 
 # ======================== 开机自启 ========================
@@ -683,12 +977,29 @@ def _check_watchdog() -> None:
         if rt.get("running"):
             _DOWN_TICKS[sid] = 0
             continue
-        if sid in _USER_STOPPED or _PENDING_ACTION.get(sid):
+        if sid in _USER_STOPPED or _lifecycle().is_user_stopped(sid) or _PENDING_ACTION.get(sid):
+            _DOWN_TICKS[sid] = 0
+            continue
+        decision = _lifecycle().decide_watchdog(
+            sid,
+            rt,
+            watchdog_enabled=bool(_SETTINGS.get("watchdog_enabled", True)),
+            pending=_PENDING_ACTION.get(sid),
+        )
+        if not decision.allow:
             _DOWN_TICKS[sid] = 0
             continue
         ticks = _DOWN_TICKS.get(sid, 0) + 1
         _DOWN_TICKS[sid] = ticks
         if ticks >= 2:
+            recheck = _lifecycle().recheck_before_start(
+                sid,
+                source=SOURCE_WATCHDOG,
+                runtime=_RUNTIME_CACHE.get(sid) or {},
+            )
+            if not recheck.allow:
+                _DOWN_TICKS[sid] = 0
+                continue
             _DOWN_TICKS[sid] = -4  # 冷却 8 秒等待启动完成
             _WATCHDOG_RESTARTS[sid] = _WATCHDOG_RESTARTS.get(sid, 0) + 1
             _LAST_WATCHDOG_EVENT = f"{time.strftime('%H:%M:%S')} 自动拉起 {svc['name']}"
@@ -731,6 +1042,12 @@ def _sync_started_grok(last_pid):
 def _background_monitor_loop() -> None:
     log_manager.append_event("PrismGate 后台监控线程启动")
     _refresh_runtime_once()
+    _restore_managed_services_on_launch()
+    threading.Thread(
+        target=lambda: v1_gateway.reconcile_interrupted_video_receipts(SERVICES, _get_service_api_key),
+        daemon=True,
+        name="muse-receipt-recovery",
+    ).start()
     last_grok_pid = _sync_started_grok(None)
     _suppress_wails_tray_icons()
     last_wails_pids = tuple((_RUNTIME_CACHE.get(sid) or {}).get("pid") for sid in ("aistudio2api", "gemini2api"))
@@ -756,12 +1073,20 @@ def _background_monitor_loop() -> None:
             threading.Thread(target=_refresh_model_summary_once, daemon=True).start()
         if tick % 1800 == 0:
             v1_gateway.maintain_task_backup()
+        if tick % 15 == 0:
+            threading.Thread(
+                target=lambda: v1_gateway.reconcile_interrupted_video_receipts(SERVICES, _get_service_api_key),
+                daemon=True,
+                name="muse-receipt-recovery",
+            ).start()
         if tick % 30 == 0:
             eff_proxy = str(_SETTINGS.get("proxy_url") or "").strip()
             if not _is_proxy_reachable(eff_proxy):
                 if not proxy_wait_logged:
                     log_manager.append_event(f"代理 {eff_proxy} 尚未就绪，暂缓自动续登以防误触发退避冷却", "WARN")
                     proxy_wait_logged = True
+                # 代理未就绪时只允许 GET 续询原导入任务，不传入失效账号，避免未经授权发起续期。
+                _ACCOUNT_SYNC.trigger_auto_heal_if_needed()
             else:
                 if proxy_wait_logged:
                     log_manager.append_event(f"代理 {eff_proxy} 已就绪，恢复自动续登检查", "INFO")
@@ -777,16 +1102,17 @@ def _background_monitor_loop() -> None:
                 gm_running = bool((_RUNTIME_CACHE.get("gemini2api") or {}).get("running"))
                 vids_running = bool((_RUNTIME_CACHE.get("vids2api") or {}).get("running"))
                 bad_emails_by_service: dict[str, list[str]] = {}
-                if f2_running and f2_acc.get("bad_emails"):
-                    bad_emails_by_service["flow2api"] = list(f2_acc["bad_emails"])
-                if fm_running and fm_acc.get("bad_emails"):
-                    bad_emails_by_service["flowmusic2api"] = list(fm_acc["bad_emails"])
-                if ai_running and ai_acc.get("bad_emails"):
-                    bad_emails_by_service["aistudio2api"] = list(ai_acc["bad_emails"])
-                if gm_running and gm_acc.get("bad_emails"):
-                    bad_emails_by_service["gemini2api"] = list(gm_acc["bad_emails"])
-                if vids_running and vids_acc.get("bad_emails"):
-                    bad_emails_by_service["vids2api"] = list(vids_acc["bad_emails"])
+                heal_sources = (
+                    ("flow2api", f2_running, f2_acc),
+                    ("flowmusic2api", fm_running, fm_acc),
+                    ("aistudio2api", ai_running, ai_acc),
+                    ("gemini2api", gm_running, gm_acc),
+                    ("vids2api", vids_running, vids_acc),
+                )
+                for sid, running, acc in heal_sources:
+                    emails = _account_heal_email_list(acc)
+                    if running and emails:
+                        bad_emails_by_service[sid] = emails
                 _ACCOUNT_SYNC.trigger_auto_heal_if_needed(
                     flow2api_bad=f2_running and f2_acc.get("state") in ("warn", "err"),
                     flowmusic_bad=fm_running and fm_acc.get("state") in ("warn", "err"),
@@ -840,6 +1166,35 @@ def _run_ps1_sync(path: str, work_dir: str, timeout: float = 20.0) -> bool:
         return False
 
 
+def _restore_managed_services_on_launch() -> None:
+    runtime_map = {svc["id"]: dict(_RUNTIME_CACHE.get(svc["id"]) or {}) for svc in SERVICES}
+    for decision in _lifecycle().plan_launch_restore(runtime_map):
+        if decision.allow:
+            control_service(decision.service_id, "start", automatic=True)
+
+
+def _start_all_managed_services() -> None:
+    try:
+        _lifecycle().record_start_all()
+        _sync_user_stopped_memory()
+    except SettingsCorruptError:
+        log_manager.append_event("设置文件损坏，已拒绝改写手动停止意图", "WARN")
+        return
+    for svc in SERVICES:
+        control_service(svc["id"], "start")
+
+
+def _stop_all_managed_services() -> None:
+    try:
+        _lifecycle().record_stop_all()
+        _sync_user_stopped_memory()
+    except SettingsCorruptError:
+        log_manager.append_event("设置文件损坏，已拒绝改写手动停止意图", "WARN")
+        return
+    for svc in SERVICES:
+        control_service(svc["id"], "stop")
+
+
 def _restart_service_sync(svc: dict[str, Any], wait_ready: float = 60.0) -> tuple[bool, str]:
     """同步重启一个网关，并等它重新监听端口。
 
@@ -850,7 +1205,11 @@ def _restart_service_sync(svc: dict[str, Any], wait_ready: float = 60.0) -> tupl
     stop_abs = os.path.join(WORKSPACE_DIR, svc["stop_target"])
     start_abs = os.path.join(WORKSPACE_DIR, svc["start_target"])
 
-    _USER_STOPPED.discard(sid)
+    try:
+        _lifecycle().record_restart(sid)
+        _sync_user_stopped_memory()
+    except SettingsCorruptError:
+        return False, "设置文件损坏，已拒绝改写启停意图"
     _PENDING_ACTION[sid] = "重启中..."
     _bump_seq()
 
@@ -881,14 +1240,20 @@ def _restart_service_sync(svc: dict[str, Any], wait_ready: float = 60.0) -> tupl
     return False, f"重启后 {int(wait_ready)} 秒内端口 {svc['port']} 未就绪"
 
 
-def control_service(service_id: str, action: str, by_watchdog: bool = False) -> tuple[bool, str]:
+def control_service(service_id: str, action: str, by_watchdog: bool = False, automatic: bool = False) -> tuple[bool, str]:
     svc = next((s for s in SERVICES if s["id"] == service_id), None)
     if not svc:
         return False, f"未知服务: {service_id}"
 
     work_dir = os.path.join(WORKSPACE_DIR, svc["folder"])
     if action == "restart":
-        _USER_STOPPED.discard(service_id)
+        try:
+            recorded = _lifecycle().record_restart(service_id)
+        except SettingsCorruptError:
+            return False, "设置文件损坏，已拒绝改写启停意图"
+        if not recorded.allow:
+            return False, recorded.reason
+        _sync_user_stopped_memory()
         _PENDING_ACTION[service_id] = "重启中..."
         _bump_seq()
 
@@ -922,11 +1287,31 @@ def control_service(service_id: str, action: str, by_watchdog: bool = False) -> 
         return True, f"{svc['name']} 正在重启..."
 
     if action == "start":
-        _USER_STOPPED.discard(service_id)
+        runtime = dict(_RUNTIME_CACHE.get(service_id) or {})
+        if by_watchdog or automatic:
+            source = SOURCE_WATCHDOG if by_watchdog else SOURCE_LAUNCH
+            decision = _lifecycle().decide_start(
+                service_id,
+                source=source,
+                runtime=runtime,
+                watchdog_enabled=bool(_SETTINGS.get("watchdog_enabled", True)),
+                pending=_PENDING_ACTION.get(service_id),
+                recheck=True,
+            )
+            if not decision.allow:
+                return False, decision.reason
+        else:
+            try:
+                recorded = _lifecycle().record_manual_start(service_id)
+            except SettingsCorruptError:
+                return False, "设置文件损坏，已拒绝改写启停意图"
+            if not recorded.allow:
+                return False, recorded.reason
+            _sync_user_stopped_memory()
         target_abs = os.path.join(WORKSPACE_DIR, svc["start_target"])
         if not os.path.exists(target_abs):
             return False, f"找不到启动脚本: {target_abs}"
-        _PENDING_ACTION[service_id] = "自愈拉起..." if by_watchdog else "启动中..."
+        _PENDING_ACTION[service_id] = "自愈拉起..." if (by_watchdog or automatic) else "启动中..."
         _bump_seq()
         subprocess.Popen(
             [
@@ -946,7 +1331,13 @@ def control_service(service_id: str, action: str, by_watchdog: bool = False) -> 
 
     if action == "stop":
         if not by_watchdog:
-            _USER_STOPPED.add(service_id)
+            try:
+                recorded = _lifecycle().record_manual_stop(service_id)
+            except SettingsCorruptError:
+                return False, "设置文件损坏，已拒绝改写启停意图"
+            if not recorded.allow:
+                return False, recorded.reason
+            _sync_user_stopped_memory()
         target_abs = os.path.join(WORKSPACE_DIR, svc["stop_target"])
         _PENDING_ACTION[service_id] = "停止中..."
         _bump_seq()
@@ -1003,6 +1394,28 @@ def deep_inspect_accounts() -> tuple[bool, str]:
     return ok, msg
 
 
+def _account_cache_view(sid: str, running: bool, user_stopped: bool, pending: Any) -> dict[str, Any]:
+    """热路径只读账号缓存，并按内存运行标志重投影 product_status。"""
+    cached = _ACCOUNT_CACHE.get(sid)
+    if not isinstance(cached, dict):
+        return {"state": "unknown", "summary": "检测中...", "detail": ""}
+    view = dict(cached)
+    status = view.get("product_status")
+    if isinstance(status, dict):
+        try:
+            from core.product_status import overlay_runtime_status
+
+            view["product_status"] = overlay_runtime_status(
+                status,
+                running=running,
+                user_stopped=user_stopped,
+                pending=pending,
+            )
+        except Exception:
+            view["product_status"] = status
+    return view
+
+
 def get_fast_status() -> dict[str, Any]:
     items: list[dict[str, Any]] = []
     running_count = 0
@@ -1027,13 +1440,13 @@ def get_fast_status() -> dict[str, Any]:
             "admin_url": _ADMIN_PROXY.get_effective_admin_url(sid, svc["admin_url"]),
             "raw_admin_url": svc["admin_url"],
             "running": running,
-            "user_stopped": sid in _USER_STOPPED,
+            "user_stopped": sid in _USER_STOPPED or _lifecycle().is_user_stopped(sid),
             "pending": _PENDING_ACTION.get(sid),
             "pid": rt.get("pid"),
             "mem_mb": rt.get("mem_mb", 0.0),
             "autostart": autostart,
             "watchdog_restarts": _WATCHDOG_RESTARTS.get(sid, 0),
-            "account": _ACCOUNT_CACHE.get(sid) or {"state": "unknown", "summary": "检测中...", "detail": ""},
+            "account": _account_cache_view(sid, running, sid in _USER_STOPPED or _lifecycle().is_user_stopped(sid), _PENDING_ACTION.get(sid)),
         })
 
     return {
@@ -1108,50 +1521,482 @@ def _grok_credentials(automatic: bool) -> dict[str, str]:
 
 
 _GROK_SESSIONS = GrokAdminSessions(credentials=_grok_credentials)
+_MUSE_KEEPALIVE_TRACKER = MuseKeepaliveTracker(
+    persist_path=os.path.join(WORKSPACE_DIR, "data", "cache", "muse-keepalive.json"),
+)
+
+
+def _on_muse_accounts_sync(
+    raw_accounts: list[dict[str, Any]] | None,
+    *,
+    changed: bool = False,
+    offline: bool = False,
+    now: float | None = None,
+) -> None:
+    """Muse 账号变更、保活或原生插件导入后同步更新首页账号缓存与前端状态序号。"""
+    cur = float(now if now is not None else time.time())
+    prev = _ACCOUNT_CACHE.get("muse2api") or {}
+    if raw_accounts is not None:
+        summary = account_probe.summarize_muse_accounts(
+            raw_accounts,
+            workspace_dir=WORKSPACE_DIR,
+            now=cur,
+            cookie_expire_warn_days=float(_SETTINGS.get("cookie_expire_warn_days") or 0),
+        )
+        prev_sig = (
+            prev.get("state"),
+            prev.get("reason"),
+            prev.get("summary"),
+            prev.get("total"),
+            prev.get("active"),
+            prev.get("video_active"),
+            prev.get("per_account"),
+        )
+        new_sig = (
+            summary.get("state"),
+            summary.get("reason"),
+            summary.get("summary"),
+            summary.get("total"),
+            summary.get("active"),
+            summary.get("video_active"),
+            summary.get("per_account"),
+        )
+        _ACCOUNT_CACHE["muse2api"] = summary
+        if changed or prev_sig != new_sig:
+            if not changed:
+                model_catalog.invalidate_models_cache("muse2api")
+                account_probe.invalidate_tier_capabilities_cache()
+                v1_gateway.invalidate_model_index()
+            _bump_seq()
+    elif offline:
+        if prev.get("state") != "offline":
+            _ACCOUNT_CACHE["muse2api"] = account_probe._attach_product_status(
+                {"state": "offline", "summary": "未运行", "detail": "", "checked_at": cur},
+                "muse2api",
+                [],
+                now=cur,
+                service={"running": False},
+            )
+            if not changed:
+                model_catalog.invalidate_models_cache("muse2api")
+                account_probe.invalidate_tier_capabilities_cache()
+                v1_gateway.invalidate_model_index()
+            _bump_seq()
+
+
+def _new_muse_accounts_client() -> MuseAccounts:
+    return MuseAccounts(
+        api_key_getter=lambda: _get_service_api_key("muse2api"),
+        workspace_dir=WORKSPACE_DIR,
+        expire_warn_days_getter=lambda: float(_SETTINGS.get("cookie_expire_warn_days") or 0),
+        keepalive_tracker=_MUSE_KEEPALIVE_TRACKER,
+    )
+
+
+_MUSE_SESSIONS = MuseAdminSessions(
+    factory=_new_muse_accounts_client,
+    on_sync=_on_muse_accounts_sync,
+)
+
+
+def _strict_optional_bool(payload: dict[str, Any], key: str) -> tuple[bool | None, str]:
+    if key not in payload:
+        return None, ""
+    value = payload.get(key)
+    if value is True or value is False:
+        return value, ""
+    return None, f"{key} 必须是布尔值 true 或 false"
+
+
+def _account_sync_flag_error(payload: dict[str, Any]) -> str:
+    only_failed, err = _strict_optional_bool(payload, "only_failed")
+    if err:
+        return err
+    verify_only, err = _strict_optional_bool(payload, "verify_only")
+    if err:
+        return err
+    retry_confirmed, err = _strict_optional_bool(payload, "retry_confirmed")
+    if err:
+        return err
+    if verify_only is True and retry_confirmed is True:
+        return "verify_only 与 retry_confirmed 不能同时为 true"
+    if verify_only is True and only_failed is not True:
+        return "核实请求需要设置 only_failed 为 true"
+    if retry_confirmed is True and only_failed is not True:
+        return "局部重试需要设置 only_failed 为 true"
+    return ""
 
 
 class ManagerRequestHandler(BaseHTTPRequestHandler):
     def log_message(self, format: str, *args: Any) -> None:
         return
 
-    def _send_json(self, data: Any, status: int = 200) -> None:
+    def handle(self) -> None:
+        if not _MANAGER_EXIT.begin_request():
+            self.close_connection = True
+            try:
+                body = b'{"ok":false,"error":"manager shutting down"}'
+                self.send_response(503)
+                self.send_header("Content-Type", "application/json; charset=utf-8")
+                self.send_header("Content-Length", str(len(body)))
+                self.send_header("Connection", "close")
+                self.end_headers()
+                self.wfile.write(body)
+            except Exception:
+                pass
+            return
+        try:
+            super().handle()
+        finally:
+            _MANAGER_EXIT.end_request()
+
+    def _request_path(self) -> str:
+        return urllib.parse.urlparse(getattr(self, "path", "") or "").path
+
+    def _trusted_public_base_url(self) -> str:
+        return _get_trusted_public_base_url(self.server.server_port)
+
+    def _drain_request_body(self) -> None:
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            return
+        if length <= 0:
+            return
+        remaining = min(length, 1024 * 1024)
+        try:
+            while remaining > 0:
+                chunk = self.rfile.read(min(65536, remaining))
+                if not chunk:
+                    break
+                remaining -= len(chunk)
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
+            return
+
+    def _deny_management(self, status: int, error: str, *, drain_body: bool = False) -> None:
+        if drain_body:
+            self._drain_request_body()
+        self._send_json({"ok": False, "error": error}, status=status)
+
+    def _issue_console_session_cookie(self) -> str:
+        existing = admin_http_security.parse_cookie_header(self.headers.get("Cookie"))
+        store = admin_http_security.session_store()
+        if existing and store.touch(existing):
+            token = existing
+        else:
+            token = store.issue(existing)
+        return admin_http_security.format_session_cookie(token)
+
+    def _guard_console_document(self) -> bool:
+        decision = admin_http_security.authorize_console_document(
+            self.headers, self.server.server_port
+        )
+        if decision.get("allowed"):
+            return True
+        self._deny_management(int(decision.get("status") or 403), str(decision.get("error") or "仅允许本机控制台访问"))
+        return False
+
+    def _guard_management_api(self, path: str, method: str, *, drain_body: bool = False) -> bool:
+        self._admin_reveal_secrets = True
+        if not admin_http_security.is_management_api_path(path):
+            return True
+        decision = admin_http_security.authorize_management_request(
+            method,
+            path,
+            self.headers,
+            self.server.server_port,
+        )
+        self._admin_reveal_secrets = bool(decision.get("reveal_secrets"))
+        if decision.get("allowed"):
+            return True
+        self._deny_management(
+            int(decision.get("status") or 403),
+            str(decision.get("error") or "仅允许本机控制台访问"),
+            drain_body=drain_body,
+        )
+        return False
+
+    def _handle_settings_backup(
+        self,
+        path: str,
+        payload: dict[str, Any],
+        raw_bytes: bytes,
+        length: int,
+    ) -> None:
+        if length > 4096:
+            self._send_json({"error": "请求过大"}, status=413)
+            return
+        if raw_bytes:
+            try:
+                parsed = json.loads(raw_bytes.decode("utf-8"))
+            except Exception:
+                self._send_json({"error": "请求内容无效"}, status=400)
+                return
+            if not isinstance(parsed, dict):
+                self._send_json({"error": "请求内容无效"}, status=400)
+                return
+            payload = parsed
+        elif not isinstance(payload, dict):
+            payload = {}
+
+        def _sync_after_write() -> None:
+            _sync_settings_memory(_SETTINGS_STORE.snapshot())
+            _sync_user_stopped_memory()
+
+        try:
+            if path == "/api/settings/backups/create":
+                result = settings_backup.create_backup(SETTINGS_PATH, _SETTINGS_STORE, payload)
+                self._send_json(result)
+                return
+            if path == "/api/settings/backups/preview":
+                self._send_json(settings_backup.preview_backup(SETTINGS_PATH, _SETTINGS_STORE, payload))
+                return
+            if path == "/api/settings/backups/restore":
+                try:
+                    result = settings_backup.restore_backup(SETTINGS_PATH, _SETTINGS_STORE, payload)
+                finally:
+                    _sync_after_write()
+                self._send_json(result)
+                return
+            try:
+                result = settings_backup.undo_backup(SETTINGS_PATH, _SETTINGS_STORE, payload)
+            finally:
+                _sync_after_write()
+            self._send_json(result)
+        except settings_backup.SettingsBackupApiError as exc:
+            self._send_json({"error": str(exc)}, status=exc.status)
+        except Exception:
+            self._send_json({"error": "设置备份操作失败"}, status=500)
+
+    def _gateway_info_payload(self) -> dict[str, Any]:
+        return admin_http_security.redact_gateway_info(
+            _v1_gateway_info(),
+            reveal_secrets=bool(getattr(self, "_admin_reveal_secrets", True)),
+        )
+
+    def _send_v1_cors_headers(
+        self,
+        path: str,
+        *,
+        is_preflight: bool = False,
+        allowed_methods: tuple[str, ...] | None = None,
+        allow_origin_override: str | None = None,
+    ) -> None:
+        """仅面向 /v1/* 数据接口及受保护媒体读取写入白名单 CORS 与 Vary 头。"""
+        if not v1_http_security.is_v1_cors_path(path):
+            return
+        if is_preflight:
+            self.send_header("Vary", "Origin, Access-Control-Request-Method, Access-Control-Request-Headers")
+        else:
+            self.send_header("Vary", "Origin")
+
+        if allow_origin_override is not None:
+            matched = allow_origin_override
+        else:
+            matched = v1_http_security.match_allowed_origin(
+                self.headers.get("Origin"),
+                _get_v1_cors_allowed_origins(),
+            ) or ""
+
+        if matched:
+            self.send_header("Access-Control-Allow-Origin", matched)
+            if is_preflight:
+                if allowed_methods:
+                    self.send_header("Access-Control-Allow-Methods", ", ".join(allowed_methods))
+                self.send_header("Access-Control-Allow-Headers", v1_http_security.V1_CORS_ALLOW_HEADERS)
+                self.send_header("Access-Control-Max-Age", v1_http_security.V1_CORS_MAX_AGE)
+            else:
+                self.send_header("Access-Control-Expose-Headers", v1_http_security.V1_CORS_EXPOSE_HEADERS)
+
+    def _send_json(
+        self,
+        data: Any,
+        status: int = 200,
+        *,
+        cors_path: str | None = None,
+        is_preflight: bool = False,
+        suppress_cors_allow: bool = False,
+        extra_headers: dict[str, str] | None = None,
+    ) -> None:
         body = json.dumps(data, ensure_ascii=False).encode("utf-8")
+        path = self._request_path() if cors_path is None else cors_path
         self.send_response(status)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Cache-Control", "no-store")
         self.send_header("Content-Length", str(len(body)))
+        if extra_headers:
+            for hk, hv in extra_headers.items():
+                self.send_header(hk, hv)
+        self._send_v1_cors_headers(
+            path,
+            is_preflight=is_preflight,
+            allow_origin_override="" if suppress_cors_allow else None,
+        )
         self.end_headers()
         self.wfile.write(body)
 
-    def _check_v1_auth(self) -> bool:
-        """校验聚合网关 Bearer Key；未开启鉴权时直接放行。失败时已写回响应。"""
-        self._authed_client_id = ""
-        if not _v1_auth_required():
-            return True
+    def _has_valid_v1_token(self) -> bool:
+        """仅从标准鉴权请求头校验主 Key 或子 Key，绝不接受 URL 查询参数中的密钥。"""
         expected = str(_SETTINGS.get("v1_api_key") or "").strip()
         raw = self.headers.get("Authorization") or ""
         token = raw[7:].strip() if raw.lower().startswith("bearer ") else ""
         if not token:
             # 兼容 OpenAI 风格的 x-api-key 与 Gemini 风格 header
             token = (self.headers.get("x-api-key") or self.headers.get("x-goog-api-key") or "").strip()
-        if secrets.compare_digest(token, expected):
+        if expected and token and secrets.compare_digest(token, expected):
+            self._authed_principal = api_keys.principal_for_master()
             return True
         if token:
             sub = api_keys.verify_key(v1_gateway._TASK_DB_PATH, token)
             if sub is not None:
                 self._authed_client_id = str(sub.get("client_id") or "").strip()
+                self._authed_principal = api_keys.principal_for_subkey(str(sub.get("id") or ""))
                 return True
+        return False
+
+    def _check_v1_auth(self) -> bool:
+        """校验聚合网关 Bearer Key；未开启鉴权时直接放行。失败时已写回响应。"""
+        self._authed_client_id = ""
+        self._authed_principal = ""
+        if not _v1_auth_required():
+            return True
+        if self._has_valid_v1_token():
+            return True
         self._send_json(
             v1_gateway._error_body("缺少或错误的 API Key；请在管家面板的「聚合网关」区块查看", "invalid_api_key"),
             status=401,
         )
         return False
 
+    def _serve_protected_asset(self, asset_id: str, *, head_only: bool = False) -> None:
+        """受保护媒体统一读取（覆盖 /v1/assets/{id} 与兼容旧入口 /api/v1-gateway/assets/{id}）。"""
+        if not self._check_v1_auth():
+            return
+        parsed = urllib.parse.urlparse(self.path)
+        path = parsed.path
+        assets_dir = _resolve_assets_dir(v1_gateway._TASK_DB_PATH)
+        resolved = asset_store.resolve_asset_path(assets_dir, v1_gateway._TASK_DB_PATH, asset_id)
+        if resolved is None:
+            if path.startswith("/v1/"):
+                self._send_json(v1_gateway._error_body("资产不存在", "not_found"), status=404)
+            else:
+                self._send_json({"ok": False, "error": "资产不存在"}, status=404)
+            return
+        file_path, mime_type = resolved
+        data = file_path.read_bytes()
+        qs = urllib.parse.parse_qs(parsed.query)
+        download = (qs.get("download") or [""])[0] in ("1", "true")
+        disp_type = "attachment" if download else "inline"
+        self.send_response(200)
+        self.send_header("Content-Type", mime_type)
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Content-Disposition", f'{disp_type}; filename="{file_path.name}"')
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Cache-Control", "private, no-store")
+        self._send_v1_cors_headers(path)
+        self.end_headers()
+        if not head_only:
+            self.wfile.write(data)
+
+    def do_OPTIONS(self) -> None:
+        path = self._request_path()
+        if not v1_http_security.is_v1_cors_path(path):
+            # 管理接口与控制台页面绝不开放 CORS 预检
+            self._send_json({"ok": False, "error": "Method Not Allowed"}, status=405, cors_path="")
+            return
+
+        allowed_methods = v1_http_security.cors_allowed_methods(path)
+        if allowed_methods is None:
+            self._send_json(
+                v1_gateway._error_body("not found", "not_found"),
+                status=404,
+                is_preflight=True,
+                suppress_cors_allow=True,
+            )
+            return
+
+        allow_hdr = ", ".join(allowed_methods)
+        origin = self.headers.get("Origin")
+        req_method = (self.headers.get("Access-Control-Request-Method") or "").strip().upper()
+
+        if origin is not None:
+            matched = v1_http_security.match_allowed_origin(origin, _get_v1_cors_allowed_origins())
+            if not matched:
+                self._send_json(
+                    v1_gateway._error_body("CORS origin not allowed", "cors_origin_denied"),
+                    status=403,
+                    is_preflight=True,
+                    suppress_cors_allow=True,
+                )
+                return
+            if req_method and req_method not in allowed_methods:
+                self._send_json(
+                    v1_gateway._error_body("CORS method not allowed", "method_not_allowed"),
+                    status=405,
+                    is_preflight=True,
+                    suppress_cors_allow=True,
+                    extra_headers={"Allow": allow_hdr},
+                )
+                return
+            self.send_response(204)
+            self.send_header("Allow", allow_hdr)
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", "0")
+            self._send_v1_cors_headers(
+                path,
+                is_preflight=True,
+                allowed_methods=allowed_methods,
+                allow_origin_override=matched,
+            )
+            self.end_headers()
+            return
+
+        if req_method and req_method not in allowed_methods:
+            self._send_json(
+                v1_gateway._error_body("method not allowed", "method_not_allowed"),
+                status=405,
+                is_preflight=True,
+                suppress_cors_allow=True,
+                extra_headers={"Allow": allow_hdr},
+            )
+            return
+        self.send_response(204)
+        self.send_header("Allow", allow_hdr)
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Length", "0")
+        self._send_v1_cors_headers(path, is_preflight=False, allow_origin_override="")
+        self.end_headers()
+
+    def do_HEAD(self) -> None:
+        path = self._request_path()
+        if path.startswith("/v1/assets/"):
+            asset_id = path[len("/v1/assets/"):].strip()
+            self._serve_protected_asset(asset_id, head_only=True)
+            return
+        if path.startswith("/api/v1-gateway/assets/"):
+            asset_id = path[len("/api/v1-gateway/assets/"):].strip()
+            self._serve_protected_asset(asset_id, head_only=True)
+            return
+        if path == "/v1/models":
+            if not self._check_v1_auth():
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Cache-Control", "no-store")
+            self._send_v1_cors_headers(path)
+            self.end_headers()
+            return
+        self.send_response(405)
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
     def do_GET(self) -> None:
         parsed = urllib.parse.urlparse(self.path)
         path = parsed.path
 
         if path in ("/", "/index.html"):
+            if not self._guard_console_document():
+                return
             with open(os.path.join(UI_DIR, "index.html"), "rb") as f:
                 content = f.read()
             self.send_response(200)
@@ -1163,7 +2008,7 @@ class ManagerRequestHandler(BaseHTTPRequestHandler):
             return
 
         if path in (
-            "/style.css", "/app.js",
+            "/style.css", "/app.js", "/nav.js",
             "/access.css", "/access.js",
             "/history.css", "/history.js",
             "/model_details.css", "/model_details.js", "/ops.js",
@@ -1171,11 +2016,14 @@ class ManagerRequestHandler(BaseHTTPRequestHandler):
             fpath = os.path.join(UI_DIR, path.lstrip("/"))
             ctype = "text/css; charset=utf-8" if path.endswith(".css") else "application/javascript; charset=utf-8"
             if os.path.isfile(fpath):
+                if not self._guard_console_document():
+                    return
                 with open(fpath, "rb") as f:
                     content = f.read()
                 self.send_response(200)
                 self.send_header("Content-Type", ctype)
                 self.send_header("Cache-Control", "no-store")
+                self.send_header("Set-Cookie", self._issue_console_session_cookie())
                 self.send_header("Content-Length", str(len(content)))
                 self.end_headers()
                 self.wfile.write(content)
@@ -1194,8 +2042,20 @@ class ManagerRequestHandler(BaseHTTPRequestHandler):
                 self.wfile.write(data)
                 return
 
+        if path.startswith("/api/") and not self._guard_management_api(path, "GET"):
+            return
+
         if path == "/api/status":
             self._send_json(get_fast_status())
+            return
+
+        if path == "/api/settings/backups":
+            try:
+                self._send_json(settings_backup.list_backups(SETTINGS_PATH))
+            except settings_backup.SettingsBackupApiError as exc:
+                self._send_json({"error": str(exc)}, status=exc.status)
+            except Exception:
+                self._send_json({"error": "无法列出设置备份"}, status=500)
             return
 
         if path == "/api/preflight":
@@ -1220,7 +2080,7 @@ class ManagerRequestHandler(BaseHTTPRequestHandler):
             return
 
         if path == "/api/v1-gateway":
-            self._send_json({"ok": True, "gateway": _v1_gateway_info()})
+            self._send_json({"ok": True, "gateway": self._gateway_info_payload()})
             return
 
         if path == "/api/v1-gateway/stats":
@@ -1235,7 +2095,11 @@ class ManagerRequestHandler(BaseHTTPRequestHandler):
 
         if path == "/api/v1-gateway/tasks":
             summary = urllib.parse.parse_qs(parsed.query).get("summary") == ["1"]
-            self._send_json({"ok": True, "queue": v1_gateway.queue_state(), "tasks": v1_gateway.list_tasks(summary=summary)})
+            self._send_json({
+                "ok": True,
+                "queue": v1_gateway.queue_state(),
+                "tasks": v1_gateway.list_tasks(summary=summary, public_base_url=self._trusted_public_base_url()),
+            })
             return
 
         if path == "/api/v1-gateway/lifecycle":
@@ -1290,20 +2154,7 @@ class ManagerRequestHandler(BaseHTTPRequestHandler):
 
         if path.startswith("/api/v1-gateway/assets/"):
             asset_id = path[len("/api/v1-gateway/assets/"):].strip()
-            db_dir = os.path.dirname(os.path.abspath(v1_gateway._TASK_DB_PATH))
-            assets_dir = os.path.join(db_dir, "..", "assets") if os.path.basename(db_dir) == "databases" else os.path.join(db_dir, "assets")
-            resolved = asset_store.resolve_asset_path(assets_dir, v1_gateway._TASK_DB_PATH, asset_id)
-            if resolved is None:
-                self._send_json({"ok": False, "error": "资产不存在"}, status=404)
-                return
-            file_path, mime_type = resolved
-            data = file_path.read_bytes()
-            self.send_response(200)
-            self.send_header("Content-Type", mime_type)
-            self.send_header("Content-Length", str(len(data)))
-            self.send_header("Cache-Control", "private, max-age=3600")
-            self.end_headers()
-            self.wfile.write(data)
+            self._serve_protected_asset(asset_id)
             return
 
         if path == "/api/v1-gateway/diagnostics":
@@ -1358,6 +2209,11 @@ class ManagerRequestHandler(BaseHTTPRequestHandler):
             self._send_json(model_catalog.list_service_models(sid, SERVICES, _get_service_api_key, force_refresh=force))
             return
 
+        if path.startswith("/v1/assets/"):
+            asset_id = path[len("/v1/assets/"):].strip()
+            self._serve_protected_asset(asset_id)
+            return
+
         if path == "/v1/models":
             if not self._check_v1_auth():
                 return
@@ -1375,6 +2231,10 @@ class ManagerRequestHandler(BaseHTTPRequestHandler):
             self._handle_v1_get(path)
             return
 
+        if path.startswith("/v1/"):
+            self._send_json(v1_gateway._error_body("not found", "not_found"), status=404)
+            return
+
         if path == "/api/health-sweep":
             self._send_json({"ok": True, "sweep": _SWEEP_RUNNER.status()})
             return
@@ -1382,10 +2242,11 @@ class ManagerRequestHandler(BaseHTTPRequestHandler):
         self.send_error(404)
 
     def _handle_v1_get(self, path: str) -> None:
+        base_url = self._trusted_public_base_url()
         m = re.match(r"^/v1/images/tasks/([^/]+)$", path)
         if m:
             try:
-                self._send_json(v1_gateway.get_task(m.group(1), "image"))
+                self._send_json(v1_gateway.get_task(m.group(1), "image", public_base_url=base_url))
             except v1_gateway.V1Error as e:
                 self._send_json(v1_gateway._error_body(e.message), status=e.status)
             return
@@ -1393,24 +2254,29 @@ class ManagerRequestHandler(BaseHTTPRequestHandler):
         m = re.match(r"^/v1/audio/tasks/([^/]+)$", path)
         if m:
             try:
-                self._send_json(v1_gateway.get_task(m.group(1), "audio"))
+                self._send_json(v1_gateway.get_task(m.group(1), "audio", public_base_url=base_url))
             except v1_gateway.V1Error as e:
                 self._send_json(v1_gateway._error_body(e.message), status=e.status)
             return
         m = re.match(r"^/v1/videos/([^/]+)$", path)
         if m:
             try:
-                self._send_json(v1_gateway.get_task(m.group(1), "video"))
+                self._send_json(v1_gateway.get_task(m.group(1), "video", public_base_url=base_url))
             except v1_gateway.V1Error as e:
                 self._send_json(v1_gateway._error_body(e.message), status=e.status)
             return
-        self.send_error(404)
+        self._send_json(v1_gateway._error_body("not found", "not_found"), status=404)
 
     def do_POST(self) -> None:
         parsed = urllib.parse.urlparse(self.path)
         path = parsed.path
+        if path.startswith("/api/") and not self._guard_management_api(path, "POST", drain_body=True):
+            return
         if path.startswith("/api/grok-accounts/"):
             _GROK_SESSIONS.handle(self, path.removeprefix("/api/grok-accounts/"))
+            return
+        if path.startswith("/api/muse-accounts/"):
+            _MUSE_SESSIONS.handle(self, path.removeprefix("/api/muse-accounts/"))
             return
         length = int(self.headers.get("Content-Length") or 0)
         raw_bytes = self.rfile.read(length) if length > 0 else b""
@@ -1439,10 +2305,11 @@ class ManagerRequestHandler(BaseHTTPRequestHandler):
         if path == "/api/batch":
             act = payload.get("action", "")
             if act in ("start_all", "stop_all"):
-                sub = "start" if act == "start_all" else "stop"
-                for svc in SERVICES:
-                    control_service(svc["id"], sub)
-                msg = "已发送全部启动指令" if sub == "start" else "已发送全部停止指令"
+                if act == "start_all":
+                    _start_all_managed_services()
+                else:
+                    _stop_all_managed_services()
+                msg = "已发送全部启动指令" if act == "start_all" else "已发送全部停止指令"
                 self._send_json({"ok": True, "message": msg, "status": get_fast_status()})
                 return
             if act in ("enable_all_autostart", "disable_all_autostart"):
@@ -1457,7 +2324,20 @@ class ManagerRequestHandler(BaseHTTPRequestHandler):
             self._send_json({"ok": ok, "message": msg, "status": get_fast_status()})
             return
 
+        if path in (
+            "/api/settings/backups/create",
+            "/api/settings/backups/preview",
+            "/api/settings/backups/restore",
+            "/api/settings/backups/undo",
+        ):
+            self._handle_settings_backup(path, payload, raw_bytes, length)
+            return
+
         if path == "/api/settings":
+            if _settings_corrupt():
+                self._send_json({"ok": False, "message": "设置文件损坏或写入失败，已拒绝覆盖", "status": get_fast_status()}, status=409)
+                return
+            updates: dict[str, Any] = {}
             for k in (
                 "watchdog_enabled",
                 "notify_enabled",
@@ -1469,10 +2349,15 @@ class ManagerRequestHandler(BaseHTTPRequestHandler):
                 "colab_idle_stop_minutes",
             ):
                 if k in payload:
+                    updates[k] = payload[k]
                     _SETTINGS[k] = payload[k]
             if "proxy_url" in payload:
-                _apply_proxy_url(str(payload.get("proxy_url") or "").strip())
-            _save_settings()
+                cleaned_proxy = str(payload.get("proxy_url") or "").strip()
+                updates["proxy_url"] = cleaned_proxy
+                _apply_proxy_url(cleaned_proxy)
+            if not _patch_settings(updates):
+                self._send_json({"ok": False, "message": "设置文件损坏或写入失败，已拒绝覆盖", "status": get_fast_status()}, status=409)
+                return
             _bump_seq()
             log_manager.append_event("已更新系统与预警设置")
             self._send_json({"ok": True, "message": "设置已保存", "status": get_fast_status()})
@@ -1486,7 +2371,10 @@ class ManagerRequestHandler(BaseHTTPRequestHandler):
             except ValueError as exc:
                 self._send_json({"ok": False, "error": str(exc)}, status=400)
                 return
-            self._send_json({"ok": True, "key": created})
+            self._send_json(admin_http_security.redact_created_key(
+                {"ok": True, "key": created},
+                reveal_secrets=bool(getattr(self, "_admin_reveal_secrets", True)),
+            ))
             return
 
         if path == "/api/v1-gateway/keys/revoke":
@@ -1519,7 +2407,7 @@ class ManagerRequestHandler(BaseHTTPRequestHandler):
             return
 
         if path == "/api/v1-gateway":
-            self._send_json({"ok": True, "gateway": _v1_gateway_info()})
+            self._send_json({"ok": True, "gateway": self._gateway_info_payload()})
             return
 
         if path == "/api/v1-gateway/stats":
@@ -1527,7 +2415,7 @@ class ManagerRequestHandler(BaseHTTPRequestHandler):
             return
 
         if path == "/api/v1-gateway/tasks":
-            self._send_json({"ok": True, "tasks": v1_gateway.list_tasks()})
+            self._send_json({"ok": True, "tasks": v1_gateway.list_tasks(public_base_url=self._trusted_public_base_url())})
             return
 
         if path == "/api/v1-gateway/lifecycle":
@@ -1549,6 +2437,9 @@ class ManagerRequestHandler(BaseHTTPRequestHandler):
                     or self.headers.get_content_type() != "application/json"):
                 self._send_json({"ok": False, "message": "仅允许本机控制台修改后台凭据"}, status=403)
                 return
+            if _settings_corrupt():
+                self._send_json({"ok": False, "message": "设置文件损坏或写入失败，已拒绝覆盖"}, status=409)
+                return
             def _restart_if_running(sid: str) -> tuple[bool, str]:
                 svc = next((s for s in SERVICES if s["id"] == sid), None)
                 if not svc:
@@ -1565,7 +2456,10 @@ class ManagerRequestHandler(BaseHTTPRequestHandler):
                 proxy_manager=_ADMIN_PROXY,
             )
             _GROK_SESSIONS.invalidate_all()
-            _save_settings()
+            _MUSE_SESSIONS.invalidate_all()
+            if not _patch_settings({"admin_auth": dict(_SETTINGS.get("admin_auth") or {})}):
+                self._send_json({"ok": False, "message": "设置文件损坏或写入失败，已拒绝覆盖"}, status=409)
+                return
             _bump_seq()
             self._send_json({
                 "ok": ok,
@@ -1595,18 +2489,38 @@ class ManagerRequestHandler(BaseHTTPRequestHandler):
 
         if path == "/api/account-sync/sync":
             email = str(payload.get("email") or "")
-            if payload.get("only_failed") is True:
+            flag_error = _account_sync_flag_error(payload)
+            if flag_error:
+                self._send_json({"ok": False, "error": flag_error, "message": flag_error}, status=400)
+                return
+            only_failed = payload.get("only_failed") is True
+            verify_only = payload.get("verify_only") is True
+            retry_confirmed = payload.get("retry_confirmed") is True
+            http_status = 200
+            error = ""
+            if only_failed and retry_confirmed and not verify_only:
                 ok, msg = _ACCOUNT_SYNC.retry_failed_targets(email, targets=payload.get("targets"))
+            elif only_failed:
+                # 旧版 only_failed 或显式 verify_only：只核实，绝不隐式导入。
+                ok, msg, state_changed = _ACCOUNT_SYNC.verify_only_targets(email, targets=payload.get("targets"))
+                if state_changed:
+                    http_status = 409
+                    error = account_sync.GO_IMPORT_VERIFY_STATE_CHANGED
+                    msg = error
+                    ok = False
             elif "targets" in payload or payload.get("only_failed") not in (None, False):
                 ok, msg = False, "局部重试需要设置 only_failed 为 true"
             else:
                 ok, msg = _ACCOUNT_SYNC.sync_account(email, is_auto_heal=False)
-            self._send_json({
+            body = {
                 "ok": ok,
                 "message": msg,
                 "state": _ACCOUNT_SYNC.list_state(),
                 "status": get_fast_status(),
-            })
+            }
+            if error:
+                body["error"] = error
+            self._send_json(body, status=http_status)
             return
 
         if path == "/api/account-sync/sync-all":
@@ -1667,7 +2581,7 @@ class ManagerRequestHandler(BaseHTTPRequestHandler):
             else:
                 _ensure_v1_api_key()
                 msg = "已获取当前 API Key"
-            self._send_json({"ok": True, "message": msg, "gateway": _v1_gateway_info()})
+            self._send_json({"ok": True, "message": msg, "gateway": self._gateway_info_payload()})
             return
 
         if path == "/api/accounts/inspect":
@@ -1740,10 +2654,14 @@ class ManagerRequestHandler(BaseHTTPRequestHandler):
             if not self._check_v1_auth():
                 return
             priority = self.headers.get("X-Task-Priority", "0")
+            request_principal = getattr(self, "_authed_principal", "")
+            if not _v1_auth_required():
+                request_principal = api_keys.principal_for_anonymous()
             self._v1_call(lambda: v1_gateway.create_task(
                 task_kinds[path], payload, SERVICES, _get_service_api_key, runtime_cache=_RUNTIME_CACHE,
                 idempotency_key=self.headers.get("Idempotency-Key", "").strip(),
                 client=(getattr(self, "_authed_client_id", "") or self.headers.get("X-Client-Id", "").strip()),
+                principal=request_principal,
                 priority=int(priority) if priority in ("0", "1", "2") else -1,
                 routing_strategy=self.headers.get("X-Routing-Strategy", "").strip(),
             ))
@@ -1752,12 +2670,22 @@ class ManagerRequestHandler(BaseHTTPRequestHandler):
         if path == "/v1/audio/speech":
             if not self._check_v1_auth():
                 return
-            res = v1_gateway.audio_speech(payload, SERVICES, _get_service_api_key, runtime_cache=_RUNTIME_CACHE)
+            request_principal = getattr(self, "_authed_principal", "")
+            if not _v1_auth_required():
+                request_principal = api_keys.principal_for_anonymous()
+            res = v1_gateway.audio_speech(
+                payload,
+                SERVICES,
+                _get_service_api_key,
+                runtime_cache=_RUNTIME_CACHE,
+                principal=request_principal,
+            )
             if res.get("raw_bytes"):
                 raw_b = res["raw_bytes"]
                 self.send_response(int(res.get("status", 200)))
                 self.send_header("Content-Type", str(res.get("content_type") or "audio/mpeg"))
                 self.send_header("Content-Length", str(len(raw_b)))
+                self._send_v1_cors_headers(path)
                 self.end_headers()
                 self.wfile.write(raw_b)
             else:
@@ -1843,6 +2771,12 @@ class ManagerRequestHandler(BaseHTTPRequestHandler):
             self._send_json({"ok": ok, "message": msg}, status=200 if ok else 404)
             return
 
+        if path.startswith("/v1/"):
+            if not self._check_v1_auth():
+                return
+            self._send_json(v1_gateway._error_body("not found", "not_found"), status=404)
+            return
+
         self.send_error(404)
 
     def _v1_call(self, fn, sse: bool = False) -> None:
@@ -1863,6 +2797,7 @@ class ManagerRequestHandler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", content_type)
         self.send_header("Cache-Control", "no-store")
         self.send_header("Connection", "close")
+        self._send_v1_cors_headers(self._request_path())
         self.end_headers()
         try:
             for chunk in stream_iter():
@@ -1878,6 +2813,7 @@ class ManagerRequestHandler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", "text/event-stream; charset=utf-8")
         self.send_header("Cache-Control", "no-store")
         self.send_header("Content-Length", str(len(body)))
+        self._send_v1_cors_headers(self._request_path())
         self.end_headers()
         self.wfile.write(body)
 
@@ -1885,87 +2821,50 @@ class ManagerRequestHandler(BaseHTTPRequestHandler):
 # ======================== 窗口图标绑定与托盘常驻 ========================
 
 def _load_tray_image():
-    from PIL import Image
-    if os.path.isfile(LOGO_PNG_PATH):
-        return Image.open(LOGO_PNG_PATH).convert("RGBA")
-    return Image.new("RGBA", (64, 64), (37, 99, 235, 255))
+    return desktop_shell.load_tray_image(LOGO_PNG_PATH)
 
 
 def show_main_window(*_args: Any) -> None:
-    if _WEBVIEW_WINDOW is not None:
-        try:
-            _WEBVIEW_WINDOW.show()
-            _WEBVIEW_WINDOW.restore()
-            return
-        except Exception:
-            pass
-    try:
-        webbrowser.open(f"http://127.0.0.1:{SERVER_PORT}/")
-    except Exception:
-        pass
+    desktop_shell.show_or_open_window(
+        _WEBVIEW_WINDOW,
+        f"http://127.0.0.1:{SERVER_PORT}/",
+        browser_open=webbrowser.open,
+    )
 
 
 def quit_application(*_args: Any) -> None:
+    """彻底退出管家。托盘回调只投递退出，不在本线程同步等待 GUI 销毁。"""
     global _FORCE_EXIT
     _FORCE_EXIT = True
-    if _TRAY_ICON is not None:
-        try:
-            _TRAY_ICON.stop()
-        except Exception:
-            pass
-    if _WEBVIEW_WINDOW is not None:
-        try:
-            _WEBVIEW_WINDOW.destroy()
-        except Exception:
-            pass
-    os._exit(0)
+    desktop_shell.prepare_desktop_quit(
+        exit_controller=_MANAGER_EXIT,
+        lifecycle=_lifecycle(),
+        tray_icon=_TRAY_ICON,
+        window=_WEBVIEW_WINDOW,
+    )
+    _MANAGER_EXIT.request_exit(wait=False)
 
 
 def _start_system_tray() -> None:
     global _TRAY_ICON
-    import pystray
-
-    def _on_start_all(icon, item):
-        for s in SERVICES:
-            control_service(s["id"], "start")
-
-    def _on_stop_all(icon, item):
-        for s in SERVICES:
-            control_service(s["id"], "stop")
-
-    menu = pystray.Menu(
-        pystray.MenuItem("打开主界面", show_main_window, default=True),
-        pystray.Menu.SEPARATOR,
-        pystray.MenuItem("一键启动全部网关", _on_start_all),
-        pystray.MenuItem("一键停止全部网关", _on_stop_all),
-        pystray.Menu.SEPARATOR,
-        pystray.MenuItem("彻底退出管家", quit_application),
+    _TRAY_ICON, _ = desktop_shell.start_system_tray(
+        app_title=APP_TITLE,
+        logo_png_path=LOGO_PNG_PATH,
+        on_show=show_main_window,
+        on_start_all=_start_all_managed_services,
+        on_stop_all=_stop_all_managed_services,
+        on_quit=quit_application,
+        exit_controller=_MANAGER_EXIT,
+        icon_loader=_load_tray_image,
     )
-    _TRAY_ICON = pystray.Icon("gateway_manager", _load_tray_image(), APP_TITLE, menu)
-    threading.Thread(target=_TRAY_ICON.run, daemon=True).start()
 
 
 def main() -> None:
     global _WEBVIEW_WINDOW
 
-    try:
-        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("prismgate.ai.desktop")
-    except Exception:
-        pass
-
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-        if s.connect_ex(("127.0.0.1", SERVER_PORT)) == 0:
-            try:
-                req = urllib.request.Request(
-                    f"http://127.0.0.1:{SERVER_PORT}/api/window/show",
-                    data=b"{}",
-                    headers={"Content-Type": "application/json"},
-                    method="POST",
-                )
-                urllib.request.urlopen(req, timeout=2)
-            except Exception:
-                pass
-            return
+    desktop_shell.set_windows_app_user_model_id("prismgate.ai.desktop")
+    if desktop_shell.activate_existing_instance(SERVER_PORT):
+        return
 
     v1_gateway.maintain_task_backup()
     v1_gateway.queue_state()
@@ -1974,31 +2873,46 @@ def main() -> None:
     _ADMIN_PROXY.start()
 
     server = ThreadingHTTPServer(("127.0.0.1", SERVER_PORT), ManagerRequestHandler)
-    threading.Thread(target=server.serve_forever, daemon=True).start()
-
-    _start_system_tray()
-
-    url = f"http://127.0.0.1:{SERVER_PORT}/"
-    start_hidden = "--no-window" in sys.argv
-
-    import webview
-    _WEBVIEW_WINDOW = webview.create_window(
-        APP_TITLE,
-        url,
-        width=1360,
-        height=820,
-        min_size=(1100, 660),
-        hidden=start_hidden,
+    serve_thread = threading.Thread(
+        target=server.serve_forever,
+        kwargs={"poll_interval": 0.1},
+        daemon=True,
+        name="prismgate-http-serve",
     )
+    _MANAGER_EXIT.bind_http(server, serve_thread)
+    serve_thread.start()
 
-    def _on_closing():
-        if not _FORCE_EXIT:
-            _WEBVIEW_WINDOW.hide()
-            return False
-        return True
+    try:
+        _start_system_tray()
 
-    _WEBVIEW_WINDOW.events.closing += _on_closing
-    webview.start(icon=LOGO_ICO_PATH if os.path.isfile(LOGO_ICO_PATH) else None)
+        url = f"http://127.0.0.1:{SERVER_PORT}/"
+        start_hidden = "--no-window" in sys.argv
+
+        def _set_window(win: Any) -> None:
+            global _WEBVIEW_WINDOW
+            _WEBVIEW_WINDOW = win
+
+        def _on_closing():
+            return desktop_shell.handle_window_closing(
+                window=_WEBVIEW_WINDOW,
+                force_exit=_FORCE_EXIT,
+                exit_controller=_MANAGER_EXIT,
+                lifecycle=_lifecycle(),
+                hide_kind=SHUTDOWN_HIDE,
+            )
+
+        desktop_shell.run_desktop_window(
+            app_title=APP_TITLE,
+            url=url,
+            js_api=_DESKTOP_BRIDGE,
+            logo_ico_path=LOGO_ICO_PATH,
+            start_hidden=start_hidden,
+            on_closing=_on_closing,
+            exit_controller=_MANAGER_EXIT,
+            on_window_created=_set_window,
+        )
+    finally:
+        _MANAGER_EXIT.request_exit(wait=True)
 
 
 if __name__ == "__main__":

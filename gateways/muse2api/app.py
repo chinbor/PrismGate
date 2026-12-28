@@ -68,6 +68,7 @@ from store import (
     needs_one_tap_renewal,
 )
 from generation_timing import QueuePolicy, QueueSettings, TaskTiming
+from instance_identity import load_or_create_instance_id
 from proxy import normalize_server, request_proxy_context, split_proxy_url
 from thumbnails import (VIDEO_FORMATS, ThumbnailUnavailable, clear_thumbnail,
                         source_version, video_thumbnail)
@@ -1216,6 +1217,31 @@ def videos_first(refs: list[str], kinds: list[str]) -> tuple[list[str], list[str
     return [refs[i] for i in order], [kinds[i] for i in order]
 
 
+_CJK_CHAR_RE = re.compile(r"[\u4e00-\u9fff]")
+_ZH_META_STRIP_RE = re.compile(
+    r"【画面文字规则】[^\n]*|"
+    r"台词只用声音说出来|"
+    r"(?:全片)?(?:无|没有|零|禁止|不要|不出现|不含)[^，,。；;！？!?\n]{0,14}(?:台词|对白|旁白|画外音|口播|人声|说话)",
+    re.I,
+)
+_ZH_SPEECH_CUE_RE = re.compile(
+    r"\{[^}\n]{0,80}(?:说|喊|道|问|答|念|讲|唱|叹|画外音|旁白)[：:]?\s*[^}]*[\u4e00-\u9fff][^}]*\}|"
+    r"(?:说|喊|道|问|讲|念|画外音|旁白|口播|台词|对白|配音)[：:]?\s*[“\"「][^”\"」\n]*[\u4e00-\u9fff][^”\"」\n]*[”\"」]|"
+    r"(?:口播|旁白|画外音|配音|念白|解说)(?:[：:\s]|用中文|女声|男声|说|讲|念)|"
+    r"用中文[^。！？!?\n]{0,24}(?:说|讲|念|喊|口播)",
+    re.I,
+)
+
+
+def _needs_chinese_speech_segmentation(user_prompt: str, dur: int) -> bool:
+    """Muse Video 2.0 单次直出 >20s 时后半段中文语音易出现音素粘连/抢跑复读（Lavf62 单次扩散），
+    需引导 Muse 助手走沙盒内 10–15s 分段生成 + ffmpeg 无缝拼接管线（Lavf63）。"""
+    if dur <= 20 or not user_prompt or not _CJK_CHAR_RE.search(user_prompt):
+        return False
+    cleaned = _ZH_META_STRIP_RE.sub(" ", user_prompt)
+    return bool(_ZH_SPEECH_CUE_RE.search(cleaned))
+
+
 def build_video_prompt(r: VideoRequest, kinds: list[str] | None = None) -> str:
     user_prompt = r.prompt.strip()
     ar = (r.aspect_ratio or "").strip().lower()
@@ -1277,11 +1303,25 @@ def build_video_prompt(r: VideoRequest, kinds: list[str] | None = None) -> str:
 
     # 2026-12-13 起 muse 助手在会话没有 MuseGate 视频连接时会先问「要不要改用内置通道」，
     # 没人回答就一直不出片。这里直接给出授权，避免每次都卡在确认环节（引擎仍会自动点选项兜底）。
+    if _needs_chinese_speech_segmentation(user_prompt, dur):
+        s1 = dur // 2
+        s2 = dur - s1
+        parts.append(
+            f"长视频中文语音防乱码强制分段规范（重要）：本片总时长 {dur} 秒且含中文台词/画外音，"
+            f"底层视频模型单次直出超过 18–20 秒会导致 20 秒后中文发音粘连、跨镜抢念或尾音复读乱码！"
+            f"严禁单次调用 {dur} 秒一口气直出；你必须在沙盒内按分镜时间轴自然切点拆分为 2～3 段生成"
+            f"（每段严格控制在 10–15 秒以内，各段时长之和严格等于 {dur} 秒，例如 {s1}s+{s2}s 或 10s×3）："
+            f"每段只传入该时间段对应的分镜与台词（严禁把后段台词塞进前段提前抢念，无台词镜头保持纯配乐/环境音，"
+            f"若某段台词字数偏密请在不改核心卖点前提下适度精简词句留出自然呼吸气口，绝不吞字或重复念词），"
+            f"后一段提取前一段尾帧（结合本次上传的原参考素材）保持人物、商品、场景与声线一致；"
+            f"所有中间分段仅在沙盒本地暂存并用内置 ffmpeg 无缝拼接为统一分辨率与音轨的完整 {dur} 秒视频，"
+            f"严禁在对话中提前挂载单段半成品，最终只向对话挂载并交付拼接完成后的唯一一条 {dur} 秒成品视频文件"
+        )
     parts.append(
         "通道要求：请直接使用 Muse 内置通道按上述 brief 立即生成并交付成品视频文件，"
         "无需再向我确认通道或 MuseGate 连接，也不要只记待生成清单；"
         "直出执行铁律：严禁在生成前停下来核对台词字速、首帧冲突或向我反问定版，严禁只输出修正版选项等我回复确认——"
-        "若个别镜头台词略密或参考图在中后段镜头出场，请自行按分镜剧本顺畅微调语速与画面衔接，必须直接一次生成并交付视频"
+        "若个别镜头台词略密或参考图在中后段镜头出场，请自行按分镜剧本顺畅微调语速与画面衔接，必须直接生成并交付完整成品视频"
     )
     if r.resolution:
         parts.append(f"画质规格：{r.resolution}")
@@ -1731,17 +1771,44 @@ def _record_generation_failure(cur_acc: dict, exc: Exception, kind: str = "video
 
 
 # ------------------------- 基础接口 -------------------------
+def current_instance_id() -> str:
+    return load_or_create_instance_id(getattr(CFG, "data_dir", "") or "")
+
+
+def _stable_task_account(task: dict | None) -> str:
+    """只回传任务上已保存的账户 ID，不猜测、不回传凭据。"""
+    if not isinstance(task, dict):
+        return ""
+    return str(task.get("account") or "").strip()
+
+
 @app.get("/healthz")
 def healthz():
-    return {"status": "ok", "time": int(time.time())}
+    return {
+        "status": "ok",
+        "time": int(time.time()),
+        "instance_id": current_instance_id(),
+        "readonly_status": True,
+        "status_path_template": "/v1/videos/{task_id}/status",
+    }
+
+
+def _browser_health_fields() -> dict:
+    """Observe browser attachment without starting Chromium or probing accounts."""
+    snap = engine.browser_status()
+    return {
+        "browser_running": bool(snap["running"]),
+        "browser_state": snap["state"],
+    }
 
 
 @app.get("/readyz")
 def readyz():
     accs = [a for a in store.list_accounts() if a.get("enabled", True)]
-    return {"status": "ready" if accs else "no_account",
-            "accounts": len(accs),
-            "browser_running": bool(engine.proc and engine.proc.poll() is None)}
+    payload = {"status": "ready" if accs else "no_account",
+               "accounts": len(accs)}
+    payload.update(_browser_health_fields())
+    return payload
 
 
 @app.get("/v1/models")
@@ -2066,7 +2133,44 @@ def get_video(task_id: str, _=Depends(auth)):
         out["url"] = vurl
         if "video" not in out:
             out["video"] = {"url": vurl}
+    out["instance_id"] = current_instance_id()
+    account = _stable_task_account(t)
+    if account:
+        out["account"] = account
+    else:
+        out.pop("account", None)
     return out
+
+
+@app.get("/v1/videos/{task_id}/status")
+@app.get("/v1/videos/generations/{task_id}/status")
+def get_video_status(task_id: str, _=Depends(auth)):
+    """只读任务状态。处理中只要已选定账户就回传绑定，不下载成片。"""
+    t = store.get_task(task_id)
+    if not t:
+        raise HTTPException(404, "task 不存在")
+    if t.get("kind") and t.get("kind") != "video":
+        raise HTTPException(404, "该任务不是视频任务")
+    status = t.get("status")
+    if status in ("succeeded", "success", "done"):
+        status = "completed"
+    result = t.get("result") if isinstance(t.get("result"), dict) else {}
+    url = t.get("url") or result.get("url") or ""
+    payload = {
+        "id": t.get("id") or task_id,
+        "task_id": t.get("id") or task_id,
+        "object": "video.task.status",
+        "kind": "video",
+        "status": status or "",
+        "account": _stable_task_account(t),
+        "instance_id": current_instance_id(),
+        "readonly": True,
+        "progress": t.get("progress") or 0,
+        "error": t.get("error") or "",
+    }
+    if status == "completed" and url:
+        payload["url"] = url
+    return payload
 
 
 @app.get("/v1/videos/{task_id}/content")
@@ -2676,7 +2780,7 @@ def admin_status(_=Depends(auth)):
         "tasks": store.list_tasks(20),
         "media_count": len(os.listdir(CFG.media_dir))
         if os.path.isdir(CFG.media_dir) else 0,
-        "browser_running": bool(engine.proc and engine.proc.poll() is None),
+        **_browser_health_fields(),
         "essential_cookies": list(ESSENTIAL_COOKIES),
         "base_url": f"{base}/v1" if base else "",
         "config": {"site": CFG.site_url, "cdp_port": CFG.cdp_port,
@@ -3290,6 +3394,194 @@ KEEPALIVE_STATE = {
     "last_result": None,
     "next_run": None,
 }
+KEEPALIVE_BACKOFF_BASE_SEC = 900
+KEEPALIVE_BACKOFF_CAP_SEC = 6 * 3600
+_KEEPALIVE_BACKOFF_LOCK = threading.Lock()
+_KEEPALIVE_BACKOFF: dict[str, dict] = {}
+_KEEPALIVE_BACKOFF_LOADED_FROM: str | None = None
+
+
+def keepalive_backoff_delay(fail_count: int) -> int:
+    """连续失败退避秒数：15 分钟起倍增，上限 6 小时。"""
+    try:
+        n = int(fail_count)
+    except (TypeError, ValueError):
+        n = 0
+    if n <= 0:
+        return 0
+    delay = KEEPALIVE_BACKOFF_BASE_SEC * (2 ** (n - 1))
+    return int(min(delay, KEEPALIVE_BACKOFF_CAP_SEC))
+
+
+def _keepalive_backoff_path() -> str | None:
+    data_dir = getattr(CFG, "data_dir", None)
+    if not data_dir:
+        return None
+    return os.path.join(str(data_dir), "keepalive_backoff.json")
+
+
+def _sanitize_backoff_record(raw: Any) -> dict[str, int | str] | None:
+    if not isinstance(raw, dict):
+        return None
+    try:
+        fail_count = max(0, int(raw.get("fail_count") or 0))
+    except (TypeError, ValueError):
+        return None
+    try:
+        next_retry_at = max(0, int(raw.get("next_retry_at") or 0))
+    except (TypeError, ValueError):
+        next_retry_at = 0
+    last_status = str(raw.get("last_status") or "").strip().lower()
+    if last_status not in {"ok", "warn", "err"}:
+        last_status = "warn" if fail_count else "ok"
+    return {
+        "fail_count": fail_count,
+        "next_retry_at": next_retry_at,
+        "last_status": last_status,
+    }
+
+
+def _load_keepalive_backoff() -> None:
+    global _KEEPALIVE_BACKOFF_LOADED_FROM
+    path = _keepalive_backoff_path()
+    if not path or _KEEPALIVE_BACKOFF_LOADED_FROM == path:
+        return
+    loaded: dict[str, dict] = {}
+    if os.path.isfile(path):
+        try:
+            with open(path, encoding="utf-8") as handle:
+                parsed = json.load(handle)
+        except (OSError, ValueError, UnicodeError):
+            parsed = {}
+        rows = parsed.get("accounts") if isinstance(parsed, dict) else None
+        if isinstance(rows, dict):
+            for aid, rec in rows.items():
+                key = str(aid or "").strip()
+                item = _sanitize_backoff_record(rec)
+                if key and item and int(item["fail_count"]) > 0:
+                    loaded[key] = item
+    with _KEEPALIVE_BACKOFF_LOCK:
+        _KEEPALIVE_BACKOFF.clear()
+        _KEEPALIVE_BACKOFF.update(loaded)
+        _KEEPALIVE_BACKOFF_LOADED_FROM = path
+
+
+def _save_keepalive_backoff() -> None:
+    path = _keepalive_backoff_path()
+    if not path:
+        return
+    directory = os.path.dirname(path) or "."
+    os.makedirs(directory, exist_ok=True)
+    with _KEEPALIVE_BACKOFF_LOCK:
+        payload = {
+            "version": 1,
+            "accounts": {
+                aid: {
+                    "fail_count": int(rec.get("fail_count") or 0),
+                    "next_retry_at": int(rec.get("next_retry_at") or 0),
+                    "last_status": str(rec.get("last_status") or "warn"),
+                }
+                for aid, rec in _KEEPALIVE_BACKOFF.items()
+                if int(rec.get("fail_count") or 0) > 0
+            },
+        }
+    fd, tmp = tempfile.mkstemp(prefix=".keepalive-backoff-", suffix=".tmp", dir=directory)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            json.dump(payload, handle, ensure_ascii=False, indent=1)
+            handle.write("\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp, path)
+    except Exception:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def _prune_keepalive_backoff(valid_ids: set[str]) -> None:
+    _load_keepalive_backoff()
+    changed = False
+    with _KEEPALIVE_BACKOFF_LOCK:
+        for aid in list(_KEEPALIVE_BACKOFF):
+            if aid not in valid_ids:
+                del _KEEPALIVE_BACKOFF[aid]
+                changed = True
+    if changed:
+        try:
+            _save_keepalive_backoff()
+        except OSError:
+            pass
+
+
+def _keepalive_in_backoff(aid: str, now: int, *, force: bool) -> bool:
+    if force:
+        return False
+    _load_keepalive_backoff()
+    with _KEEPALIVE_BACKOFF_LOCK:
+        rec = _KEEPALIVE_BACKOFF.get(aid) or {}
+        next_retry_at = int(rec.get("next_retry_at") or 0)
+    return next_retry_at > int(now)
+
+
+def record_keepalive_backoff(aid: str, result: dict, now: int | None = None) -> None:
+    """记录单号保活结果：成功清零，忙碌不累计，失败进入有上限退避。"""
+    key = str(aid or "").strip()
+    if not key:
+        return
+    _load_keepalive_backoff()
+    cur = int(now if now is not None else time.time())
+    if result.get("busy") is True:
+        return
+    with _KEEPALIVE_BACKOFF_LOCK:
+        if result.get("ok") is True:
+            _KEEPALIVE_BACKOFF.pop(key, None)
+        else:
+            prev = _KEEPALIVE_BACKOFF.get(key) or {}
+            fail_count = int(prev.get("fail_count") or 0) + 1
+            # last_status is metadata only; retry/backoff uses fail_count + next_retry_at.
+            # Network/timeout stays warn so a transient miss is not labeled as login failure.
+            last_status = "warn"
+            err_text = str(result.get("error") or "").lower()
+            transient_markers = (
+                "timeout",
+                "timed out",
+                "network",
+                "暂未分配",
+                "未确认",
+                "不能据此判定",
+                "http 403",
+                "http 429",
+                "http 5",
+            )
+            auth_markers = (
+                "认证失败",
+                "http 401",
+                "重新导入",
+                "重新登录",
+                "needs_reauth",
+                "unauthorized",
+                "已失效",
+                "过期",
+                "expired",
+                "无有效 cookie",
+            )
+            # Explicit 401 / evidenced invalidation wins over 403 or network wording.
+            if any(marker in err_text for marker in auth_markers):
+                last_status = "err"
+            elif any(marker in err_text for marker in transient_markers):
+                last_status = "warn"
+            _KEEPALIVE_BACKOFF[key] = {
+                "fail_count": fail_count,
+                "next_retry_at": cur + keepalive_backoff_delay(fail_count),
+                "last_status": last_status,
+            }
+    try:
+        _save_keepalive_backoff()
+    except OSError:
+        pass
 
 
 def _probe_account_sync(aid: str, check_quota: bool = False) -> dict:
@@ -3364,12 +3656,18 @@ async def run_keepalive_all(force: bool = False) -> dict:
 
         try:
             include_disabled = getattr(CFG, "keepalive_disabled_accounts", False)
-            accounts = [a for a in store.list_accounts() if include_disabled or a.get("enabled", True)]
+            listed = store.list_accounts()
+            _prune_keepalive_backoff({str(a.get("id") or "") for a in listed if a.get("id")})
+            accounts = [a for a in listed if include_disabled or a.get("enabled", True)]
             for a in accounts:
                 aid = a["id"]
                 label = a.get("label", aid)
                 exp_at = a.get("expires_at")
                 last_ka = a.get("last_keepalive") or 0
+
+                if a.get("enabled", True) is False and not include_disabled:
+                    skipped.append({"id": aid, "label": label, "reason": "账号已停用"})
+                    continue
 
                 needs_run = (
                     force
@@ -3382,9 +3680,13 @@ async def run_keepalive_all(force: bool = False) -> dict:
                 if not needs_run:
                     skipped.append({"id": aid, "label": label, "reason": "会话充足且近期已保活"})
                     continue
+                if _keepalive_in_backoff(aid, now, force=force):
+                    skipped.append({"id": aid, "label": label, "reason": "连续失败退避中"})
+                    continue
 
                 log.info("【自动保活】正在为账号 %s (%s) 执行静默续期与 VM 唤醒...", label, aid)
                 res = await asyncio.to_thread(_probe_account_sync, aid, False)
+                record_keepalive_backoff(aid, res, now)
                 results.append(res)
                 log.info("【自动保活】账号 %s 执行结果: ok=%s expires_at=%s", label, res.get("ok"), res.get("expires_at"))
                 await asyncio.sleep(0.5)
@@ -3509,14 +3811,28 @@ async def trigger_keepalive_all(force: bool = True, _=Depends(auth)):
 
 @app.post("/admin/accounts/{aid}/keepalive")
 async def trigger_keepalive_single(aid: str, _=Depends(auth)):
-    """手动针对单个账号执行保活续期。"""
-    return await asyncio.to_thread(_probe_account_sync, aid, False)
+    """手动针对单个账号执行保活续期。手动重试不受自动退避限制。"""
+    res = await asyncio.to_thread(_probe_account_sync, aid, False)
+    record_keepalive_backoff(aid, res if isinstance(res, dict) else {"ok": False})
+    return res
 
 
 @app.get("/admin/keepalive/status")
 def get_keepalive_status(_=Depends(auth)):
     """获取保活守护协程状态。"""
-    return KEEPALIVE_STATE
+    _load_keepalive_backoff()
+    with _KEEPALIVE_BACKOFF_LOCK:
+        backoff = {
+            aid: {
+                "fail_count": int(rec.get("fail_count") or 0),
+                "next_retry_at": int(rec.get("next_retry_at") or 0),
+                "last_status": str(rec.get("last_status") or ""),
+            }
+            for aid, rec in _KEEPALIVE_BACKOFF.items()
+        }
+    out = dict(KEEPALIVE_STATE)
+    out["backoff"] = backoff
+    return out
 
 
 # ------------------------- 仓库实时更新检测、通知与一键在线升级 -------------------------
@@ -3865,7 +4181,7 @@ async def admin_repo_push(payload: dict = Body(default={}), _=Depends(auth)):
 async def _startup():
     for task in list(store.tasks.values()):
         if task.get("kind") in ("image", "video") and task.get("status") in ("queued", "processing"):
-            store.update_task(task["id"], status="failed", error="服务重启中断了任务，请重新提交")
+            store.update_task(task["id"], status="failed", error="服务重启中断了任务，上游结果未知")
     if _seed_overload_from_tasks(store.list_tasks(200)):
         log.warning("【并行生成】最近的任务遇到过 muse.ai 过载，视频将先按并行模式生成")
     _init_api_key()

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import sqlite3
 import tempfile
 from pathlib import Path
 import threading
@@ -12,6 +13,84 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest.mock import patch
 
 from core import grok_adapter, model_catalog, model_tester
+
+
+def _write_overlap_db(path: Path) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(path)
+    try:
+        conn.executescript(
+            """
+            CREATE TABLE provider_accounts (
+                id INTEGER PRIMARY KEY,
+                provider TEXT,
+                enabled INTEGER,
+                auth_status TEXT,
+                cooldown_until TEXT,
+                build_super_entitled INTEGER DEFAULT 0
+            );
+            CREATE TABLE account_quota_recovery (
+                account_id INTEGER PRIMARY KEY,
+                status TEXT
+            );
+            CREATE TABLE account_billing_snapshots (
+                account_id INTEGER PRIMARY KEY,
+                plan_code TEXT,
+                plan_name TEXT,
+                monthly_limit REAL DEFAULT 0,
+                on_demand_cap REAL DEFAULT 0,
+                on_demand_used REAL DEFAULT 0,
+                prepaid_balance REAL DEFAULT 0
+            );
+            CREATE TABLE account_model_capabilities (
+                account_id INTEGER,
+                upstream_model TEXT
+            );
+            CREATE TABLE model_routes (
+                id INTEGER PRIMARY KEY,
+                public_id TEXT,
+                provider TEXT,
+                upstream_model TEXT,
+                capability TEXT,
+                origin TEXT,
+                enabled INTEGER
+            );
+            CREATE TABLE model_route_accounts (
+                model_route_id INTEGER,
+                account_id INTEGER
+            );
+            CREATE TABLE client_keys (
+                id INTEGER PRIMARY KEY,
+                enabled INTEGER,
+                provider_scope_mask INTEGER
+            );
+            """
+        )
+        conn.executemany(
+            "INSERT INTO provider_accounts(id, provider, enabled, auth_status, cooldown_until, build_super_entitled) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
+            [
+                (1, "grok_web", 1, "active", None, 0),
+                (2, "grok_build", 1, "active", None, 0),
+            ],
+        )
+        conn.executemany(
+            "INSERT INTO account_model_capabilities(account_id, upstream_model) VALUES (?, ?)",
+            [(1, "grok-imagine-image"), (1, "grok-imagine-video"), (2, "grok-imagine-image")],
+        )
+        conn.executemany(
+            "INSERT INTO model_routes(id, public_id, provider, upstream_model, capability, origin, enabled) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?)",
+            [
+                (1, "Web/grok-imagine-image", "grok_web", "grok-imagine-image", "image", "catalog", 1),
+                (2, "Build/grok-imagine-image", "grok_build", "grok-imagine-image", "image", "discovered", 1),
+                (3, "Web/grok-imagine-video", "grok_web", "grok-imagine-video", "video", "catalog", 1),
+            ],
+        )
+        conn.execute("INSERT INTO client_keys(id, enabled, provider_scope_mask) VALUES (1, 1, 3)")
+        conn.commit()
+    finally:
+        conn.close()
 
 
 class _FakeGrokHandler(BaseHTTPRequestHandler):
@@ -191,17 +270,48 @@ class GrokAdapterTests(unittest.TestCase):
 
     def test_console_channel_requires_explicit_enable(self):
         with patch.dict(os.environ, {"PRISMGATE_GROK_CHANNELS": "web,console"}, clear=False):
+            self.assertEqual(grok_adapter.enabled_channels(), ("web",))
+            self.assertNotIn("console", grok_adapter.enabled_channels())
             ids = [m["id"] for m in grok_adapter.list_models(self.port, "test-grok-key")]
-        self.assertIn("Console/grok-stt", ids)
-        self.assertIn("Console/grok-voice-latest", ids)
-        self.assertIn("Web/grok-imagine-video", ids)
-        self.assertIn("Console/grok-imagine-video", ids)
+            self.assertIn("Web/grok-imagine-video", ids)
+            self.assertNotIn("Console/grok-stt", ids)
+            self.assertNotIn("Console/grok-voice-latest", ids)
+            self.assertNotIn("Console/grok-imagine-video", ids)
+            self.assertTrue(all(not mid.startswith("Console/") for mid in ids))
+            with self.assertRaises(ValueError):
+                grok_adapter.qualify_model("Console/grok-imagine-video")
+            with patch("http.client.HTTPConnection") as connect:
+                paid = grok_adapter.run_model(
+                    {"model": "Console/grok-4.7", "prompt": "hi"},
+                    self.port,
+                    "test-grok-key",
+                )
+                tts = grok_adapter.run_model(
+                    {"model": "Console/grok-voice-latest", "prompt": "你好"},
+                    self.port,
+                    "test-grok-key",
+                )
+                asr = grok_adapter.transcribe(
+                    self.port, "test-grok-key", b"RIFF", "audio/wav", "Console/grok-stt"
+                )
+                self.assertFalse(paid["ok"], paid)
+                self.assertFalse(tts["ok"], tts)
+                self.assertFalse(asr["ok"], asr)
+                self.assertIn("Console", paid["error"] + tts["error"] + asr["error"])
+                connect.assert_not_called()
 
     def test_unprefixed_overlap_requires_channel_prefix(self):
-        with patch.dict(os.environ, {"PRISMGATE_GROK_CHANNELS": "web,console"}, clear=False):
+        db = Path(self.tmpdir.name) / "Grok2API" / "data" / "backend.db"
+        _write_overlap_db(db)
+        with patch.dict(os.environ, {"PRISMGATE_GROK_CHANNELS": "web,build,console"}, clear=False):
+            with self.assertRaises(ValueError) as raised:
+                grok_adapter.qualify_model("grok-imagine-image")
+            self.assertIn("多个", str(raised.exception))
+            self.assertEqual(grok_adapter.qualify_model("Web/grok-imagine-image"), "Web/grok-imagine-image")
+            self.assertEqual(grok_adapter.qualify_model("Build/grok-imagine-image"), "Build/grok-imagine-image")
             with self.assertRaises(ValueError):
-                grok_adapter.qualify_model("grok-imagine-video")
-            self.assertEqual(grok_adapter.qualify_model("Web/grok-imagine-video"), "Web/grok-imagine-video")
+                grok_adapter.qualify_model("Console/grok-imagine-image")
+            self.assertEqual(grok_adapter.qualify_model("grok-imagine-video"), "Web/grok-imagine-video")
 
     def test_disabled_build_channel_is_rejected(self):
         with self.assertRaises(ValueError):
@@ -230,12 +340,14 @@ class GrokAdapterTests(unittest.TestCase):
         image = model_catalog.classify_model_meta("grok2api", "Web/grok-imagine-image-lite")
         edit = model_catalog.classify_model_meta("grok2api", "Web/grok-imagine-image-edit")
         video = model_catalog.classify_model_meta("grok2api", "Web/grok-imagine-video")
+        build_video = model_catalog.classify_model_meta("grok2api", "Build/grok-imagine-video-1.5")
         tts = model_catalog.classify_model_meta("grok2api", "Console/grok-voice-latest")
         stt = model_catalog.classify_model_meta("grok2api", "Console/grok-stt")
         self.assertEqual(chat["category"], "text")
         self.assertEqual(image["category"], "image")
         self.assertEqual(edit["min_images"], 1)
         self.assertEqual(video["category"], "video")
+        self.assertEqual(build_video["category"], "video")
         self.assertEqual(tts["category"], "audio")
         self.assertEqual(stt["badge"], "ASR 转写")
         self.assertEqual(chat["cost_type"], "account_quota")
@@ -266,13 +378,28 @@ class GrokAdapterTests(unittest.TestCase):
         self.assertTrue(video["videos"][0].startswith("data:video/mp4;base64,"))
         self.assertEqual(video["video_media_id"], "vid-1")
 
-        with patch.dict(os.environ, {"PRISMGATE_GROK_CHANNELS": "console"}, clear=False):
-            tts = grok_adapter.run_model({"model": "Console/grok-voice-latest", "prompt": "你好"}, self.port, "test-grok-key")
-            self.assertTrue(tts["ok"], tts)
-            self.assertTrue(tts["audios"][0].startswith("data:audio/mpeg;base64,"))
-            asr = grok_adapter.transcribe(self.port, "test-grok-key", b"RIFF", "audio/wav", "Console/grok-stt")
-            self.assertTrue(asr["ok"], asr)
-            self.assertEqual(asr["text"], "hello grok")
+        with patch.dict(os.environ, {"PRISMGATE_GROK_CHANNELS": "web,build,console"}, clear=False):
+            build_video = grok_adapter.run_model(
+                {"model": "Build/grok-imagine-video", "prompt": "sea"},
+                self.port,
+                "test-grok-key",
+            )
+            self.assertTrue(build_video["ok"], build_video)
+            self.assertTrue(build_video["videos"][0].startswith("data:video/mp4;base64,"))
+            with patch("http.client.HTTPConnection") as connect:
+                tts = grok_adapter.run_model(
+                    {"model": "Console/grok-voice-latest", "prompt": "你好"},
+                    self.port,
+                    "test-grok-key",
+                )
+                asr = grok_adapter.transcribe(
+                    self.port, "test-grok-key", b"RIFF", "audio/wav", "Console/grok-stt"
+                )
+                self.assertFalse(tts["ok"], tts)
+                self.assertFalse(asr["ok"], asr)
+                self.assertIn("Console", tts["error"])
+                self.assertIn("Console", asr["error"])
+                connect.assert_not_called()
 
     def test_permission_error_is_not_retried_as_other_channel(self):
         result = grok_adapter.run_model({"model": "Web/grok-chat-fast", "prompt": "hi"}, self.port, "wrong-key")

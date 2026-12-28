@@ -405,6 +405,19 @@
   border-color: var(--pg-err-border);
 }
 
+.pg-gw-row.is-warn {
+  border-color: var(--pg-warn-border);
+}
+
+.pg-gw-row.is-warn .pg-gw-msg {
+  color: var(--pg-warn-text);
+}
+
+.pg-gw-action-tag {
+  font-size: 10.5px;
+  color: var(--pg-muted);
+}
+
 .pg-gw-name {
   font-weight: 600;
   color: var(--pg-text);
@@ -480,8 +493,13 @@
     grid-template-columns: 1fr auto;
   }
   .pg-gw-msg,
-  .pg-gw-time {
+  .pg-gw-live,
+  .pg-gw-time,
+  .pg-gw-retry-cell {
     grid-column: 1 / -1;
+  }
+  .pg-gw-retry-cell {
+    justify-content: flex-start;
   }
 }
 
@@ -630,4 +648,367 @@
   .pg-verify-card {
     padding: 8px 10px;
   }
+  .muse-guide-box {
+    padding: 8px 10px;
+    gap: 6px;
+  }
+  .host-acc-list {
+    max-height: 300px;
+  }
 }
+
+/* ==================== 5. Muse 原生多账号托管面板（深浅双主题与桌面紧凑视口适配） ==================== */
+.muse-alert-box {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--pg-err-border);
+  background: var(--pg-err-bg);
+  color: var(--pg-err-text);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.muse-alert-box.is-network {
+  border-color: var(--pg-warn-border);
+  background: var(--pg-warn-bg);
+  color: var(--pg-warn-text);
+}
+
+.muse-alert-main {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  flex: 1 1 260px;
+  min-width: 0;
+}
+
+.muse-alert-text {
+  color: var(--pg-text-2);
+  word-break: break-word;
+  overflow-wrap: anywhere;
+}
+
+.muse-summary-box {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 9px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--pg-border-strong);
+  background: var(--pg-surface);
+  color: var(--pg-text);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.muse-summary-box.is-ok {
+  border-color: var(--pg-ok-border);
+  background: var(--pg-ok-bg);
+  color: var(--pg-ok-text);
+}
+
+.muse-summary-box.is-warn {
+  border-color: var(--pg-warn-border);
+  background: var(--pg-warn-bg);
+  color: var(--pg-warn-text);
+}
+
+.muse-summary-box.is-err {
+  border-color: var(--pg-err-border);
+  background: var(--pg-err-bg);
+  color: var(--pg-err-text);
+}
+
+.muse-summary-main {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  flex: 1 1 260px;
+  min-width: 0;
+}
+
+.muse-summary-text {
+  color: var(--pg-text-2);
+  word-break: break-word;
+  overflow-wrap: anywhere;
+}
+
+.muse-guide-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 9px;
+  border: 1px solid var(--pg-border-strong);
+  background: var(--pg-card-bg);
+  color: var(--pg-text);
+  font-size: 12px;
+  line-height: 1.55;
+}
+
+.muse-guide-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.muse-guide-target {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  padding: 6px 8px;
+  border-radius: 7px;
+  border: 1px solid var(--pg-run-border);
+  background: var(--pg-run-bg);
+  color: var(--pg-text);
+  font-size: 11.5px;
+}
+
+.muse-guide-target code {
+  font-family: ui-monospace, Consolas, monospace;
+  font-size: 11px;
+  padding: 1px 5px;
+  border-radius: 5px;
+  background: var(--pg-card-bg);
+  border: 1px solid var(--pg-border);
+  color: var(--pg-text);
+  word-break: break-all;
+}
+
+.muse-guide-steps {
+  margin: 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  color: var(--pg-text-2);
+}
+
+.muse-guide-warn {
+  padding: 7px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--pg-warn-border);
+  background: var(--pg-warn-bg);
+  color: var(--pg-warn-text);
+  font-size: 11.5px;
+  line-height: 1.5;
+  word-break: break-word;
+  overflow-wrap: anywhere;
+}
+
+.muse-guide-notice {
+  padding: 7px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--pg-border);
+  background: var(--pg-surface);
+  color: var(--pg-text-2);
+  font-size: 11.5px;
+  line-height: 1.45;
+  word-break: break-word;
+  overflow-wrap: anywhere;
+}
+
+.muse-guide-notice.is-ok {
+  border-color: var(--pg-ok-border);
+  background: var(--pg-ok-bg);
+  color: var(--pg-ok-text);
+}
+
+.muse-guide-notice.is-warn {
+  border-color: var(--pg-warn-border);
+  background: var(--pg-warn-bg);
+  color: var(--pg-warn-text);
+}
+
+.muse-guide-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.muse-id-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 6px;
+  border: 1px solid var(--pg-border);
+  background: var(--pg-surface-2);
+  color: var(--pg-text-2);
+  font-family: ui-monospace, Consolas, monospace;
+  font-size: 11px;
+  line-height: 1.4;
+  white-space: nowrap;
+}
+
+.muse-row {
+  grid-template-columns: minmax(94px, 118px) auto minmax(0, 1fr);
+}
+
+.muse-rename-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  padding: 6px 8px;
+  border-radius: 8px;
+  border: 1px solid var(--pg-border);
+  background: var(--pg-surface);
+}
+
+.muse-rename-row .ui-field-sm {
+  flex: 1 1 160px;
+  min-width: 140px;
+  max-width: 280px;
+}
+
+.muse-foot-line {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 12px;
+  flex-wrap: wrap;
+}
+
+.muse-acc-card .pg-acc-actions .btn {
+  white-space: nowrap;
+}
+
+@media (max-width: 780px) {
+  .muse-row {
+    grid-template-columns: 1fr auto;
+  }
+  .muse-row .pg-gw-msg {
+    grid-column: 1 / -1;
+  }
+}
+
+/* 第二批：账号页作为主内容区 */
+body.pg-nav-page #accountSyncModal .host-modal {
+  border: 0;
+  box-shadow: none;
+  background: transparent;
+}
+body.pg-nav-page #accountSyncModal .modal-head {
+  background: transparent;
+  border-bottom: 0;
+  padding: 4px 2px 8px;
+}
+.account-page-stack { gap: 8px; }
+#accountSyncModal .host-acc-list {
+  max-height: none;
+  overflow: visible;
+}
+.pg-disclosure-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.pg-disclosure-btn:focus-visible {
+  outline: 2px solid var(--pg-focus);
+  outline-offset: 2px;
+}
+.pg-disclosure-btn.is-expanded {
+  border-color: var(--pg-run-border);
+  background: var(--pg-run-bg);
+  color: var(--pg-run-text);
+}
+.pg-disclosure-arrow {
+  display: inline-block;
+  width: 1em;
+  text-align: center;
+  font-size: 11px;
+  line-height: 1;
+}
+.host-add-fold,
+.pg-disclosure-panel {
+  border: 1px solid var(--pg-border);
+  border-radius: 10px;
+  background: var(--pg-surface);
+  padding: 10px 12px;
+}
+.pg-disclosure-panel[hidden] {
+  display: none !important;
+}
+.host-proxy-row {
+  min-width: 0;
+}
+#accountSyncModal .host-add {
+  border: 0;
+  background: transparent;
+  padding: 0;
+}
+.pg-acc-card[data-pg-compact="1"] {
+  padding: 8px 10px;
+  gap: 6px;
+}
+.pg-acc-compact {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 6px;
+  align-items: center;
+}
+.pg-acc-chip {
+  display: inline-flex;
+  align-items: center;
+  min-height: 22px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--pg-border);
+  background: var(--pg-surface);
+  color: var(--pg-text-2);
+  font-size: 12px;
+}
+.pg-acc-chip.is-err {
+  border-color: var(--pg-err-border);
+  background: var(--pg-err-bg);
+  color: var(--pg-err-text);
+}
+.pg-acc-chip.is-warn {
+  border-color: var(--pg-warn-border);
+  background: var(--pg-warn-bg);
+  color: var(--pg-warn-text);
+}
+.pg-acc-unknown-once {
+  width: 100%;
+  font-size: 12px;
+  color: var(--pg-muted);
+}
+.pg-acc-hide-unknown { display: none !important; }
+.pg-acc-risk-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.pg-acc-risk-actions:empty { display: none; }
+.pg-acc-risk-clone[data-pg-action="verify-status"] {
+  border-color: var(--pg-warn-border);
+  background: var(--pg-warn-bg);
+  color: var(--pg-warn-text);
+  font-weight: 700;
+}
+#googleAddFold .host-add-head {
+  justify-content: flex-end;
+}
+.pg-acc-detail {
+  border: 0;
+  padding: 0;
+  background: transparent;
+}
+.pg-acc-detail > summary {
+  cursor: pointer;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--pg-text);
+}
+.pg-acc-detail .pg-gw-matrix { margin-top: 6px; }

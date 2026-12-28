@@ -22,7 +22,14 @@ class FakeAdmin:
 
 class GrokAdminHttpTests(unittest.TestCase):
     def setUp(self):
-        self.sessions = GrokAdminSessions(FakeAdmin)
+        self.admins = []
+
+        def factory():
+            admin = FakeAdmin()
+            self.admins.append(admin)
+            return admin
+
+        self.sessions = GrokAdminSessions(factory)
         self.enterContext(patch.object(app, "_GROK_SESSIONS", self.sessions))
         server = ThreadingHTTPServer(("127.0.0.1", 0), app.ManagerRequestHandler)
         self.addCleanup(server.server_close)
@@ -47,14 +54,45 @@ class GrokAdminHttpTests(unittest.TestCase):
         finally:
             conn.close()
 
+    def request_declared_length(self, action, declared_length, status, body=b"", cookie="", **headers):
+        # 超限请求只声明 Content-Length，避免客户端写完大 body 前服务端已按 413 关闭连接。
+        conn = HTTPConnection("127.0.0.1", self.port, timeout=4)
+        try:
+            defaults = {"Origin": f"http://127.0.0.1:{self.port}", "Content-Type": "application/json", "Cookie": cookie}
+            conn.putrequest("POST", "/api/grok-accounts/" + action)
+            for key, value in (defaults | headers).items():
+                conn.putheader(key, value)
+            conn.putheader("Content-Length", str(declared_length))
+            conn.endheaders()
+            if body:
+                conn.send(body)
+            response = conn.getresponse()
+            self.assertEqual(response.status, status)
+            self.assertEqual(response.getheader("Cache-Control"), "no-store")
+            raw = response.read()
+            self.assertNotIn(b"sensitive", raw)
+            return json.loads(raw), response.getheader("Set-Cookie", "").split(";")[0]
+        finally:
+            conn.close()
+
     def test_origin_method_payload_and_session_guards(self):
         self.request("list", status=401)
         self.request("login", status=403, Origin="https://external.invalid")
         self.request("login", status=403, Host="external.invalid")
         self.request("login", status=415, **{"Content-Type": "text/plain"})
         self.request("login", status=400, payload=[])
-        self.request("login", status=413, payload={"password": "x" * 65536})
+        at_limit, cookie = self.request_declared_length("login", 65536, 400, body=b"x" * 65536)
+        self.assertEqual(at_limit, {"ok": False, "error": "请求格式错误"})
+        self.assertEqual(cookie, "")
+        oversized, cookie = self.request_declared_length("login", 65537, 413)
+        self.assertEqual(oversized, {"ok": False, "error": "请求长度超出限制"})
+        self.assertEqual(cookie, "")
+        self.assertEqual(self.sessions._sessions, {})
+        self.assertEqual(self.admins, [])
+        self.request("list", status=401)
         self.request("export", status=404)
+        self.assertEqual(self.sessions._sessions, {})
+        self.assertEqual(self.admins, [])
 
     def test_session_isolation_expiry_and_logout(self):
         _, a = self.request("login", payload={"password": "first"})

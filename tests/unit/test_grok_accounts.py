@@ -427,9 +427,13 @@ class GrokAccountsTests(unittest.TestCase):
         self.assertTrue(web.get("ok"), web)
         self.assertEqual(_FakeAdminHandler.last_import_provider, "web")
         self.assertIn(b'name="files"', _FakeAdminHandler.last_import_body)
+        before_console = list(_FakeAdminHandler.last_paths)
         console = self.client.dispatch("import", {"provider": "console", "sso": FAKE_SSO})
-        self.assertTrue(console.get("ok"), console)
-        self.assertEqual(_FakeAdminHandler.last_import_provider, "console")
+        self.assertFalse(console.get("ok"), console)
+        self.assertIn("Console", str(console.get("error") or ""))
+        self.assertEqual(_FakeAdminHandler.last_import_provider, "web")
+        self.assertEqual(_FakeAdminHandler.last_paths, before_console)
+        self.assertFalse(any("/console/import" in path for path in _FakeAdminHandler.last_paths))
         rejected = self.client.dispatch("import", {"provider": "build", "sso": FAKE_SSO})
         self.assertFalse(rejected.get("ok"))
         dumped = self._dump(web) + self._dump(console) + self._dump(rejected)
@@ -446,9 +450,13 @@ class GrokAccountsTests(unittest.TestCase):
         web = self.client.dispatch("refresh", {"id": "11"})
         self.assertTrue(web.get("ok"), web)
         self.assertTrue(_FakeAdminHandler.last_refresh_path.endswith("/11/refresh-quota"))
+        before_console = list(_FakeAdminHandler.last_paths)
         console = self.client.dispatch("refresh", {"id": "33"})
-        self.assertTrue(console.get("ok"), console)
-        self.assertTrue(_FakeAdminHandler.last_refresh_path.endswith("/33/refresh-quota"))
+        self.assertFalse(console.get("ok"), console)
+        self.assertIn("Console", str(console.get("error") or ""))
+        self.assertFalse(any(path.endswith("/33/refresh-quota") for path in _FakeAdminHandler.last_paths))
+        self.assertFalse(any(path.endswith("/33/refresh-token") for path in _FakeAdminHandler.last_paths))
+        self.assertTrue(all(path in before_console or path.endswith("/accounts/33") for path in _FakeAdminHandler.last_paths))
 
     def test_refresh_and_toggle_follow_linked_web_and_build(self):
         self._login()
@@ -569,6 +577,56 @@ class GrokAccountsTests(unittest.TestCase):
         self.assertIn("Fast 28/30", enriched[0]["web_quota"])
         self.assertIn("周额度 已用 0%", enriched[0]["build_quota"])
         self.assertNotEqual(enriched[0]["build_quota"], "额度未同步")
+
+    def test_console_import_refresh_and_mutations_are_rejected_locally(self):
+        console_alias = self.client.dispatch("import", {"provider": "grok_console", "sso": FAKE_SSO})
+        self.assertFalse(console_alias.get("ok"), console_alias)
+        self.assertIn("Console", str(console_alias.get("error") or ""))
+        self.assertEqual(_FakeAdminHandler.last_paths, [])
+        self.assertEqual(_FakeAdminHandler.login_calls, 0)
+        self._login()
+        before = list(_FakeAdminHandler.last_paths)
+        rejected = [
+            self.client.dispatch("import", {"provider": "console", "sso": FAKE_SSO}),
+            self.client.dispatch("refresh", {"id": "33"}),
+            self.client.dispatch("toggle", {"id": "33", "enabled": True}),
+            self.client.dispatch("delete", {"id": "33"}),
+            self.client.dispatch("build-sync", {"id": "33"}),
+        ]
+        for result in rejected:
+            self.assertFalse(result.get("ok"), result)
+            self.assertIn("Console", str(result.get("error") or ""))
+            self.assertNotIn(FAKE_SSO, self._dump(result))
+        self.assertFalse(any("/console/import" in path for path in _FakeAdminHandler.last_paths))
+        self.assertFalse(any("/33/refresh-quota" in path for path in _FakeAdminHandler.last_paths))
+        self.assertIsNone(_FakeAdminHandler.last_toggle)
+        self.assertIsNone(_FakeAdminHandler.last_delete)
+        self.assertTrue(any(str(item.get("id")) == "33" for item in _FakeAdminHandler.accounts))
+        self.assertTrue(all(
+            path in before or path.endswith("/accounts/33")
+            for path in _FakeAdminHandler.last_paths
+        ))
+        web = self.client.dispatch("refresh", {"id": "11"})
+        self.assertTrue(web.get("ok"), web)
+        build = self.client.dispatch("refresh", {"id": "22"})
+        self.assertTrue(build.get("ok"), build)
+        listed = self.client.dispatch("list", {})
+        self.assertTrue(listed.get("ok"), listed)
+        self.assertEqual([item["provider"] for item in listed["accounts"]], ["web", "build"])
+        raw_ids = {str(item.get("id")) for item in listed.get("raw_accounts") or []}
+        self.assertNotIn("33", raw_ids)
+
+    def test_refresh_web_skips_linked_console_peer(self):
+        self._login()
+        _FakeAdminHandler.accounts[0]["linkedAccounts"] = [
+            {"id": "22", "provider": "grok_build"},
+            {"id": "33", "provider": "grok_console"},
+        ]
+        refreshed = self.client.dispatch("refresh", {"id": "11"})
+        self.assertTrue(refreshed.get("ok"), refreshed)
+        self.assertTrue(any(path.endswith("/11/refresh-quota") for path in _FakeAdminHandler.last_paths))
+        self.assertTrue(any(path.endswith("/22/refresh-token") for path in _FakeAdminHandler.last_paths))
+        self.assertFalse(any("/33/refresh-quota" in path for path in _FakeAdminHandler.last_paths))
 
 
 if __name__ == "__main__":

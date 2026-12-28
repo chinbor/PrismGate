@@ -34,3 +34,34 @@ else:
             daily.complete(db, ticket["owner"], True)
             cli.unlink()
             self.assertEqual(win.dispatch(root, "target", cli, now + 3600, run), "done")
+
+    def test_report_and_work_have_distinct_recipients(self):
+        from unittest.mock import patch
+        report = "mcp:11111111-1111-1111-1111-111111111111"
+        dispatcher = "22222222-2222-2222-2222-222222222222"
+        now = dt.datetime(2026, 12, 27, 14, tzinfo=win.TAIPEI).timestamp()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            db = root / "radar-daily.sqlite3"
+            ticket = daily.reserve(db, now)
+            daily.complete(db, ticket["owner"], True)
+            (root/"radar-history.json").write_text(json.dumps({"records": {
+                "issues/12": {"state": "pending", "fingerprint": "signal"}}}))
+            recipients = []
+            def cli(command, **kwargs):
+                target = command[3]
+                if command[2] == "send":
+                    recipients.append(target)
+                info = dict(threadId=target, archived=False, pendingRequestCount=0, activeRunId=None)
+                return subprocess.CompletedProcess(command, 0, stdout=json.dumps({"thread": info}))
+            from scripts import iteration
+            original = iteration.tick
+            def tick(*args):
+                return original(*args, run=cli)
+            with patch.object(win, "command", return_value=tmp), patch.object(win.time, "time", return_value=now), \
+                 patch.object(iteration, "tick", side_effect=tick), patch.object(win, "dispatch", wraps=win.dispatch) as dispatch, \
+                 patch.object(sys, "argv", ["radar", report, "--dispatcher", dispatcher]):
+                self.assertEqual(win.main(), 0)
+                self.assertEqual(win.main(), 0)
+                self.assertEqual(dispatch.call_args.args[1], report)
+                self.assertEqual(recipients, [dispatcher])

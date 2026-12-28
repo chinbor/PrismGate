@@ -134,6 +134,72 @@
     return data;
   }
 
+  // 仅存在于当前页面闭包内存的显式授权凭据（仅在非桌面浏览器 401 时由用户手动输入，不写入存储/URL/日志）
+  let sessionMediaToken = '';
+  let activePreviewObjectUrl = '';
+  let pendingAssetAction = null;
+
+  function revokeActivePreviewUrl() {
+    if (activePreviewObjectUrl) {
+      try {
+        URL.revokeObjectURL(activePreviewObjectUrl);
+      } catch (_) {}
+      activePreviewObjectUrl = '';
+    }
+  }
+
+  function getDesktopBridge() {
+    const bridge = global && global.pywebview && global.pywebview.api;
+    if (bridge && typeof bridge === 'object') {
+      return bridge;
+    }
+    return null;
+  }
+
+  function decodeBase64ToBlob(b64, mimeType) {
+    const bin = global.atob(String(b64 || ''));
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i += 1) {
+      bytes[i] = bin.charCodeAt(i);
+    }
+    return new Blob([bytes], { type: mimeType || 'application/octet-stream' });
+  }
+
+  function parseFilenameFromDisposition(hdr, fallback) {
+    const raw = String(hdr || '');
+    const m = raw.match(/filename="([^"]+)"/i);
+    if (m && m[1]) {
+      return m[1].replace(/[\\/:*?"<>|]/g, '_');
+    }
+    return fallback;
+  }
+
+  function parseLocalAssetRef(rawUrl) {
+    const val = String(rawUrl || '').trim();
+    const relMatch = val.match(/^\/(?:v1|api\/v1-gateway)\/assets\/([0-9a-f]{32})$/i);
+    if (relMatch) {
+      const assetId = relMatch[1].toLowerCase();
+      return { assetId, sameOriginPath: `/v1/assets/${assetId}` };
+    }
+    try {
+      const parsed = new URL(val, window.location.origin);
+      const pathMatch = parsed.pathname.match(/^\/(?:v1|api\/v1-gateway)\/assets\/([0-9a-f]{32})$/i);
+      if (pathMatch && !parsed.search && !parsed.hash) {
+        const isSameOrigin = parsed.origin === window.location.origin;
+        const isLoopbackSamePort = (
+          (parsed.hostname === '127.0.0.1' || parsed.hostname === 'localhost') &&
+          (window.location.hostname === '127.0.0.1' || window.location.hostname === 'localhost') &&
+          parsed.port === window.location.port
+        );
+        if (isSameOrigin || isLoopbackSamePort) {
+          const assetId = pathMatch[1].toLowerCase();
+          return { assetId, sameOriginPath: `/v1/assets/${assetId}` };
+        }
+      }
+    } catch (_) {}
+    return null;
+  }
+
   // 模块私有运行态（完全与 app.js 隔离）
   const state = {
     mounted: false,
@@ -171,48 +237,52 @@
   function renderPanelSkeleton(panelEl) {
     panelEl.innerHTML = `
       <div class="pg-hist-toolbar">
-        <div class="pg-hist-search-row">
-          <input class="pg-hist-id-input" id="pgHistIdInput" type="search" placeholder="输入完整任务 ID 精确查询（支持重启前历史）…" aria-label="按完整任务 ID 查询" />
+        <div class="pg-hist-search-row pg-hist-common-filters">
+          <div class="pg-hist-status-chips" id="pgHistStatusChips" role="group" aria-label="按状态筛选">
+            <button class="pg-hist-chip is-active" type="button" data-status="all">全部</button>
+            <button class="pg-hist-chip" type="button" data-status="active">进行中</button>
+            <button class="pg-hist-chip" type="button" data-status="failed">失败</button>
+            <button class="pg-hist-chip" type="button" data-status="succeeded">已完成</button>
+          </div>
+          <input class="pg-hist-id-input" id="pgHistIdInput" type="search" placeholder="完整任务 ID" aria-label="按完整任务 ID 查询" />
           <button class="btn btn-sm btn-primary pg-hist-btn" id="pgHistBtnLookup" type="button">查询 ID</button>
           <button class="btn btn-sm pg-hist-btn" id="pgHistBtnClearId" type="button">清空</button>
           <button class="btn btn-sm pg-hist-btn" id="pgHistBtnRefresh" type="button">刷新</button>
         </div>
-        <div class="pg-hist-filter-row">
-          <select class="pg-hist-select" id="pgHistStatus" aria-label="按状态筛选">
-            <option value="all">全部状态</option>
-            <option value="active">进行中</option>
-            <option value="failed">失败</option>
-            <option value="succeeded">已完成</option>
-            <option value="cancelled">已取消</option>
-          </select>
-          <select class="pg-hist-select" id="pgHistKind" aria-label="按类型筛选">
-            <option value="all">全部类型</option>
-            <option value="image">图片</option>
-            <option value="video">视频</option>
-            <option value="audio">音频</option>
-          </select>
-          <select class="pg-hist-select" id="pgHistService" aria-label="按网关筛选">
-            <option value="all">全部网关</option>
-            <option value="aistudio2api">AIStudio2API</option>
-            <option value="gemini2api">Gemini2API</option>
-            <option value="flow2api">Flow2API</option>
-            <option value="flowmusic2api">FlowMusic2API</option>
-            <option value="vids2api">Vids2API</option>
-            <option value="muse2api">Muse2API</option>
-            <option value="grok2api">Grok2API</option>
-            <option value="colab">Colab</option>
-          </select>
-          <select class="pg-hist-select" id="pgHistLimit" aria-label="每页条数">
-            <option value="10">每页 10 条</option>
-            <option value="20" selected>每页 20 条</option>
-            <option value="50">每页 50 条</option>
-          </select>
-        </div>
-      </div>
-
-      <div class="pg-hist-hint-bar">
-        <span>本地 SQLite 持久化历史，重启后仍可按 ID 与时间分页查询；列表仅载摘要，详情按需读取。</span>
-        <span>⚠️ 取消任务不等同于上游退款</span>
+        <details class="pg-hist-more-filters" id="pgHistMoreFilters">
+          <summary>更多筛选</summary>
+          <div class="pg-hist-filter-row">
+            <select class="pg-hist-select" id="pgHistStatus" aria-label="按状态筛选">
+              <option value="all">全部状态</option>
+              <option value="active">进行中</option>
+              <option value="failed">失败</option>
+              <option value="succeeded">已完成</option>
+              <option value="cancelled">已取消</option>
+            </select>
+            <select class="pg-hist-select" id="pgHistKind" aria-label="按类型筛选">
+              <option value="all">全部类型</option>
+              <option value="image">图片</option>
+              <option value="video">视频</option>
+              <option value="audio">音频</option>
+            </select>
+            <select class="pg-hist-select" id="pgHistService" aria-label="按网关筛选">
+              <option value="all">全部网关</option>
+              <option value="aistudio2api">AIStudio2API</option>
+              <option value="gemini2api">Gemini2API</option>
+              <option value="flow2api">Flow2API</option>
+              <option value="flowmusic2api">FlowMusic2API</option>
+              <option value="vids2api">Vids2API</option>
+              <option value="muse2api">Muse2API</option>
+              <option value="grok2api">Grok2API</option>
+              <option value="colab">Colab</option>
+            </select>
+            <select class="pg-hist-select" id="pgHistLimit" aria-label="每页条数">
+              <option value="10">每页 10 条</option>
+              <option value="20" selected>每页 20 条</option>
+              <option value="50">每页 50 条</option>
+            </select>
+          </div>
+        </details>
       </div>
 
       <div class="pg-hist-alert" id="pgHistError" role="alert" aria-live="polite" hidden>
@@ -310,6 +380,8 @@
   }
 
   function showListView() {
+    revokeActivePreviewUrl();
+    pendingAssetAction = null;
     if (!state.panelEl) return;
     const listView = state.panelEl.querySelector('#pgHistListView');
     const detailView = state.panelEl.querySelector('#pgHistDetailView');
@@ -339,6 +411,7 @@
         const kindLabel = KIND_LABELS[String(t.kind || '').toLowerCase()] || String(t.kind || '');
         const isFailed = stMeta.group === 'failed';
         const isCancelled = String(t.status || '').toLowerCase() === 'cancelled';
+        const isDone = stMeta.group === 'done' && !isCancelled;
         const primaryText = (isFailed || isCancelled)
           ? (t.error_preview || t.prompt_preview || (isCancelled ? '用户已取消' : '任务执行失败'))
           : (t.prompt_preview || '（无提示词）');
@@ -367,6 +440,8 @@
             </div>
             <div class="pg-hist-row-actions">
               <button class="btn btn-sm pg-hist-btn pg-hist-detail-btn" type="button" data-task-id="${escHtml(fullId)}">详情</button>
+              ${isDone ? `<button class="btn btn-sm pg-hist-btn pg-hist-preview-btn" type="button" data-task-id="${escHtml(fullId)}">预览</button>
+              <button class="btn btn-sm pg-hist-btn pg-hist-download-btn" type="button" data-task-id="${escHtml(fullId)}">下载</button>` : ''}
               ${logBtnHtml}
               <button class="pg-hist-id-copy" type="button" data-copy-id="${escHtml(fullId)}" title="复制完整任务 ID：${escHtml(fullId)}">${escHtml(shortId)} · 复制ID</button>
             </div>
@@ -449,6 +524,9 @@
     const counts = ms.counts || {};
     const retryPreview = task.retry_preview || {};
 
+    revokeActivePreviewUrl();
+    pendingAssetAction = null;
+
     const mediaLinksHtml = ['images', 'videos', 'audios'].map((mKey) => {
       const arr = Array.isArray(ms[mKey]) ? ms[mKey] : [];
       if (!arr.length) return '';
@@ -458,6 +536,17 @@
           return `<div>• ${labelMap[mKey]} #${item.index + 1}：${escHtml(item.note || '内联媒体已省略')}（${Math.round((item.size_bytes || 0) / 1024)} KB）</div>`;
         }
         if (item.url && !item.inline) {
+          const assetRef = parseLocalAssetRef(item.url);
+          if (assetRef) {
+            return `
+              <div class="pg-hist-media-item">
+                <span>• ${labelMap[mKey]} #${item.index + 1}：</span>
+                <button class="btn btn-sm pg-hist-btn pg-hist-asset-preview-btn" type="button" data-asset-id="${escHtml(assetRef.assetId)}" data-media-kind="${escHtml(mKey)}">页内预览</button>
+                <button class="btn btn-sm pg-hist-btn pg-hist-asset-save-btn" type="button" data-asset-id="${escHtml(assetRef.assetId)}" data-media-kind="${escHtml(mKey)}">保存到本地</button>
+                <span class="pg-hist-sub-note mono">${escHtml(assetRef.assetId.slice(0, 12))}…</span>
+              </div>
+            `;
+          }
           return `<div>• ${labelMap[mKey]} #${item.index + 1}：<a class="pg-hist-media-link" href="${escHtml(item.url)}" target="_blank" rel="noopener noreferrer">${escHtml(item.url)}</a></div>`;
         }
         return `<div>• ${labelMap[mKey]} #${item.index + 1}：内联媒体数据（已生成）</div>`;
@@ -488,6 +577,16 @@
         <div class="pg-hist-box is-warn" id="pgHistCancelNotice">
           <div class="pg-hist-box-title">⚠️ 取消说明</div>
           <div>${escHtml(task.cancel_notice || DEFAULT_CANCEL_NOTICE)}</div>
+        </div>
+      `
+      : '';
+
+    const recoveryHtml = (task.recovery_state || task.pending_confirmation)
+      ? `
+        <div class="pg-hist-box ${task.pending_confirmation ? 'is-warn' : ''}" id="pgHistRecoveryBox">
+          <div class="pg-hist-box-title">${task.pending_confirmation ? '⏳ 重启恢复待确认' : '恢复状态'}</div>
+          <div style="font-size:12px;line-height:1.5;">${escHtml(task.recovery_reason || task.error || '上游结果待确认')}</div>
+          <div class="pg-hist-sub-note" style="margin-top:6px;">${escHtml(task.recovery_action || '请核对原实例、原账号和原任务。系统不会自动重发。')}</div>
         </div>
       `
       : '';
@@ -558,6 +657,7 @@
       </div>
 
       ${cancelHtml}
+      ${recoveryHtml}
       ${errHtml}
 
       <div class="pg-hist-box">
@@ -571,11 +671,268 @@
       <div class="pg-hist-box">
         <div class="pg-hist-box-title">${escHtml(mediaSummaryTitle)}</div>
         <div class="pg-hist-media-list">${mediaLinksHtml || '<span class="pg-hist-sub-note">无输出媒体</span>'}</div>
+        <div class="pg-hist-asset-preview-box" id="pgHistAssetPreviewBox" hidden>
+          <div class="pg-hist-asset-preview-head">
+            <span id="pgHistAssetPreviewTitle">受保护媒体页内预览</span>
+            <button class="btn btn-sm pg-hist-btn" id="pgHistAssetPreviewClose" type="button">关闭</button>
+          </div>
+          <div class="pg-hist-asset-status" id="pgHistAssetPreviewStatus" hidden></div>
+          <div class="pg-hist-asset-auth" id="pgHistAssetAuthBox" hidden>
+            <div class="pg-hist-sub-note">当前处于非桌面浏览器模式，读取受保护媒体需要显式输入已授权 API Key（仅存当前页面内存，通过请求头发送，不写入 URL 或本地存储）：</div>
+            <div class="pg-hist-asset-auth-row">
+              <input class="pg-hist-id-input" id="pgHistAssetTokenInput" type="password" autocomplete="off" placeholder="输入已授权 API Key（主 Key 或 pgk-* 子 Key）" aria-label="输入已授权 API Key" />
+              <button class="btn btn-sm btn-primary pg-hist-btn" id="pgHistAssetTokenApply" type="button">确认并继续</button>
+              <button class="btn btn-sm pg-hist-btn" id="pgHistAssetTokenClear" type="button">清空凭据</button>
+            </div>
+          </div>
+          <div class="pg-hist-asset-stage" id="pgHistAssetPreviewStage"></div>
+        </div>
       </div>
     `;
 
     if (listView) listView.hidden = true;
     detailView.hidden = false;
+
+    const previewBox = detailView.querySelector('#pgHistAssetPreviewBox');
+    const previewTitle = detailView.querySelector('#pgHistAssetPreviewTitle');
+    const previewStatus = detailView.querySelector('#pgHistAssetPreviewStatus');
+    const previewStage = detailView.querySelector('#pgHistAssetPreviewStage');
+    const authBox = detailView.querySelector('#pgHistAssetAuthBox');
+    const tokenInput = detailView.querySelector('#pgHistAssetTokenInput');
+    const tokenApplyBtn = detailView.querySelector('#pgHistAssetTokenApply');
+    const tokenClearBtn = detailView.querySelector('#pgHistAssetTokenClear');
+    const previewCloseBtn = detailView.querySelector('#pgHistAssetPreviewClose');
+
+    const setAssetStatus = (msg, isErr) => {
+      if (!previewStatus) return;
+      if (!msg) {
+        previewStatus.hidden = true;
+        previewStatus.textContent = '';
+        previewStatus.classList.remove('is-error');
+        return;
+      }
+      previewStatus.hidden = false;
+      previewStatus.textContent = msg;
+      previewStatus.classList.toggle('is-error', Boolean(isErr));
+    };
+
+    const showAuthPrompt = (action) => {
+      pendingAssetAction = action;
+      if (previewBox) previewBox.hidden = false;
+      if (authBox) authBox.hidden = false;
+      setAssetStatus('当前未提供有效 API Key，请输入已授权凭据后重试。', true);
+      if (tokenInput) tokenInput.focus();
+    };
+
+    const renderBlobInStage = (blob, mimeType, mediaKind, fileName) => {
+      revokeActivePreviewUrl();
+      activePreviewObjectUrl = URL.createObjectURL(blob);
+      if (previewBox) previewBox.hidden = false;
+      if (authBox) authBox.hidden = true;
+      if (previewTitle) previewTitle.textContent = `页内预览 · ${fileName || '本地受保护媒体'}`;
+      setAssetStatus('', false);
+      if (!previewStage) return;
+      previewStage.innerHTML = '';
+      const mt = String(mimeType || blob.type || '').toLowerCase();
+      let el = null;
+      if (mt.startsWith('image/') || mediaKind === 'images') {
+        el = document.createElement('img');
+        el.src = activePreviewObjectUrl;
+        el.alt = fileName || '受保护图片预览';
+        el.className = 'pg-hist-asset-media';
+      } else if (mt.startsWith('video/') || mediaKind === 'videos') {
+        el = document.createElement('video');
+        el.src = activePreviewObjectUrl;
+        el.controls = true;
+        el.className = 'pg-hist-asset-media';
+      } else if (mt.startsWith('audio/') || mediaKind === 'audios') {
+        el = document.createElement('audio');
+        el.src = activePreviewObjectUrl;
+        el.controls = true;
+        el.className = 'pg-hist-asset-audio';
+      } else {
+        const note = document.createElement('div');
+        note.className = 'pg-hist-sub-note';
+        note.textContent = `当前类型（${mt || 'application/octet-stream'}）不支持直接渲染，请点击「保存到本地」。`;
+        el = note;
+      }
+      previewStage.appendChild(el);
+    };
+
+    const fetchAuthorizedAssetBlob = async (assetId) => {
+      const headers = {};
+      if (sessionMediaToken) {
+        headers.Authorization = `Bearer ${sessionMediaToken}`;
+      }
+      const res = await fetch(apiUrl(`/v1/assets/${encodeURIComponent(assetId)}`), {
+        method: 'GET',
+        headers,
+      });
+      if (res.status === 401) {
+        const err = new Error('需要已授权 API Key');
+        err.status = 401;
+        throw err;
+      }
+      if (!res.ok) {
+        throw new Error(`读取受保护媒体失败（HTTP ${res.status}）`);
+      }
+      const blob = await res.blob();
+      const mimeType = (res.headers.get('Content-Type') || blob.type || 'application/octet-stream').split(';')[0].trim();
+      const fileName = parseFilenameFromDisposition(res.headers.get('Content-Disposition'), `${assetId}.bin`);
+      return { blob, mimeType, fileName };
+    };
+
+    const handlePreviewAsset = async (assetId, mediaKind) => {
+      if (previewBox) previewBox.hidden = false;
+      if (previewStage) previewStage.innerHTML = '';
+      setAssetStatus('正在加载受保护媒体…', false);
+
+      const bridge = getDesktopBridge();
+      if (bridge && typeof bridge.preview_asset === 'function') {
+        try {
+          const res = await bridge.preview_asset(assetId);
+          if (res && res.ok && res.base64) {
+            const blob = decodeBase64ToBlob(res.base64, res.mime_type);
+            renderBlobInStage(blob, res.mime_type, mediaKind, res.file_name);
+            return;
+          }
+          setAssetStatus((res && res.error) || '桌面预览失败', true);
+          return;
+        } catch (err) {
+          setAssetStatus(`桌面预览异常：${(err && err.message) || '未知错误'}`, true);
+          return;
+        }
+      }
+
+      try {
+        const loaded = await fetchAuthorizedAssetBlob(assetId);
+        renderBlobInStage(loaded.blob, loaded.mimeType, mediaKind, loaded.fileName);
+      } catch (err) {
+        if (err && err.status === 401) {
+          showAuthPrompt({ mode: 'preview', assetId, mediaKind });
+          return;
+        }
+        setAssetStatus((err && err.message) || '加载失败', true);
+      }
+    };
+
+    const handleSaveAsset = async (assetId, mediaKind) => {
+      if (previewBox) previewBox.hidden = false;
+      setAssetStatus('正在准备保存受保护媒体…', false);
+
+      const bridge = getDesktopBridge();
+      if (bridge && typeof bridge.save_asset === 'function') {
+        try {
+          const res = await bridge.save_asset(assetId);
+          if (res && res.ok) {
+            const msg = `已保存到本地：${res.file_name || assetId}`;
+            setAssetStatus(msg, false);
+            notifyUser(msg, true);
+            return;
+          }
+          if (res && res.cancelled) {
+            setAssetStatus('已取消保存。', false);
+            return;
+          }
+          const errMsg = (res && res.error) || '保存到本地失败';
+          setAssetStatus(errMsg, true);
+          notifyUser(errMsg, false);
+          return;
+        } catch (err) {
+          const errMsg = `桌面保存异常：${(err && err.message) || '未知错误'}`;
+          setAssetStatus(errMsg, true);
+          notifyUser(errMsg, false);
+          return;
+        }
+      }
+
+      try {
+        const loaded = await fetchAuthorizedAssetBlob(assetId);
+        if (authBox) authBox.hidden = true;
+        const tmpUrl = URL.createObjectURL(loaded.blob);
+        try {
+          const a = document.createElement('a');
+          a.href = tmpUrl;
+          a.download = loaded.fileName;
+          document.body.appendChild(a);
+          a.click();
+          document.body.removeChild(a);
+        } finally {
+          setTimeout(() => {
+            try { URL.revokeObjectURL(tmpUrl); } catch (_) {}
+          }, 1000);
+        }
+        const okMsg = `已触发本地保存：${loaded.fileName}`;
+        setAssetStatus(okMsg, false);
+        notifyUser(okMsg, true);
+      } catch (err) {
+        if (err && err.status === 401) {
+          showAuthPrompt({ mode: 'save', assetId, mediaKind });
+          return;
+        }
+        setAssetStatus((err && err.message) || '保存失败', true);
+      }
+    };
+
+    const applySessionToken = () => {
+      const val = String((tokenInput && tokenInput.value) || '').trim();
+      if (!val) {
+        setAssetStatus('请先输入有效的 API Key。', true);
+        return;
+      }
+      sessionMediaToken = val;
+      if (tokenInput) tokenInput.value = '';
+      const nextAction = pendingAssetAction;
+      pendingAssetAction = null;
+      if (!nextAction) return;
+      if (nextAction.mode === 'save') {
+        handleSaveAsset(nextAction.assetId, nextAction.mediaKind);
+      } else {
+        handlePreviewAsset(nextAction.assetId, nextAction.mediaKind);
+      }
+    };
+
+    if (previewCloseBtn) {
+      previewCloseBtn.addEventListener('click', () => {
+        revokeActivePreviewUrl();
+        pendingAssetAction = null;
+        if (previewStage) previewStage.innerHTML = '';
+        if (authBox) authBox.hidden = true;
+        if (previewBox) previewBox.hidden = true;
+      });
+    }
+
+    if (tokenApplyBtn) {
+      tokenApplyBtn.addEventListener('click', applySessionToken);
+    }
+    if (tokenInput) {
+      tokenInput.addEventListener('keydown', (ev) => {
+        if (ev.key === 'Enter') {
+          ev.preventDefault();
+          applySessionToken();
+        }
+      });
+    }
+
+    if (tokenClearBtn) {
+      tokenClearBtn.addEventListener('click', () => {
+        sessionMediaToken = '';
+        if (tokenInput) tokenInput.value = '';
+        setAssetStatus('已清空当前页面内存中的临时凭据。', false);
+      });
+    }
+
+    detailView.querySelectorAll('.pg-hist-asset-preview-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        handlePreviewAsset(btn.dataset.assetId || '', btn.dataset.mediaKind || 'images');
+      });
+    });
+
+    detailView.querySelectorAll('.pg-hist-asset-save-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        handleSaveAsset(btn.dataset.assetId || '', btn.dataset.mediaKind || 'images');
+      });
+    });
 
     detailView.querySelector('#pgHistBackBtn').addEventListener('click', showListView);
     detailView.querySelector('#pgHistDetailCopyIdBtn').addEventListener('click', () => {
@@ -653,25 +1010,161 @@
     notifyUser(`已跳转到 ${target.label || sid} 日志${hintMsg}${fallbackNote}`, true);
   }
 
+  function buildRetryIdempotencyKey(task) {
+    const preview = (task && task.retry_preview) || {};
+    const explicit = typeof preview.idempotency_key === 'string' ? preview.idempotency_key.trim() : '';
+    if (explicit && explicit.length <= 200 && !/[\r\n]/.test(explicit)) {
+      return explicit;
+    }
+    const tid = String((task && task.id) || '').trim();
+    if (!tid) return '';
+    return `retry:${tid}`.slice(0, 200);
+  }
+
+  function resolveOriginalClientId(task) {
+    const preview = (task && task.retry_preview) || {};
+    const candidates = [preview.client_id, preview.client, task && task.client_id, task && task.client];
+    for (let i = 0; i < candidates.length; i += 1) {
+      const val = typeof candidates[i] === 'string' ? candidates[i].trim() : '';
+      if (val && val.length <= 128 && !/[\r\n\x00-\x1f]/.test(val)) {
+        return val;
+      }
+    }
+    return '';
+  }
+
+  function resolveInterruptState(task, preview) {
+    const tInt = task && typeof task.interrupted === 'boolean' ? task.interrupted : null;
+    const pInt = preview && typeof preview.interrupted === 'boolean' ? preview.interrupted : null;
+    const tUnk = task && typeof task.outcome_unknown === 'boolean' ? task.outcome_unknown : null;
+    const pUnk = preview && typeof preview.outcome_unknown === 'boolean' ? preview.outcome_unknown : null;
+
+    const explicitInterrupted = tInt === true || pInt === true;
+    const status = String((task && task.status) || '').toLowerCase();
+    const errText = String((task && task.error) || '');
+    const legacyInterrupted = (tInt === null && pInt === null)
+      && status === 'failed'
+      && (/任务中断/.test(errText) || /已重启/.test(errText));
+    const interrupted = explicitInterrupted || legacyInterrupted;
+    if (!interrupted) {
+      return { interrupted: false, queuedSafe: false, outcomeUnknown: false };
+    }
+
+    const intContradiction = tInt !== null && pInt !== null && tInt !== pInt;
+    const hasExplicitSafeOutcome = tUnk === false || pUnk === false;
+    const hasUnknownOutcome = tUnk === true || pUnk === true;
+    const queuedSafe = Boolean(
+      explicitInterrupted
+      && !intContradiction
+      && hasExplicitSafeOutcome
+      && !hasUnknownOutcome
+    );
+
+    return {
+      interrupted: true,
+      queuedSafe,
+      outcomeUnknown: !queuedSafe,
+    };
+  }
+
+  function isTaskInterrupted(task, preview) {
+    return resolveInterruptState(task, preview).interrupted;
+  }
+
+  function collectRetryBlockingReasons(preview) {
+    const out = [];
+    const pushUnique = (val) => {
+      const s = String(val || '').trim();
+      if (s && out.indexOf(s) < 0) out.push(s);
+    };
+    if (Array.isArray(preview.blocking_reasons)) {
+      preview.blocking_reasons.forEach(pushUnique);
+    }
+    pushUnique(preview.reason);
+    pushUnique(preview.error);
+    pushUnique(preview.message);
+    return out;
+  }
+
+  function syncRetryConfirmButtonState() {
+    if (!state.retryOverlayEl) return;
+    const confirmBtn = state.retryOverlayEl.querySelector('#pgHistRetryConfirmBtn');
+    if (!confirmBtn) return;
+    const task = state.retryTask;
+    const preview = (task && task.retry_preview) || {};
+    const canRetry = Boolean(preview.can_retry && preview.endpoint && preview.payload);
+    const interruptState = resolveInterruptState(task, preview);
+    const interrupted = interruptState.interrupted;
+    const interruptChk = state.retryOverlayEl.querySelector('#pgHistRetryInterruptConfirm');
+    const pendingUnknown = interrupted && !interruptState.queuedSafe;
+    const interruptConfirmed = !interrupted || (interruptState.queuedSafe && Boolean(interruptChk && interruptChk.checked));
+    const reasons = collectRetryBlockingReasons(preview);
+    const isLimitBlocked = !canRetry && reasons.some((r) => /上限|超限|次数|限制/.test(r));
+
+    if (state.retrying) {
+      confirmBtn.disabled = true;
+      confirmBtn.textContent = '提交中…';
+      return;
+    }
+    confirmBtn.disabled = !canRetry || pendingUnknown || !interruptConfirmed;
+    if (!canRetry) {
+      confirmBtn.textContent = isLimitBlocked ? '不可重试（已达上限）' : '不可重试（已阻止）';
+    } else if (pendingUnknown) {
+      confirmBtn.textContent = '结果待确认，不要重新提交';
+    } else if (interrupted && !interruptConfirmed) {
+      confirmBtn.textContent = '请先勾选确认重试';
+    } else {
+      confirmBtn.textContent = '确认提交重试';
+    }
+  }
+
+  function setRetrySubmitFeedback(message, level) {
+    if (!state.retryOverlayEl) return;
+    const box = state.retryOverlayEl.querySelector('#pgHistRetrySubmitFeedback');
+    if (!box) return;
+    const text = String(message || '').trim();
+    if (!text) {
+      box.hidden = true;
+      box.textContent = '';
+      box.className = 'pg-hist-box';
+      return;
+    }
+    box.hidden = false;
+    box.className = `pg-hist-box ${level === 'warn' ? 'is-warn' : 'is-error'}`;
+    box.textContent = text;
+  }
+
   function openRetryModal(task) {
     if (!task) return;
     state.retryTask = task;
     const overlay = ensureRetryModal();
     const bodyEl = overlay.querySelector('#pgHistRetryBody');
-    const confirmBtn = overlay.querySelector('#pgHistRetryConfirmBtn');
     const preview = task.retry_preview || {};
     const canRetry = Boolean(preview.can_retry && preview.endpoint && preview.payload);
-    const warnings = Array.isArray(preview.warnings) && preview.warnings.length
+    const interruptState = resolveInterruptState(task, preview);
+    const interrupted = interruptState.interrupted;
+    const idempKey = buildRetryIdempotencyKey(task);
+    const origClientId = resolveOriginalClientId(task);
+    const rawWarnings = Array.isArray(preview.warnings) && preview.warnings.length
       ? preview.warnings
       : [preview.cost_warning || DEFAULT_COST_WARNING];
-    const blocking = Array.isArray(preview.blocking_reasons) ? preview.blocking_reasons : [];
+    const warnings = interruptState.queuedSafe
+      ? rawWarnings.filter((w) => !/未能确认上游|可能已在上游|可能已扣费|重复扣费|重复计费/.test(String(w || '')))
+      : rawWarnings;
+    const finalWarnings = warnings.length ? warnings : [DEFAULT_COST_WARNING];
+    const blocking = collectRetryBlockingReasons(preview);
     const missing = Array.isArray(preview.missing_fields) ? preview.missing_fields : [];
     const previewParams = preview.payload || preview.preview_params || {};
+    const isLimitBlocked = !canRetry && blocking.some((r) => /上限|超限|次数|限制/.test(r));
+
+    const blockingTitle = isLimitBlocked
+      ? '⛔ 已达重试上限，已禁止继续重试'
+      : '⛔ 当前任务不允许直接重试';
 
     const blockingHtml = !canRetry
       ? `
         <div class="pg-hist-box is-error" id="pgHistRetryBlocked">
-          <div class="pg-hist-box-title">⛔ 无法完整恢复参数，已禁止直接重试</div>
+          <div class="pg-hist-box-title">${blockingTitle}</div>
           <ul class="pg-hist-warn-list">
             ${(blocking.length ? blocking : ['缺少可重放的完整请求参数快照']).map((r) => `<li>${escHtml(r)}</li>`).join('')}
           </ul>
@@ -681,27 +1174,58 @@
               ${missing.map((m) => `${escHtml(m.field)}（${Number(m.count || 1)} 项：${escHtml(m.reason || '')}）`).join('；')}
             </div>
           ` : ''}
-          <div style="margin-top:4px;font-size:11.5px;">请回到原调用方补充完整参数后再重新提交，避免错误扣费或结果不一致。</div>
+          <div style="margin-top:4px;font-size:11.5px;">请核对原任务状态或由调用方重新发起，避免重复扣费或结果不一致。</div>
         </div>
       `
+      : '';
+
+    const interruptedHtml = (canRetry && interrupted)
+      ? (interruptState.queuedSafe
+        ? `
+        <div class="pg-hist-box is-warn" id="pgHistRetryInterruptedBox" data-interrupt-kind="queued-safe">
+          <div class="pg-hist-box-title">⏸️ 排队时中断，未提交上游</div>
+          <div style="font-size:12px;line-height:1.5;">
+            上次任务在本地排队等待阶段因重启中断，尚未提交至上游。请核对参数后手动勾选确认再提交重试（不会自动重发）。
+          </div>
+          <label style="display:flex;align-items:center;gap:6px;margin-top:8px;font-size:12px;cursor:pointer;">
+            <input type="checkbox" id="pgHistRetryInterruptConfirm">
+            <span>我已核对参数，确认重新提交该排队中断任务</span>
+          </label>
+        </div>
+      `
+        : `
+        <div class="pg-hist-box is-error" id="pgHistRetryInterruptedBox" data-interrupt-kind="outcome-unknown">
+          <div class="pg-hist-box-title">⏳ 上次任务因重启中断，结果待确认</div>
+          <div style="font-size:12px;line-height:1.5;">
+            网关重启中断不代表上游失败。本地未能确认上游执行结果，请先核对原实例、原账号和原任务。
+            ${escHtml(task.recovery_action || '结果待确认，不要重新提交。系统不会自动查询未知上下文，也不会自动重发。')}
+          </div>
+        </div>
+      `)
       : '';
 
     bodyEl.innerHTML = `
       <div class="pg-hist-box is-warn" id="pgHistRetryWarnings">
         <div class="pg-hist-box-title">⚠️ 额度与计费风险提示</div>
         <ul class="pg-hist-warn-list">
-          ${warnings.map((w) => `<li>${escHtml(w)}</li>`).join('')}
+          ${finalWarnings.map((w) => `<li>${escHtml(w)}</li>`).join('')}
         </ul>
       </div>
 
+      ${interruptedHtml}
       ${blockingHtml}
+
+      <div class="pg-hist-box" id="pgHistRetrySubmitFeedback" hidden></div>
 
       <div class="pg-hist-box">
         <div class="pg-hist-box-title">
           <span>目标提交接口</span>
           <code style="font-family:ui-monospace,Consolas,monospace;">${escHtml(preview.method || 'POST')} ${escHtml(preview.endpoint || '（未知）')}</code>
         </div>
-        <div class="pg-hist-sub-note">将复用当前聚合网关 /v1 接口与鉴权配置提交全新异步任务（下方预览已脱敏，不含 API Key 与内联大媒体）。</div>
+        <div class="pg-hist-sub-note">
+          将复用当前聚合网关 /v1 接口与鉴权配置提交重试，并携带稳定幂等键
+          <code id="pgHistRetryIdempKey" style="font-family:ui-monospace,Consolas,monospace;">${escHtml(idempKey || '（无）')}</code>${origClientId ? `（客户端作用域：<code style="font-family:ui-monospace,Consolas,monospace;">${escHtml(origClientId)}</code>）` : ''}。
+        </div>
       </div>
 
       <div class="pg-hist-box">
@@ -710,8 +1234,12 @@
       </div>
     `;
 
-    confirmBtn.disabled = !canRetry || state.retrying;
-    confirmBtn.textContent = canRetry ? '确认提交重试' : '不可重试（参数不完整）';
+    const interruptChk = bodyEl.querySelector('#pgHistRetryInterruptConfirm');
+    if (interruptChk) {
+      interruptChk.addEventListener('change', syncRetryConfirmButtonState);
+    }
+
+    syncRetryConfirmButtonState();
     overlay.classList.add('show');
     const closeBtn = overlay.querySelector('#pgHistRetryCloseBtn');
     if (closeBtn && typeof closeBtn.focus === 'function') closeBtn.focus();
@@ -723,34 +1251,55 @@
     state.retryTask = null;
   }
 
-  async function resolveV1AuthHeaders() {
+  async function resolveV1AuthHeaders(task) {
     const headers = { 'Content-Type': 'application/json' };
     const gwResp = await fetchJsonChecked(apiUrl('/api/v1-gateway'));
     const gw = gwResp && gwResp.gateway ? gwResp.gateway : null;
     if (gw && gw.auth_required && gw.api_key) {
       headers.Authorization = `Bearer ${String(gw.api_key).trim()}`;
     }
+    const idempKey = buildRetryIdempotencyKey(task);
+    if (idempKey) {
+      headers['Idempotency-Key'] = idempKey;
+    }
+    const origClientId = resolveOriginalClientId(task);
+    if (origClientId) {
+      headers['X-Client-Id'] = origClientId;
+    }
     return headers;
   }
 
   async function confirmSubmitRetry() {
     if (state.retrying || !state.retryTask) return;
-    const preview = state.retryTask.retry_preview || {};
+    const targetTask = state.retryTask;
+    const preview = targetTask.retry_preview || {};
     if (!preview.can_retry || !preview.endpoint || !preview.payload) {
-      notifyUser('参数不完整，已阻止重试', false);
+      notifyUser('当前任务不可重试，已阻止提交', false);
+      syncRetryConfirmButtonState();
       return;
     }
-
-    const overlay = state.retryOverlayEl;
-    const confirmBtn = overlay && overlay.querySelector('#pgHistRetryConfirmBtn');
-    state.retrying = true;
-    if (confirmBtn) {
-      confirmBtn.disabled = true;
-      confirmBtn.textContent = '提交中…';
+    const interruptState = resolveInterruptState(targetTask, preview);
+    if (interruptState.interrupted && !interruptState.queuedSafe) {
+      setRetrySubmitFeedback('结果待确认，不要重新提交。请先核对原任务，系统不会自动重发。', 'warn');
+      syncRetryConfirmButtonState();
+      return;
+    }
+    if (interruptState.interrupted) {
+      const interruptChk = state.retryOverlayEl && state.retryOverlayEl.querySelector('#pgHistRetryInterruptConfirm');
+      if (!interruptChk || !interruptChk.checked) {
+        setRetrySubmitFeedback('请先勾选确认重新提交该排队中断任务。', 'warn');
+        syncRetryConfirmButtonState();
+        return;
+      }
     }
 
+    const idempKey = buildRetryIdempotencyKey(targetTask);
+    state.retrying = true;
+    setRetrySubmitFeedback('');
+    syncRetryConfirmButtonState();
+
     try {
-      const headers = await resolveV1AuthHeaders();
+      const headers = await resolveV1AuthHeaders(targetTask);
       const created = await fetchJsonChecked(apiUrl(preview.endpoint), {
         method: 'POST',
         headers,
@@ -766,14 +1315,22 @@
       showListView();
       await loadPage(true);
     } catch (e) {
-      notifyUser(`重试提交失败：${(e && e.message) ? e.message : '网络异常'}`, false);
+      const msg = (e && e.message) ? e.message : '网络异常';
+      if (e && e.status === 409) {
+        setRetrySubmitFeedback(
+          `检测到幂等冲突（409）：${msg}。已保持同一幂等键 ${idempKey} 不换键，请先核对任务列表，避免重复计费。`,
+          'warn'
+        );
+      } else {
+        setRetrySubmitFeedback(
+          `重试提交未收到确认：${msg}。不会自动重发；如需再次确认提交，将继续沿用同一幂等键 ${idempKey}。`,
+          'error'
+        );
+      }
+      notifyUser(`重试提交失败：${msg}`, false);
     } finally {
       state.retrying = false;
-      if (confirmBtn && state.retryOverlayEl && state.retryOverlayEl.classList.contains('show')) {
-        const stillCan = Boolean(state.retryTask && state.retryTask.retry_preview && state.retryTask.retry_preview.can_retry);
-        confirmBtn.disabled = !stillCan;
-        confirmBtn.textContent = stillCan ? '确认提交重试' : '不可重试（参数不完整）';
-      }
+      syncRetryConfirmButtonState();
     }
   }
 
@@ -857,6 +1414,18 @@
     kindSel.addEventListener('change', onFilterChanged);
     serviceSel.addEventListener('change', onFilterChanged);
     limitSel.addEventListener('change', onFilterChanged);
+    const chipWrap = panelEl.querySelector('#pgHistStatusChips');
+    if (chipWrap) {
+      chipWrap.addEventListener('click', (ev) => {
+        const chip = ev.target && ev.target.closest ? ev.target.closest('[data-status]') : null;
+        if (!chip) return;
+        statusSel.value = chip.getAttribute('data-status') || 'all';
+        chipWrap.querySelectorAll('.pg-hist-chip').forEach((btn) => {
+          btn.classList.toggle('is-active', btn === chip);
+        });
+        onFilterChanged();
+      });
+    }
 
     prevBtn.addEventListener('click', () => {
       if (state.pageIndex <= 0) return;
@@ -874,7 +1443,7 @@
     listEl.addEventListener('click', (ev) => {
       const target = ev.target && ev.target.closest ? ev.target.closest('button') : null;
       if (!target) return;
-      if (target.classList.contains('pg-hist-detail-btn')) {
+      if (target.classList.contains('pg-hist-detail-btn') || target.classList.contains('pg-hist-preview-btn') || target.classList.contains('pg-hist-download-btn')) {
         openDetail(target.dataset.taskId);
         return;
       }

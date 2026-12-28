@@ -4,6 +4,7 @@ import re
 import tempfile
 import threading
 import unittest
+import urllib.error
 import urllib.request
 from http.server import ThreadingHTTPServer
 from pathlib import Path
@@ -96,12 +97,16 @@ class ConsoleIntegrationTests(unittest.TestCase):
         with patch.object(app, "_ACCOUNT_SYNC") as sync, patch.object(app, "get_fast_status", return_value={}):
             sync.list_state.return_value = {}
             sync.retry_failed_targets.return_value = (True, "ok")
+            sync.verify_only_targets.return_value = (True, "verified", False)
             sync.sync_account.return_value = (True, "ok")
             data = {"email": "mock@example.invalid", "targets": ["flow2api"]}
             self.assertFalse(submit(data))
             self.assertTrue(submit(dict(data, only_failed=True)))
-            sync.retry_failed_targets.assert_called_once_with(data["email"], targets=data["targets"])
+            sync.verify_only_targets.assert_called_once_with(data["email"], targets=data["targets"])
+            sync.retry_failed_targets.assert_not_called()
             sync.sync_account.assert_not_called()
+            self.assertTrue(submit(dict(data, only_failed=True, retry_confirmed=True)))
+            sync.retry_failed_targets.assert_called_once_with(data["email"], targets=data["targets"])
             self.assertTrue(submit({"email": data["email"]}))
             sync.sync_account.assert_called_once_with(data["email"], is_auto_heal=False)
 
@@ -110,13 +115,20 @@ class ConsoleIntegrationTests(unittest.TestCase):
         paths = re.findall(r'(?:src|href)="(/[^"]+\.(?:js|css)\?v=[^"]+)"', html)
         assets = [path.split("?")[0] for path in paths]
         self.assertIn("/app.js", assets)
+        self.assertIn("/nav.js", assets)
         self.assertIn("/style.css", assets)
         for module in ("history", "access", "model_details"):
             self.assertIn(f"/{module}.css", assets)
             self.assertLess(assets.index("/app.js"), assets.index(f"/{module}.js"))
+            self.assertLess(assets.index(f"/{module}.js"), assets.index("/nav.js"))
+        self.assertLess(assets.index("/ops.js"), assets.index("/nav.js"))
         self.assertEqual(len(set(assets)), len(assets))
         for path, asset in zip(paths, assets):
             with self.subTest(asset=asset):
                 mime, content = self.get(path)
                 self.assertEqual(mime, "application/javascript" if asset.endswith(".js") else "text/css")
                 self.assertEqual(content, (Path(app.UI_DIR) / asset[1:]).read_bytes())
+        # 白名单边界：非白名单脚本路径仍不可访问
+        with self.assertRaises(urllib.error.HTTPError) as ctx:
+            self.get("/not_whitelisted.js")
+        self.assertEqual(ctx.exception.code, 404)

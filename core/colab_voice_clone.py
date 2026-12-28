@@ -36,7 +36,14 @@ def _load_reference_audio_b64(ref: str) -> tuple[str, str]:
     if raw.startswith("data:") and ";base64," in raw:
         hdr, b64 = raw.split(";base64,", 1)
         mime = hdr[5:].split(";", 1)[0].strip().lower()
-        ext = ".mp3" if "mpeg" in mime or "mp3" in mime else (".ogg" if "ogg" in mime else ".wav")
+        if "mpeg" in mime or "mp3" in mime:
+            ext = ".mp3"
+        elif "ogg" in mime:
+            ext = ".ogg"
+        elif "flac" in mime:
+            ext = ".flac"
+        else:
+            ext = ".wav"
         # 校验合法 base64
         base64.b64decode(b64[:64] + "===") if len(b64) < 64 else base64.b64decode(b64)
         return b64.strip(), ext

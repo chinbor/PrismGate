@@ -34,8 +34,10 @@ jobs:
         with:
           node-version: "20"
 
-      - name: Install credential hashing dependency
-        run: python -m pip install "bcrypt>=4.2.1"
+      - name: Install offline test dependencies
+        run: |
+          python -m pip install "bcrypt>=4.2.1" "pillow>=10.0" -r gateways/muse2api/requirements.txt
+          choco install ffmpeg --no-progress -y
 
       - name: Check syntax, inventory and offline tests
         run: python scripts/check.py

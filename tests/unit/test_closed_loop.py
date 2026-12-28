@@ -35,11 +35,21 @@ class ClosedLoopTests(unittest.TestCase):
         with patch.object(v1_gateway, "_TASK_DB_PATH", str(self.db_path)):
             v1_gateway._offload_large_media(task)
         url = task["media"]["images"][0]
-        self.assertTrue(url.startswith("/api/v1-gateway/assets/"))
+        self.assertTrue(url.startswith("/v1/assets/"))
         asset_id = url.rsplit("/", 1)[-1]
         resolved = asset_store.resolve_asset_path(self.assets_dir, self.db_path, asset_id)
         self.assertIsNotNone(resolved)
         self.assertEqual(resolved[0].read_bytes(), raw_bytes)
+
+        # 对外任务响应返回可信绝对地址，并兼容历史相对路径 /api/v1-gateway/assets/{id}
+        task["status"] = "succeeded"
+        pub = v1_gateway._task_public(task, "image", public_base_url="http://127.0.0.1:18999")
+        self.assertEqual(pub["images"][0], f"http://127.0.0.1:18999/v1/assets/{asset_id}")
+        self.assertEqual(pub["data"][0]["url"], f"http://127.0.0.1:18999/v1/assets/{asset_id}")
+
+        legacy_task = dict(task, media={"images": [f"/api/v1-gateway/assets/{asset_id}"]})
+        pub_legacy = v1_gateway._task_public(legacy_task, "image", public_base_url="http://127.0.0.1:18999")
+        self.assertEqual(pub_legacy["images"][0], f"http://127.0.0.1:18999/v1/assets/{asset_id}")
 
     def test_warm_route_metrics_from_db_does_not_override_memory(self):
         now = time.time()

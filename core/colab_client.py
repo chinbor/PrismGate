@@ -70,19 +70,41 @@ class ColabClient:
         self._login_url = ""
         self._cli_path = self._find_cli()
 
+    def _manager_venv_python(self) -> str:
+        return os.path.join(self.manager_dir, ".venv", "Scripts", "python.exe")
+
+    def _manager_venv_colab(self) -> str:
+        return os.path.join(self.manager_dir, ".venv", "Scripts", "colab.exe")
+
+    def _portable_embed_python(self) -> str:
+        return os.path.join(self.manager_dir, "runtime", "python", "python.exe")
+
+    def _portable_runtime_colab(self) -> str:
+        return os.path.join(self.manager_dir, "runtime", "python", "Scripts", "colab.exe")
+
+    def _portable_embed_pkg(self) -> str:
+        return os.path.join(self.manager_dir, "runtime", "python", "Lib", "site-packages", "colab_cli")
+
+    def _is_gateway_python(self, exe: str) -> bool:
+        gateways = os.path.normcase(os.path.abspath(os.path.join(self.workspace_dir, "gateways")))
+        resolved = os.path.normcase(os.path.abspath(exe))
+        return resolved == gateways or resolved.startswith(gateways + os.sep)
+
+    def _is_manager_python(self, exe: str) -> bool:
+        if not exe or self._is_gateway_python(exe):
+            return False
+        manager = os.path.normcase(os.path.abspath(self.manager_dir))
+        resolved = os.path.normcase(os.path.abspath(exe))
+        return resolved == manager or resolved.startswith(manager + os.sep)
+
     def _cli_cmd(self) -> list[str]:
-        """解析可用的 colab CLI 启动命令（支持 .venv / 便携 runtime/python / 系统 PATH）。"""
-        for cand in (
-            os.path.join(self.manager_dir, ".venv", "Scripts", "colab.exe"),
-            os.path.join(self.manager_dir, "runtime", "python", "Scripts", "colab.exe"),
-            os.path.join(self.workspace_dir, "gateways", "Flow2API", ".venv", "Scripts", "colab.exe"),
-        ):
+        """解析可用的 colab CLI：管家 .venv、便携 runtime/python、已配置 PATH。不回退网关环境。"""
+        for cand in (self._manager_venv_colab(), self._portable_runtime_colab()):
             if os.path.isfile(cand):
                 return [cand]
         # Windows Release 便携嵌入式 Python（通过 --target 安装在 Lib/site-packages/colab_cli）
-        embed_py = os.path.join(self.manager_dir, "runtime", "python", "python.exe")
-        embed_pkg = os.path.join(self.manager_dir, "runtime", "python", "Lib", "site-packages", "colab_cli")
-        if os.path.isfile(embed_py) and os.path.isdir(embed_pkg):
+        embed_py = self._portable_embed_python()
+        if os.path.isfile(embed_py) and os.path.isdir(self._portable_embed_pkg()):
             return [embed_py, "-c", "import sys; from colab_cli.cli import main; sys.exit(main())"]
         found = shutil.which("colab")
         return [found] if found else []
@@ -91,25 +113,35 @@ class ColabClient:
         cmd = self._cli_cmd()
         return cmd[0] if cmd else ""
 
-    def install_cli(self) -> tuple[bool, str]:
-        """一键安装 google-colab-cli（优先安装到管家 .venv，兼容源码运行与便携目录）。"""
-        if self._cli_cmd():
-            return True, "google-colab-cli 已安装，无需重复安装"
+    def _safe_install_python(self) -> str:
+        """只返回管家自己的解释器，避免写入 Flow2API/其他网关或系统 Python。"""
+        venv_py = self._manager_venv_python()
+        if os.path.isfile(venv_py):
+            return venv_py
         import sys as _sys
 
-        py_cands = [
-            os.path.join(self.manager_dir, ".venv", "Scripts", "python.exe"),
-            os.path.join(self.workspace_dir, "gateways", "Flow2API", ".venv", "Scripts", "python.exe"),
-        ]
-        if not getattr(_sys, "frozen", False) and os.path.isfile(_sys.executable):
-            py_cands.append(_sys.executable)
-        sys_py = shutil.which("python") or shutil.which("python3")
-        if sys_py:
-            py_cands.append(sys_py)
+        exe = getattr(_sys, "executable", "") or ""
+        if getattr(_sys, "frozen", False) or not exe or not os.path.isfile(exe):
+            return ""
+        if self._is_manager_python(exe):
+            return exe
+        return ""
 
-        py_exe = next((p for p in py_cands if p and os.path.isfile(p)), "")
+    def _missing_install_target_hint(self) -> str:
+        return (
+            "未找到安全的管家 Python 环境，已拒绝向 Flow2API、其他网关或系统 Python 安装。"
+            "请先在 PrismGate 根目录创建 .venv 并执行 pip install -r requirements.txt，"
+            "或改用已预装 google-colab-cli 的 Windows 便携包。"
+        )
+
+    def install_cli(self) -> tuple[bool, str]:
+        """一键安装 google-colab-cli，只写入管家 .venv 或当前管家解释器。"""
+        if self._cli_cmd():
+            return True, "google-colab-cli 已安装，无需重复安装"
+
+        py_exe = self._safe_install_python()
         if not py_exe:
-            return False, "未找到可用 Python 环境，请下载完整 Windows Release 安装包或先安装 Python 3.10+"
+            return False, self._missing_install_target_hint()
         try:
             res = subprocess.run(
                 [py_exe, "-m", "pip", "install", "-q", "google-colab-cli"],
@@ -125,8 +157,14 @@ class ColabClient:
                 tail = _strip_ansi((res.stderr or res.stdout or "")[-300:])
                 return False, f"安装失败：{tail or f'exit {res.returncode}'}"
             self._cli_path = self._find_cli()
-            if not self._cli_cmd():
+            cmd = self._cli_cmd()
+            if not cmd:
                 return False, "pip 安装完成但未定位到 colab 可执行文件，请重启管家后重试"
+            runtime = cmd[0]
+            if os.path.normcase(os.path.abspath(runtime)) != os.path.normcase(os.path.abspath(py_exe)):
+                expected_colab = os.path.join(os.path.dirname(py_exe), "colab.exe")
+                if os.path.normcase(os.path.abspath(runtime)) != os.path.normcase(os.path.abspath(expected_colab)):
+                    return False, "安装完成但运行入口与安装解释器不一致，请检查管家 .venv 后重试"
             return True, "google-colab-cli 一键安装成功！现在可以点击「登录」授权 Google Colab。"
         except Exception as exc:
             return False, f"安装异常：{exc}"

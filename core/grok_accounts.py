@@ -72,6 +72,14 @@ def _normalize_provider(raw: Any) -> str:
     return _PROVIDER_MAP.get(str(raw or "").strip().lower(), "")
 
 
+def _console_disabled() -> dict[str, Any]:
+    return _fail(_CONSOLE_DISABLED_ERROR)
+
+
+def _is_console_provider(raw: Any) -> bool:
+    return _normalize_provider(raw) == "console"
+
+
 def _account_label(name: Any, email: Any) -> str:
     display = str(name or "").strip()
     address = str(email or "").strip()
@@ -120,16 +128,110 @@ def _quota_text(item: dict[str, Any]) -> str:
     return "—"
 
 
+_REAUTH_AUTH_STATUSES = {
+    "reauthrequired",
+    "reauth_required",
+    "expired",
+    "invalid",
+    "revoked",
+    "unauthorized",
+}
+_HEALTHY_ACCOUNT_STATUSES = {"ok", "active", "ready"}
+_ACTIVE_AUTH_STATUSES = {"active", "ok", "ready"}
+_PUBLIC_PROVIDERS = ("web", "build")
+_QUOTA_EXHAUSTED_STATUSES = {"waitingreset", "waiting_reset", "exhausted", "quota_exhausted"}
+_PROBING_STATUSES = {"probing"}
+_CONSOLE_DISABLED_ERROR = "当前仅开放 Web 和 Build，已拒绝 Console 操作"
+
+
+def _optional_bool(value: Any) -> bool | None:
+    return value if isinstance(value, bool) else None
+
+
+def _optional_iso_ts(item: dict[str, Any], *keys: str) -> str | None:
+    raw = None
+    found = False
+    for key in keys:
+        if key in item:
+            raw = item.get(key)
+            found = True
+            break
+    if not found or not isinstance(raw, str):
+        return None
+    text = raw.strip()
+    if not text:
+        return None
+    try:
+        from core.grok_adapter import _parse_ts
+
+        if _parse_ts(text) is None:
+            return None
+    except Exception:
+        return None
+    return text
+
+
+def _explicit_needs_reauth(auth_status: str) -> bool | None:
+    auth_low = str(auth_status or "").strip().lower()
+    if not auth_low:
+        return None
+    if auth_low in _REAUTH_AUTH_STATUSES:
+        return True
+    if auth_low in _ACTIVE_AUTH_STATUSES:
+        return False
+    return None
+
+
+def _channel_needs_reauth(row: dict[str, Any] | None) -> bool | None:
+    if not isinstance(row, dict):
+        return None
+    value = row.get("needs_reauth")
+    return value if isinstance(value, bool) else None
+
+
+def _channel_refreshable(row: dict[str, Any] | None) -> bool | None:
+    if not isinstance(row, dict):
+        return None
+    return _optional_bool(row.get("refreshable"))
+
+
+def _channel_iso_ts(row: dict[str, Any] | None, key: str) -> str | None:
+    if not isinstance(row, dict):
+        return None
+    return _optional_iso_ts(row, key)
+
+
 def _public_account(item: dict[str, Any]) -> dict[str, Any] | None:
     account_id = str(item.get("id") or "").strip()
     provider = _normalize_provider(item.get("provider"))
     if not account_id or not provider:
         return None
-    auth_status = str(item.get("authStatus") or "").strip()
-    needs_reauth = auth_status == "reauthRequired"
-    if needs_reauth:
+    auth_status = str(item.get("authStatus") or item.get("auth_status") or "").strip()
+    auth_low = auth_status.lower()
+    needs_reauth = _explicit_needs_reauth(auth_status)
+    quota = item.get("quota") if isinstance(item.get("quota"), dict) else {}
+    quota_status = str(quota.get("status") or "").strip().lower()
+    cooldown_until = str(item.get("cooldownUntil") or item.get("cooldown_until") or "").strip()
+    cooling = False
+    if cooldown_until:
+        try:
+            from core.grok_adapter import _parse_ts
+
+            cool_ts = _parse_ts(cooldown_until)
+            cooling = cool_ts is not None and cool_ts > time.time()
+        except Exception:
+            cooling = False
+    quota_exhausted = quota_status in _QUOTA_EXHAUSTED_STATUSES
+    probing = quota_status in _PROBING_STATUSES
+    if needs_reauth is True:
         status = "expired"
-    elif auth_status == "active":
+    elif cooling:
+        status = "cooling"
+    elif quota_exhausted:
+        status = "quota_exhausted"
+    elif probing:
+        status = "probing"
+    elif auth_low == "active":
         status = "ok"
     elif auth_status:
         status = auth_status
@@ -158,6 +260,12 @@ def _public_account(item: dict[str, Any]) -> dict[str, Any] | None:
         "enabled": bool(item.get("enabled")),
         "quota": _quota_text(item),
         "needs_reauth": needs_reauth,
+        "cooldown_until": cooldown_until,
+        "quota_status": quota_status,
+        "quota_exhausted": quota_exhausted,
+        "refreshable": _optional_bool(item.get("refreshable")),
+        "refresh_due_at": _optional_iso_ts(item, "refreshDueAt", "refresh_due_at"),
+        "expires_at": _optional_iso_ts(item, "expiresAt", "expires_at"),
         "linked_ids": linked_ids,
         "linked_providers": linked_providers,
     }
@@ -177,59 +285,98 @@ _QUOTA_MODE_LABELS = {
 
 
 def _enrich_grouped_accounts(accounts: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """用本地库补齐套餐和分模式额度。管理接口里的 remaining=0 不能代表真实窗口额度。"""
+    """用本地库补齐套餐、分模式额度、冷却/配额恢复态以及上次自动续登记录（区分上次动作与当前健康）。"""
+    heal_records: dict[str, dict[str, Any]] = {}
     try:
-        from core.grok_adapter import _connect_ro, grok_db_path
+        from core.grok_auto_heal import read_heal_records
+
+        heal_records = read_heal_records()
+    except Exception:
+        heal_records = {}
+
+    for item in accounts:
+        web_id = str(item.get("web_id") or "")
+        rec = heal_records.get(web_id) if web_id else None
+        if isinstance(rec, dict):
+            item["last_heal_at"] = int(rec.get("last_heal_at") or 0)
+            item["last_heal_status"] = str(rec.get("last_heal_status") or "")
+            item["last_heal_message"] = str(rec.get("last_heal_message") or "")
+
+    try:
+        from core.grok_adapter import _connect_ro, _parse_ts, grok_db_path
     except Exception:
         return accounts
     path = grok_db_path()
     if not path:
         return accounts
     conn = None
+    windows: dict[str, list[str]] = {}
+    plans: dict[str, str] = {}
+    usage: dict[str, str] = {}
+    billed: set[str] = set()
+    cooldowns: dict[str, str] = {}
+    recovery_status: dict[str, str] = {}
     try:
         conn = _connect_ro(path)
         from core.grok_billing import blocked_build_accounts, apply_build_status
         payment_blocks = blocked_build_accounts(conn)
-        windows: dict[str, list[str]] = {}
-        for row in conn.execute(
-            "SELECT account_id, mode, remaining, total FROM account_quota_windows ORDER BY account_id, mode"
-        ):
-            total = row["total"]
-            remaining = row["remaining"]
-            try:
-                total_n = float(total or 0)
-            except (TypeError, ValueError):
-                total_n = 0
-            if total_n <= 0:
-                continue
-            mode = str(row["mode"] or "").strip().lower()
-            label = _QUOTA_MODE_LABELS.get(mode, mode or "额度")
-            windows.setdefault(str(row["account_id"]), []).append(
-                f"{label} {int(remaining or 0)}/{int(total_n)}"
-            )
-        plans: dict[str, str] = {}
-        usage: dict[str, str] = {}
-        billed: set[str] = set()
-        billing_cols = {str(row[1]) for row in conn.execute("PRAGMA table_info(account_billing_snapshots)")}
-        pct_col = "credit_usage_percent" if "credit_usage_percent" in billing_cols else "0 AS credit_usage_percent"
-        for row in conn.execute(
-            f"SELECT account_id, plan_name, plan_code, {pct_col} FROM account_billing_snapshots"
-        ):
-            account_id = str(row["account_id"])
-            billed.add(account_id)
-            plan = str(row["plan_name"] or row["plan_code"] or "").strip()
-            if plan:
-                plans[account_id] = plan
-            try:
-                pct = float(row["credit_usage_percent"] or 0)
-            except (TypeError, ValueError, KeyError):
-                pct = 0
-            usage[account_id] = f"周额度 已用 {pct:g}%"
+        tables = {
+            str(row[0])
+            for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")
+        }
+        if "account_quota_windows" in tables:
+            for row in conn.execute(
+                "SELECT account_id, mode, remaining, total FROM account_quota_windows ORDER BY account_id, mode"
+            ):
+                total = row["total"]
+                remaining = row["remaining"]
+                try:
+                    total_n = float(total or 0)
+                except (TypeError, ValueError):
+                    total_n = 0
+                if total_n <= 0:
+                    continue
+                mode = str(row["mode"] or "").strip().lower()
+                label = _QUOTA_MODE_LABELS.get(mode, mode or "额度")
+                windows.setdefault(str(row["account_id"]), []).append(
+                    f"{label} {int(remaining or 0)}/{int(total_n)}"
+                )
+        if "account_billing_snapshots" in tables:
+            billing_cols = {str(row[1]) for row in conn.execute("PRAGMA table_info(account_billing_snapshots)")}
+            pct_col = "credit_usage_percent" if "credit_usage_percent" in billing_cols else "0 AS credit_usage_percent"
+            for row in conn.execute(
+                f"SELECT account_id, plan_name, plan_code, {pct_col} FROM account_billing_snapshots"
+            ):
+                account_id = str(row["account_id"])
+                billed.add(account_id)
+                plan = str(row["plan_name"] or row["plan_code"] or "").strip()
+                if plan:
+                    plans[account_id] = plan
+                try:
+                    pct = float(row["credit_usage_percent"] or 0)
+                except (TypeError, ValueError, KeyError):
+                    pct = 0
+                usage[account_id] = f"周额度 已用 {pct:g}%"
+        now = time.time()
+        if "provider_accounts" in tables:
+            pa_cols = {str(row[1]) for row in conn.execute("PRAGMA table_info(provider_accounts)")}
+            if "cooldown_until" in pa_cols:
+                for row in conn.execute("SELECT id, cooldown_until FROM provider_accounts"):
+                    raw_cd = str(row["cooldown_until"] or "").strip()
+                    ts = _parse_ts(raw_cd)
+                    if ts is not None and ts > now:
+                        cooldowns[str(row["id"])] = raw_cd
+        if "account_quota_recovery" in tables:
+            for row in conn.execute(
+                "SELECT account_id, status FROM account_quota_recovery WHERE status IN ('exhausted', 'probing')"
+            ):
+                recovery_status[str(row["account_id"])] = str(row["status"] or "")
     except Exception:
         return accounts
     finally:
         if conn is not None:
             conn.close()
+
     for item in accounts:
         ids = [str(item.get("web_id") or ""), str(item.get("build_id") or ""), str(item.get("id") or "")]
         lines: list[str] = []
@@ -244,6 +391,54 @@ def _enrich_grouped_accounts(accounts: list[dict[str, Any]]) -> list[dict[str, A
                     lines.append(line)
         web_id = str(item.get("web_id") or "")
         build_id = str(item.get("build_id") or "")
+
+        # 按单渠道独立叠加冷却与配额耗尽状态，绝不覆盖另一条健康渠道。
+        # 主状态优先级与账号证据一致：过期 > 冷却 > 额度耗尽/探测；两者并存时仍分别保留。
+        for ch_name, ch_id in (("web", web_id), ("build", build_id)):
+            if not ch_id:
+                continue
+            cd_val = cooldowns.get(ch_id) or ""
+            rec_st = recovery_status.get(ch_id) or ""
+            current = str(item.get(f"{ch_name}_status") or "").lower()
+            notes: list[str] = []
+            existing_error = str(item.get(f"{ch_name}_error") or "").strip()
+            if existing_error:
+                notes.append(existing_error)
+            if rec_st:
+                item[f"{ch_name}_quota_recovery"] = rec_st
+                item[f"{ch_name}_quota_exhausted"] = rec_st == "exhausted"
+                item[f"{ch_name}_ready"] = False
+            if cd_val:
+                item[f"{ch_name}_cooldown_until"] = cd_val
+                item[f"{ch_name}_ready"] = False
+                if current != "expired" and (
+                    current in _HEALTHY_ACCOUNT_STATUSES
+                    or current in ("", "unknown", "quota_exhausted", "probing")
+                ):
+                    item[f"{ch_name}_status"] = "cooling"
+                if "渠道冷却中" not in notes:
+                    notes.append("渠道冷却中")
+            elif rec_st:
+                current = str(item.get(f"{ch_name}_status") or "").lower()
+                if current != "expired" and (
+                    current in _HEALTHY_ACCOUNT_STATUSES or current in ("", "unknown")
+                ):
+                    item[f"{ch_name}_status"] = "quota_exhausted" if rec_st == "exhausted" else "probing"
+            if rec_st == "exhausted" and "额度耗尽等待恢复" not in notes:
+                notes.append("额度耗尽等待恢复")
+            elif rec_st == "probing" and "正在探测额度恢复" not in notes:
+                notes.append("正在探测额度恢复")
+            if notes:
+                item[f"{ch_name}_error"] = "；".join(notes)
+            if item.get(f"{ch_name}_enabled") is False:
+                item[f"{ch_name}_ready"] = False
+        enabled_unready = []
+        for ch_name, ch_id in (("web", web_id), ("build", build_id)):
+            if ch_id and item.get(f"{ch_name}_enabled") is not False and not item.get(f"{ch_name}_ready", True):
+                enabled_unready.append(ch_name)
+        if enabled_unready and item.get("status") in ("ok", "warn"):
+            item["status"] = "warn"
+
         web_lines = list(windows.get(web_id) or [])
         build_lines = list(windows.get(build_id) or [])
         if not (
@@ -274,6 +469,53 @@ def _enrich_grouped_accounts(accounts: list[dict[str, Any]]) -> list[dict[str, A
     return accounts
 
 
+def _is_channel_ready(row: dict[str, Any] | None) -> bool:
+    if not isinstance(row, dict):
+        return False
+    if not bool(row.get("enabled")):
+        return False
+    if row.get("needs_reauth") is True:
+        return False
+    return str(row.get("status") or "").strip().lower() in _HEALTHY_ACCOUNT_STATUSES
+
+
+def _attach_grouped_product_status(
+    grouped: list[dict[str, Any]],
+    raw_accounts: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """用同轮已脱敏渠道行写入 Web/Build 白名单判定，Console 不进入结果。"""
+    try:
+        from core.product_status import judge_account, whitelist_account_status
+    except Exception:
+        return grouped
+    by_channel: dict[tuple[str, str], dict[str, Any]] = {}
+    now = time.time()
+    blocked = {str(a.get("build_id")) for a in grouped if a.get("build_quota_exhausted")}
+    for row in raw_accounts:
+        if not isinstance(row, dict):
+            continue
+        provider = str(row.get("provider") or "").strip().lower()
+        if provider not in ("web", "build"):
+            continue
+        if provider == "build" and str(row.get("id")) in blocked:
+            row = {**row, "quota_exhausted": True}
+        judged = judge_account(
+            "grok_web" if provider == "web" else "grok_build",
+            row,
+            service={"running": True},
+            now=now,
+        )
+        by_channel[(provider, str(row.get("id") or ""))] = whitelist_account_status(judged)
+    for item in grouped:
+        web_id = str(item.get("web_id") or "")
+        build_id = str(item.get("build_id") or "")
+        item["product_status"] = {
+            "web": by_channel.get(("web", web_id)),
+            "build": by_channel.get(("build", build_id)),
+        }
+    return grouped
+
+
 def _group_accounts(accounts: list[dict[str, Any]]) -> list[dict[str, Any]]:
     by_id = {str(item.get("id") or ""): item for item in accounts if item.get("id")}
     used: set[str] = set()
@@ -295,12 +537,48 @@ def _group_accounts(accounts: list[dict[str, Any]]) -> list[dict[str, Any]]:
         for row in members:
             used.add(str(row.get("id") or ""))
         providers = [name for name, row in (("web", web), ("build", build)) if row]
-        needs_reauth = bool((web or {}).get("needs_reauth")) or not web
-        status = "ok"
-        if needs_reauth:
-            status = "expired" if web else "warn"
-        elif any(row.get("status") not in ("ok", "active", "ready") for row in members):
-            status = str(primary.get("status") or "unknown")
+
+        web_status = str(web.get("status") or "unknown") if web else ""
+        build_status = str(build.get("status") or "unknown") if build else ""
+        web_enabled = bool(web.get("enabled")) if web else None
+        build_enabled = bool(build.get("enabled")) if build else None
+        web_needs_reauth = _channel_needs_reauth(web)
+        build_needs_reauth = _channel_needs_reauth(build)
+        web_ready = _is_channel_ready(web)
+        build_ready = _is_channel_ready(build)
+
+        enabled_members = [row for row in members if bool(row.get("enabled"))]
+        # 顶层状态只看仍启用的渠道，已停用渠道保留独立证据，不污染整组
+        if web and web_enabled:
+            needs_reauth = web_needs_reauth is True
+        elif build and build_enabled:
+            needs_reauth = build_needs_reauth is True
+        else:
+            needs_reauth = False
+
+        status_members = enabled_members or members
+        member_statuses = [str(row.get("status") or "unknown").strip().lower() for row in status_members]
+        enabled_web_status = web_status.lower() if web and web_enabled else ""
+        if not enabled_members:
+            status = "disabled"
+        elif all(s == "expired" for s in member_statuses):
+            status = "expired"
+        elif any(s == "expired" for s in member_statuses):
+            # Web 过期按 expired，仅 Build 过期而 Web 正常时按 warn（并由 build_status='expired' 独立展示）
+            status = "expired" if enabled_web_status == "expired" else "warn"
+        elif any(s in ("cooling", "quota_exhausted", "probing") for s in member_statuses):
+            healthy_enabled = any(s in _HEALTHY_ACCOUNT_STATUSES for s in member_statuses)
+            status = "warn" if healthy_enabled or len(member_statuses) > 1 else next(
+                (s for s in member_statuses if s in ("cooling", "quota_exhausted", "probing")),
+                "warn",
+            )
+        elif any(s == "unknown" for s in member_statuses) and not any(s in _HEALTHY_ACCOUNT_STATUSES for s in member_statuses):
+            status = "unknown"
+        elif any(s not in _HEALTHY_ACCOUNT_STATUSES for s in member_statuses):
+            status = "warn" if any(s in _HEALTHY_ACCOUNT_STATUSES for s in member_statuses) else str(primary.get("status") or "unknown")
+        else:
+            status = "ok"
+
         grouped.append({
             "id": str(primary.get("id") or ""),
             "label": str(primary.get("label") or "未命名账号"),
@@ -309,15 +587,40 @@ def _group_accounts(accounts: list[dict[str, Any]]) -> list[dict[str, Any]]:
             "web_id": str((web or {}).get("id") or ""),
             "build_id": str((build or {}).get("id") or ""),
             "status": status,
-            "enabled": all(bool(row.get("enabled")) for row in members),
+            "enabled": any(bool(row.get("enabled")) for row in members),
             "quota": str((web or build or primary).get("quota") or "—"),
             "plan": "",
             "quota_lines": [],
             "needs_reauth": needs_reauth,
             "has_profile": bool((web or {}).get("has_profile")),
             "browser_open": bool((web or {}).get("browser_open")),
-            "web_ready": bool(web) and not bool(web.get("needs_reauth")),
-            "build_ready": bool(build) and not bool(build.get("needs_reauth")),
+            "web_ready": web_ready,
+            "build_ready": build_ready,
+            "web_status": web_status,
+            "build_status": build_status,
+            "web_enabled": web_enabled,
+            "build_enabled": build_enabled,
+            "web_needs_reauth": web_needs_reauth,
+            "build_needs_reauth": build_needs_reauth,
+            "web_refreshable": _channel_refreshable(web),
+            "build_refreshable": _channel_refreshable(build),
+            "web_refresh_due_at": _channel_iso_ts(web, "refresh_due_at"),
+            "build_refresh_due_at": _channel_iso_ts(build, "refresh_due_at"),
+            "web_expires_at": _channel_iso_ts(web, "expires_at"),
+            "build_expires_at": _channel_iso_ts(build, "expires_at"),
+            "web_cooldown_until": str((web or {}).get("cooldown_until") or ""),
+            "build_cooldown_until": str((build or {}).get("cooldown_until") or ""),
+            "web_quota_status": str((web or {}).get("quota_status") or ""),
+            "build_quota_status": str((build or {}).get("quota_status") or ""),
+            "web_quota_exhausted": bool((web or {}).get("quota_exhausted")),
+            "build_quota_exhausted": bool((build or {}).get("quota_exhausted")),
+            "web_quota_recovery": "",
+            "build_quota_recovery": "",
+            "web_error": "Web 登录已过期，需重新登录" if web_needs_reauth is True else "",
+            "build_error": "Build 凭据已过期，需重新同步" if build_needs_reauth is True else "",
+            "last_heal_at": 0,
+            "last_heal_status": "",
+            "last_heal_message": "",
         })
     return grouped
 
@@ -575,6 +878,7 @@ class GrokAccounts:
         accounts: list[dict[str, Any]] = []
         page = 1
         total = None
+        fetched = 0
         while True:
             query = urlencode({"page": page, "pageSize": _LIST_PAGE_SIZE})
             status, _headers, raw = self._authed("GET", f"{_API}/accounts?{query}")
@@ -583,10 +887,13 @@ class GrokAccounts:
                 return _fail(_upstream_error(status, parsed, "读取账号失败"))
             data = parsed.get("data") if isinstance(parsed.get("data"), dict) else {}
             items = data.get("items") if isinstance(data.get("items"), list) else []
+            fetched += len(items)
             for item in items:
                 if isinstance(item, dict):
                     public = _public_account(item)
                     if public:
+                        if public.get("provider") not in _PUBLIC_PROVIDERS:
+                            continue
                         if public.get("provider") == "web":
                             from core.grok_web_login import manager
 
@@ -596,11 +903,12 @@ class GrokAccounts:
             try:
                 total = int(data.get("total"))
             except (TypeError, ValueError):
-                total = len(accounts)
-            if not items or len(accounts) >= total or page >= 50:
+                total = fetched
+            if not items or fetched >= total or page >= 50:
                 break
             page += 1
         grouped = _enrich_grouped_accounts(_group_accounts(accounts))
+        grouped = _attach_grouped_product_status(grouped, accounts)
         try:
             from core.grok_web_login import manager
 
@@ -675,12 +983,14 @@ class GrokAccounts:
         return _fail("设备登录轮询失败")
 
     def _import(self, payload: dict[str, Any]) -> dict[str, Any]:
+        provider = _normalize_provider(payload.get("provider"))
+        if provider == "console":
+            return _console_disabled()
         denied = self._require_login()
         if denied:
             return denied
-        provider = _normalize_provider(payload.get("provider"))
         sso = str(payload.get("sso") or "").strip()
-        if provider not in ("web", "console") or not sso:
+        if provider != "web" or not sso:
             return _fail("导入参数无效")
         path = f"{_API}/accounts/{provider}/import"
         boundary = "----PrismGateGrok" + uuid.uuid4().hex
@@ -744,7 +1054,12 @@ class GrokAccounts:
         enabled = payload.get("enabled")
         if not isinstance(enabled, bool):
             return _fail("账号参数无效")
-        targets = self._related_account_ids(account_id)
+        account, error = self._get_account(account_id)
+        if error:
+            return error
+        if _is_console_provider((account or {}).get("provider")):
+            return _console_disabled()
+        targets = self._related_account_ids(account_id, account)
         last_error = ""
         updated = 0
         for target_id in targets:
@@ -773,6 +1088,8 @@ class GrokAccounts:
         account, error = self._get_account(account_id)
         if error:
             return error
+        if _is_console_provider((account or {}).get("provider")):
+            return _console_disabled()
         provider = str((account or {}).get("provider") or "").strip()
         public = _public_account(account or {})
         web_id = account_id
@@ -810,6 +1127,8 @@ class GrokAccounts:
         account, error = self._get_account(account_id)
         if error:
             return error
+        if _is_console_provider((account or {}).get("provider")):
+            return _console_disabled()
         targets = self._related_account_ids(account_id, account)
         refreshed = 0
         last_error = ""
@@ -821,10 +1140,12 @@ class GrokAccounts:
                     last_error = str(target_error.get("error") or "读取账号失败")
                     continue
             provider = _normalize_provider((target or {}).get("provider"))
+            if provider == "console":
+                continue
             if provider == "build":
                 path = f"{_API}/accounts/{target_id}/refresh-token"
                 fallback = "刷新账号凭据失败"
-            elif provider in ("web", "console"):
+            elif provider == "web":
                 path = f"{_API}/accounts/{target_id}/refresh-quota"
                 fallback = "刷新账号额度失败"
             else:
@@ -854,8 +1175,12 @@ class GrokAccounts:
         if public is None:
             fetched, _error = self._get_account(account_id)
             public = _public_account(fetched or {}) if fetched else None
-        for peer_id in (public or {}).get("linked_ids") or []:
+        linked_providers = [str(item or "") for item in ((public or {}).get("linked_providers") or [])]
+        for index, peer_id in enumerate((public or {}).get("linked_ids") or []):
             peer = str(peer_id or "").strip()
+            peer_provider = linked_providers[index] if index < len(linked_providers) else ""
+            if peer_provider == "console":
+                continue
             if peer and peer not in ids and _ID_RE.match(peer):
                 ids.append(peer)
         return ids
@@ -865,12 +1190,20 @@ class GrokAccounts:
         from core.grok_channels import managed_build_enabled
 
         summary = account_summary()
-        channels = enabled_channels()
+        channels = tuple(ch for ch in enabled_channels() if ch in _PUBLIC_PROVIDERS)
+        by_channel = {
+            ch: dict((summary.get("by_channel") or {}).get(ch) or {})
+            for ch in _PUBLIC_PROVIDERS
+        }
+        key_allows = {
+            ch: bool((summary.get("key_allows") or {}).get(ch))
+            for ch in _PUBLIC_PROVIDERS
+        }
         return {
             "channels": [CHANNEL_PREFIX[ch] for ch in channels],
             "build_enabled": "build" in channels or managed_build_enabled(),
-            "key_allows": summary.get("key_allows") or {},
-            "by_channel": summary.get("by_channel") or {},
+            "key_allows": key_allows,
+            "by_channel": by_channel,
         }
 
     def _ensure_client_key_scopes(self, channels: tuple[str, ...] | list[str]) -> dict[str, Any]:
@@ -878,6 +1211,8 @@ class GrokAccounts:
 
         wanted = []
         for channel in channels:
+            if str(channel) == "console":
+                continue
             provider = CHANNEL_PROVIDER.get(str(channel))
             if provider and provider not in wanted:
                 wanted.append(provider)
@@ -1074,6 +1409,11 @@ class GrokAccounts:
         return False
 
     def _ensure_build_for_web(self, web_id: str) -> dict[str, Any]:
+        account, error = self._get_account(web_id)
+        if error:
+            return error
+        if _is_console_provider((account or {}).get("provider")):
+            return _console_disabled()
         if self._web_has_build(web_id):
             return _ok(build_linked=True)
         device = self._start_build_device(web_id)
@@ -1117,6 +1457,11 @@ class GrokAccounts:
         account_id = self._account_id(payload)
         if not account_id:
             return _fail("账号参数无效")
+        account, error = self._get_account(account_id)
+        if error:
+            return error
+        if _is_console_provider((account or {}).get("provider")):
+            return _console_disabled()
         return self._ensure_build_for_web(account_id)
 
     def _convert_web_to_build(self, web_id: str) -> dict[str, Any]:

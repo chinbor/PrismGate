@@ -49,3 +49,13 @@ class RecoveryTests(unittest.TestCase):
         self.assertFalse((self.root / "radar-daily.sqlite3").exists())
         self.run_cli.side_effect = None
         self.assertEqual(self.call(120), "sent")
+
+    def test_invalid_dispatcher_stops_before_delivery(self):
+        from unittest.mock import patch
+        import contextlib
+        import io
+        with patch("sys.argv", ["radar", "mcp:" + "a"*36, "--dispatcher", "bad"]), \
+             patch.object(win, "dispatch") as send, contextlib.redirect_stderr(io.StringIO()):
+            with self.assertRaises(SystemExit):
+                win.main()
+            send.assert_not_called()

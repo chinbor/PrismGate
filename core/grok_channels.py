@@ -2,13 +2,20 @@
 """Grok 渠道开关：默认仅 Web，Build 需用户显式开启后再同步客户端密钥范围。"""
 from __future__ import annotations
 
-import json
 import os
 from typing import Any
 
 from core import config as gm_config
 from core import layout
-from core.grok_adapter import CHANNEL_PREFIX, _normalize_channel, enabled_channels
+from core.grok_adapter import (
+    CHANNEL_PREFIX,
+    DEFAULT_CHANNELS,
+    PUBLIC_CHANNELS,
+    _normalize_channel,
+    enabled_channels,
+)
+
+_ALLOWED_CHANNELS = frozenset(PUBLIC_CHANNELS)
 
 
 def _settings_path() -> str:
@@ -17,18 +24,35 @@ def _settings_path() -> str:
 
 def _read_settings() -> dict[str, Any]:
     path = _settings_path()
-    if not os.path.isfile(path):
-        return {}
     try:
-        with open(path, "r", encoding="utf-8") as handle:
-            data = json.load(handle)
-    except (OSError, json.JSONDecodeError, UnicodeError):
+        from core.settings_store import read_settings_file
+
+        data = read_settings_file(path)
+    except Exception:
         return {}
     return data if isinstance(data, dict) else {}
 
 
+def _public_channels_only(channels: list[str] | tuple[str, ...]) -> list[str]:
+    """对外只保留 Web/Build；Console 与未知渠道一律丢弃。"""
+    cleaned: list[str] = []
+    for item in channels:
+        channel = _normalize_channel(str(item))
+        if channel in _ALLOWED_CHANNELS and channel not in cleaned:
+            cleaned.append(channel)
+    ordered = ["web"]
+    if "build" in cleaned:
+        ordered.append("build")
+    return ordered
+
+
 def current_channels() -> tuple[str, ...]:
-    return enabled_channels(_read_settings())
+    """读取已启用渠道。历史仅 Console 配置与适配器一致回落 Web，不改写磁盘。"""
+    raw = enabled_channels(_read_settings())
+    public = [ch for ch in raw if ch in _ALLOWED_CHANNELS]
+    if "web" not in public:
+        public.insert(0, "web")
+    return tuple(public) or DEFAULT_CHANNELS
 
 
 def managed_build_enabled() -> bool:
@@ -40,26 +64,35 @@ def managed_build_enabled() -> bool:
 
 
 def save_channels(channels: list[str] | tuple[str, ...]) -> tuple[str, ...]:
-    cleaned = []
-    for item in channels:
-        channel = _normalize_channel(str(item))
-        if channel and channel not in cleaned:
-            cleaned.append(channel)
-    if "web" not in cleaned:
-        cleaned.insert(0, "web")
+    cleaned = _public_channels_only(channels)
     path = _settings_path()
-    data = _read_settings()
-    data["grok_channels"] = cleaned
-    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
-    tmp = path + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as handle:
-        json.dump(data, handle, ensure_ascii=False, indent=2)
-        handle.write("\n")
-    os.replace(tmp, path)
+    from core.settings_store import SettingsCorruptError, SettingsStore, SettingsWriteError
+
+    store = None
     try:
         import app
 
-        app._SETTINGS["grok_channels"] = list(cleaned)
+        candidate = getattr(app, "_SETTINGS_STORE", None)
+        if candidate is not None and os.path.abspath(getattr(candidate, "path", "")) == os.path.abspath(path):
+            store = candidate
+    except Exception:
+        store = None
+    if store is None:
+        store = SettingsStore(path)
+        store.load()
+    if store.corrupt:
+        raise SettingsCorruptError(f"设置文件损坏，已拒绝覆盖: {path}")
+    try:
+        saved = store.patch({"grok_channels": list(cleaned)})
+    except (SettingsCorruptError, SettingsWriteError):
+        raise
+    try:
+        import app
+
+        app._SETTINGS["grok_channels"] = list(saved.get("grok_channels") or cleaned)
+        sync = getattr(app, "_sync_settings_memory", None)
+        if callable(sync):
+            sync(saved)
     except Exception:
         pass
     return tuple(cleaned)
@@ -72,6 +105,6 @@ def enable_build() -> dict[str, Any]:
     saved = save_channels(channels)
     return {
         "ok": True,
-        "channels": [CHANNEL_PREFIX[ch] for ch in saved],
+        "channels": [CHANNEL_PREFIX[ch] for ch in saved if ch in _ALLOWED_CHANNELS],
         "build_enabled": "build" in saved,
     }

@@ -24,6 +24,85 @@ _CHAT_HTTP_TIMEOUT_SEC = 360
 
 # 异步生成可在轮询前停止，避免把函数对象塞入请求体或日志。
 active_check = ContextVar("active_check", default=None)
+# 拿到上游任务 ID 后、首次轮询前写入最小非敏感回执。
+upstream_receipt_sink = ContextVar("upstream_receipt_sink", default=None)
+upstream_receipt_bind_sink = ContextVar("upstream_receipt_bind_sink", default=None)
+local_task_id_var = ContextVar("local_task_id", default="")
+attempt_index_var = ContextVar("attempt_index", default=0)
+
+
+def _emit_openai_videos_receipt(service_id: str, model: str, upstream_task_id: str, key: str) -> None:
+    """首次轮询前持久化回执。回执不含密钥；缺本地任务上下文时保持未知且不落盘。"""
+    sink = upstream_receipt_sink.get()
+    local_task_id = str(local_task_id_var.get() or "").strip()
+    if not callable(sink) or not local_task_id:
+        return
+    safe_id = str(upstream_task_id or "").strip()
+    if not safe_id:
+        return
+    sink(
+        {
+            "local_task_id": local_task_id,
+            "attempt_index": int(attempt_index_var.get() or 0),
+            "adapter": "openai_videos",
+            "service": service_id,
+            "model": model,
+            "upstream_task_id": safe_id,
+            "query_method": "GET",
+            "query_path": f"/v1/videos/{safe_id}",
+            "auth_mode": "local_gateway_bearer",
+            "auth_context": "present" if str(key or "").strip() else "unknown",
+            "instance_id": "",
+            "account_id": "",
+        }
+    )
+
+
+def _bind_openai_videos_receipt(*, instance_id: str = "", account_id: str = "") -> None:
+    sink = upstream_receipt_bind_sink.get()
+    local_task_id = str(local_task_id_var.get() or "").strip()
+    if not callable(sink) or not local_task_id:
+        return
+    sink(
+        {
+            "local_task_id": local_task_id,
+            "attempt_index": int(attempt_index_var.get() or 0),
+            "instance_id": str(instance_id or "").strip(),
+            "account_id": str(account_id or "").strip(),
+        }
+    )
+
+
+def _probe_muse_healthz(port: int) -> dict[str, Any]:
+    """生成路径上补实例绑定。探测失败不影响原生成，只让重启后无法自动查单。"""
+    try:
+        return _http_json(port, "GET", "/healthz", {}, timeout=5)
+    except Exception:
+        return {}
+
+
+def _bind_account_from_readonly_status(port: int, upstream_task_id: str, key: str) -> None:
+    """只读状态里出现已保存账户时才绑定。缺失不猜测。"""
+    safe_id = str(upstream_task_id or "").strip()
+    if not safe_id:
+        return
+    headers = {"Authorization": f"Bearer {key}"} if str(key or "").strip() else {}
+    try:
+        payload = _http_json(
+            port,
+            "GET",
+            f"/v1/videos/{urllib.parse.quote(safe_id)}/status",
+            headers,
+            timeout=8,
+        )
+    except Exception:
+        return
+    if not isinstance(payload, dict) or payload.get("readonly") is not True:
+        return
+    account_id = str(payload.get("account") or "").strip()
+    instance_id = str(payload.get("instance_id") or "").strip()
+    if account_id or instance_id:
+        _bind_openai_videos_receipt(instance_id=instance_id, account_id=account_id)
 
 
 def _http_json(
@@ -394,6 +473,16 @@ def _run_model_test(
             if not video_url and isinstance(data.get("data"), list) and data["data"]:
                 video_url = data["data"][0].get("url")
             task_id = data.get("id") or data.get("task_id")
+            if task_id:
+                # 必须在首次轮询前落盘，重启后才能按原上游 ID 对账，且不得再次 POST。
+                _emit_openai_videos_receipt(service_id, model, str(task_id), key)
+                # /healthz 与 /v1/videos/{id}/status 是 Muse 专用恢复探测，不得进入通用 OpenAI videos 路径。
+                if service_id == "muse2api":
+                    health = _probe_muse_healthz(port)
+                    instance_id = str((health or {}).get("instance_id") or "").strip()
+                    if instance_id:
+                        _bind_openai_videos_receipt(instance_id=instance_id)
+                    _bind_account_from_readonly_status(port, str(task_id), key)
 
             poll_headers = {"Authorization": f"Bearer {key}"} if key else {}
             while not video_url and task_id and (time.time() - t0) < _VIDEO_HTTP_TIMEOUT_SEC:
@@ -407,6 +496,13 @@ def _run_model_test(
                     poll_headers,
                     timeout=15,
                 )
+                if service_id == "muse2api":
+                    account_id = str(pdata.get("account") or "").strip()
+                    instance_id = str(pdata.get("instance_id") or "").strip()
+                    if account_id or instance_id:
+                        _bind_openai_videos_receipt(instance_id=instance_id, account_id=account_id)
+                    if not account_id:
+                        _bind_account_from_readonly_status(port, str(task_id), key)
                 st = (pdata.get("status") or "").lower()
                 if st in ("failed", "error", "cancelled"):
                     return {"ok": False, "elapsed_sec": round(time.time() - t0, 2), "error": f"视频任务失败: {pdata}"}

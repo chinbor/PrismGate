@@ -37,12 +37,13 @@ PrismGate/
 │   ├── Flow2API/                 # (:8009,  Python) Google Flow 生图/视频/延长网关（优先解析 runtime/python）
 │   ├── Vids2API/                 # (:8687,  Python) Google Vids 免打码生图/视频/语音网关（优先解析 runtime/python）
 │   ├── muse2api/                 # (:18610, Python) Muse AI 网关（独立账号，优先解析 runtime/python）
-│   └── Grok2API/                 # (:8010,  Go)     Grok Web/Build/Console 网关（独立账号，构建时获取）
+│   └── Grok2API/                 # (:8010,  Go)     Grok Web/Build 网关（独立账号，构建时获取；Console 仅兼容历史解析）
 ├── core/                         # 核心业务模块
 │   ├── task_queue.py             # 有界排队、并发限制与按客户端轮转（含零耗时安全估算）
 │   ├── layout.py                 # 目录升级、备份、恢复（含 cp1252 控制台 UTF-8 输出兼容）
 │   ├── task_history.py           # 任务历史查询、参数预览和重试
 │   ├── asset_store.py            # >256KB 大文件 data: 媒体自动落盘（data/assets/）与安全读取索引
+│   ├── v1_http_security.py       # /v1 白名单 CORS、可信媒体绝对地址解析与受保护下载校验
 │   ├── api_keys.py               # 多子 API Key（pgk-*）SHA-256 哈希存储、吊销与 client_id 队列分组绑定
 │   ├── analytics.py              # 近 N 天真实任务统计分析（成功率、模态分布、自动容灾次数）
 │   ├── diagnostics.py            # 一键导出自动脱敏诊断包
@@ -56,12 +57,23 @@ PrismGate/
 │   ├── colab_studio.py           # Colab 无限画布多媒体工具箱（13 个 colab/* 虚拟模型，CPU 0 CU + T4 + A100 分层 + Drive 缓存）
 │   ├── model_catalog.py          # 7 网关模型抓取、缓存、去重、三维能力画像（15 细分能力 + S/A/B/Legacy 梯队 + supported_params）
 │   ├── grok_adapter.py           # Grok2API 渠道前缀、默认 Web、对话/生图/视频/TTS/ASR 适配与健康探测
+│   ├── grok_accounts.py          # Grok 多账号托管：仅 Web/Build 可导入刷新；Console 本地拒绝并保留历史解析
 │   ├── model_tester.py           # 底层多模态适配执行器（openai_chat / gemini_native / flow / muse / grok），负责协议转换与媒体提取
 │   ├── model_health.py           # model-health.json 健康账本、404/410 下架识别、3~5 分钟内存短熔断、model-lifecycle.json 动态上下架
 │   ├── health_check_runner.py    # 后台低速巡检调度器（按当前主力 S 级模型动态体检）
 │   ├── account_probe.py          # 7 网关账号健康探测、Google 订阅等级（Free/Plus/Pro/Ultra）权威聚合与 Flow2API 等级回写
 │   ├── account_sync.py           # 基于持久化 Chrome Profile 的一键/后台自动续登与 5 个 Google 网关同步（含冷却、串行锁与冲突保护）
 │   ├── admin_auth.py             # 统一后台凭据同步（.env / TOML / SQLite bcrypt）与 Flow/FlowMusic/Vids 本机免密反代（:18991/:18992/:18993）
+│   ├── desktop_shell.py          # 桌面窗口、pystray 系统托盘与单实例唤醒（GUI 依赖懒加载）
+│   ├── manager_exit.py           # 非阻塞彻底退出控制器（隔离托盘、窗口与子进程清理）
+│   ├── service_lifecycle.py      # 关窗隐藏与彻底退出状态机
+│   ├── product_status.py         # 产品级运行/路由/账号健康状态聚合
+│   ├── muse_accounts.py          # Muse2API 独立账号状态、免插件导入/续登与保活管理
+│   ├── muse_web_login.py         # Muse 按账号隔离的独立持久化浏览器免插件网页登录管理
+│   ├── muse_admin_http.py        # Muse2API 本机管理代理桥接
+│   ├── settings_store.py         # 设置持久化读写封装
+│   ├── settings_backup.py        # 设置自动备份与恢复管理
+│   ├── safe_backup.py            # 脱敏安全备份工具
 │   └── log_manager.py            # 事件环形缓冲与网关大日志自动裁剪
 ├── ui/                           # 原生零构建前端控制台（新增资源须同步加入 app.py 静态白名单）
 │   ├── index.html                # 主控台、环境自检、系统/代理设置、账号同步、Colab 模板、聚合监控与折叠式运维工具栏
@@ -69,11 +81,16 @@ PrismGate/
 │   ├── access.js / access.css    # Google 账号池同步、逐网关重试与 Colab 算力台交互
 │   ├── history.js / history.css  # 异步任务历史分页、详情与重试交互
 │   ├── model_details.js / .css   # 模型能力详情抽屉
+│   ├── nav.js                    # 控制台一级导航与状态联动（静态资源版本 20261226ps9）
 │   └── ops.js                    # 折叠式运维工具栏（路由预检 / 30 天统计 / 子 API Key / 导出脱敏诊断包）
 ├── scripts/
 │   ├── check.py                  # 本地、CI 与发布共用检查入口
 │   ├── 启动管理器.ps1 / .vbs      # Windows 源码版启动器
 │   ├── daily_radar.py            # 插件化多源巡检雷达（Compare API 基线增量、全量分页 Issues/评论、65KB 防 422、--mark-synced）
+│   ├── build-windows-go-gateways.ps1 # 固定源码提交构建 Windows Go 网关（AIStudio2API / Gemini2API / FlowMusic2API）
+│   ├── windows_portable_bundle.py    # Windows 便携包白名单暂存、打包与 ZIP 契约校验
+│   ├── windows_portable_deps.py      # 便携嵌入式 Python 3.12 运行时依赖与 import 隔离校验
+│   ├── portable_sitecustomize.py     # 便携运行时受控 sys.path 初始化
 │   └── generate_inventory.py     # 离线可复现能力清单生成与漂移校验（services.json / COLAB_VIRTUAL_MODELS / AUTO_ALIASES / mcp_server.TOOLS）
 ├── docs/
 │   ├── inventory.md              # 自动生成的服务、Colab 虚拟模型、自动路由与 MCP 工具离线清单（CI 校验漂移）
@@ -100,7 +117,7 @@ PrismGate/
 ### 3.1 智能路由别名（`auto/*`）与 6 种策略
 在 `core/v1_gateway.py` 的 `_AUTO_ALIAS_MAP` 维护，遵循 **「免积分主力优先 → 耗积分高阶兜底」** 原则，结合短熔断、近 7 天 SQLite 预热指标与单模型精确可用账号数（`available_accounts`）自动过滤；支持通过请求头 `X-Routing-Strategy` 或 `/api/v1-gateway/route-preview` 选择 `balanced`、`free`、`fast`、`quality`、`stable`、`cost` 6 种策略，并落盘返回简明中文 `routing_reason`：
 - `auto/chat-best` / `auto/chat-fast`：旗舰 / 轻量文本与多模态对话
-- `auto/image-best`：通用生图与参考图编辑（传 `images` 自动进入图生图）
+- `auto/image-best`：通用生图与参考图编辑（传 `images` 自动进入图生图）。聚合生图接口只接受 `images`/`image`，不把 `reference_image` 当作别名
 - `auto/video-best` / `auto/video-ref`：通用生视频 / 多图主体参考生视频
 - `auto/music-best` / `auto/tts-best`：音乐作曲 / 语音配音
 
@@ -111,6 +128,6 @@ PrismGate/
 - **高阶 A100（1 个）**：`colab/talking-minimax-h3`（ComfyUI v3 + MiniMax-H3 精品数字人口播，自动复用在线 A100）
 
 ### 3.3 参数归一化、容灾与动态生命周期
-- **画幅自动换算**：OpenAI `size` 自动归一化为 `aspect_ratio`；支持 `first_frame`/`last_frame`、`negative_prompt`、`n`、`video_media_id`、`reference_audio`、`lyrics`、`lora`、`boomerang` 等参数。
-- **持久化与大文件资产**：由 `core/v1_task_store.py` 写入 `data/databases/v1-tasks.db`；超过 256KB 的 `data:` 媒体由 `core/asset_store.py` 自动转存至 `data/assets/` 并替换为 `/api/v1-gateway/assets/{id}` 安全读取端点；重启时自动从 SQLite 预热近 7 天模型成功率与耗时指标，遗留未完成任务标 `failed`。
+- **画幅自动换算**：OpenAI `size` 自动归一化为 `aspect_ratio`。视频普通参考图走 `images`/`image`；`first_frame`/`last_frame` 只对目录显式声明的 Flow I2V 生效，不从 `max_images` 或协议名推导。非 Flow I2V 模型应使用 `images`。同时支持 `negative_prompt`、`n`、`video_media_id`、`reference_audio`、`lyrics`、`lora`、`boomerang` 等参数。`supports_audio` 表示输出音频，`supports_reference_audio` / `reference_audio` 才表示参考音频输入。本机参考音频短引用只在显式 Colab `stem-split`、`voice-clone`、`talking-sonic`、`talking-minimax-h3` 上按同主体校验后于内存展开。
+- **持久化与大文件资产**：由 `core/v1_task_store.py` 写入 `data/databases/v1-tasks.db`；超过 256KB 的 `data:` 媒体由 `core/asset_store.py` 自动转存至 `data/assets/`，对外 `/v1` 响应统一返回可信绝对地址（`<public_base>/v1/assets/{id}`，兼容历史 `/api/v1-gateway/assets/{id}` 相对路径与旧读取入口），HTTP 读取严格遵循 `/v1` 请求头鉴权（不以本机 `Host` 或首页访问授予会话），桌面端通过 `pywebview` 进程内桌面桥实现页内预览与受控保存；重启时自动从 SQLite 预热近 7 天模型成功率与耗时指标，遗留未完成任务标 `failed`。
 - **错误三分类**：`model_health.classify_error` 识别 `deprecated`（含 HTTP `404` / `410 Gone`，7 天自动隐藏并定期复探）、`requires_pro`/`requires_ultra`（按在线账号池订阅等级动态显隐）、`transient`（3~5 分钟内存短熔断）。

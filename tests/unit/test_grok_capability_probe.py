@@ -15,7 +15,14 @@ from unittest.mock import patch
 from core import account_probe, grok_adapter, model_catalog, model_tester
 
 
-def _write_db(path: Path, accounts: list[tuple], caps: list[tuple], routes: list[tuple], keys: list[tuple] | None = None) -> None:
+def _write_db(
+    path: Path,
+    accounts: list[tuple],
+    caps: list[tuple],
+    routes: list[tuple],
+    keys: list[tuple] | None = None,
+    links: list[tuple] | None = None,
+) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(path)
     try:
@@ -64,6 +71,10 @@ def _write_db(path: Path, accounts: list[tuple], caps: list[tuple], routes: list
                 enabled INTEGER,
                 provider_scope_mask INTEGER
             );
+            CREATE TABLE account_provider_links (
+                web_account_id INTEGER,
+                build_account_id INTEGER
+            );
             """
         )
         conn.executemany(
@@ -83,6 +94,11 @@ def _write_db(path: Path, accounts: list[tuple], caps: list[tuple], routes: list
         for row in keys or [(1, 1, 2)]:
             conn.execute(
                 "INSERT INTO client_keys(id, enabled, provider_scope_mask) VALUES (?, ?, ?)",
+                row,
+            )
+        for row in links or []:
+            conn.execute(
+                "INSERT INTO account_provider_links(web_account_id, build_account_id) VALUES (?, ?)",
                 row,
             )
         conn.commit()
@@ -253,9 +269,31 @@ class GrokCapabilityProbeTests(unittest.TestCase):
         self.assertIn("4/4", probe["summary"])
 
     def test_explicit_env_channels_are_preserved(self):
+        self._seed_four_build(key_mask=3)
+        with patch.dict(os.environ, {"PRISMGATE_GROK_CHANNELS": "web,build"}, clear=False), \
+             patch.object(grok_adapter, "_managed_build_enabled", return_value=False):
+            self.assertEqual(grok_adapter.enabled_channels(), ("web", "build"))
+            ids = [m["id"] for m in grok_adapter.list_models(self.port, "test-grok-key", str(self.ws))]
+            self.assertIn("Build/grok-4.7", ids)
+            self.assertNotIn("Console/grok-4.7", ids)
         with patch.dict(os.environ, {"PRISMGATE_GROK_CHANNELS": "console"}, clear=False), \
              patch.object(grok_adapter, "_managed_build_enabled", return_value=True):
-            self.assertEqual(grok_adapter.enabled_channels(), ("console",))
+            self.assertEqual(grok_adapter.enabled_channels(), ("web",))
+            self.assertNotIn("console", grok_adapter.enabled_channels())
+            ids = [m["id"] for m in grok_adapter.list_models(self.port, "test-grok-key", str(self.ws))]
+            self.assertTrue(all(not mid.startswith("Console/") for mid in ids))
+            with patch("http.client.HTTPConnection") as connect:
+                paid = grok_adapter.run_model(
+                    {"model": "Console/grok-4.7", "prompt": "hi"},
+                    self.port,
+                    "test-grok-key",
+                )
+                asr = grok_adapter.transcribe(
+                    self.port, "test-grok-key", b"RIFF", "audio/wav", "Console/grok-stt"
+                )
+                self.assertFalse(paid["ok"], paid)
+                self.assertFalse(asr["ok"], asr)
+                connect.assert_not_called()
 
     def test_unprefixed_live_models_do_not_mismatch_console(self):
         self._seed_four_build(key_mask=3)
@@ -314,7 +352,12 @@ class GrokCapabilityProbeTests(unittest.TestCase):
         self._seed_four_build(key_mask=3)
         with patch.object(grok_adapter, "_managed_build_enabled", return_value=True), \
              patch.object(grok_adapter, "is_configured", return_value=True), \
-             patch.object(account_probe, "_get_google_tier_map", return_value={}):
+             patch.object(account_probe, "_get_google_tier_map", return_value={}), \
+             patch.object(
+                 account_probe,
+                 "_http_get_json",
+                 side_effect=AssertionError("grok capability tests must not probe live gateways"),
+             ):
             caps = account_probe.get_gateway_tier_capabilities(str(self.ws), force_refresh=True)
         grok = caps["grok2api"]
         self.assertEqual(grok["total_account_count"], 4)
@@ -323,6 +366,53 @@ class GrokCapabilityProbeTests(unittest.TestCase):
         self.assertEqual(account_probe.count_model_accounts("grok2api", "Build/grok-4.7", grok), 4)
         self.assertEqual(account_probe.count_model_accounts("grok2api", "Build/grok-4.5", grok), 1)
         self.assertEqual(account_probe.count_model_accounts("grok2api", "Web/grok-chat-fast", grok), 0)
+        self.assertEqual(grok["grouped_callable_for_channels"], 4)
+        self.assertEqual(grok["grouped_degraded_for_channels"], 0)
+        self.assertEqual(grok["degraded_account_count"], 0)
+
+    def test_dual_channel_partial_failure_keeps_callable_and_marks_degraded(self):
+        accounts = [
+            (1, "grok_web", 1, "active", None, 0),
+            (2, "grok_build", 1, "reauthRequired", None, 0),
+        ]
+        routes = [
+            (1, "Web/grok-chat-fast", "grok_web", "grok-chat-fast", "chat", "catalog", 1),
+            (2, "Build/grok-4.7", "grok_build", "grok-4.7", "responses", "discovered", 1),
+        ]
+        _write_db(
+            self.db,
+            accounts,
+            [(1, "grok-chat-fast")],
+            routes,
+            keys=[(1, 1, 3)],
+            links=[(1, 2)],
+        )
+        _ModelsHandler.models = [{"id": "grok-chat-fast"}]
+        with patch.object(grok_adapter, "_managed_build_enabled", return_value=True), \
+             patch.object(grok_adapter, "is_configured", return_value=True), \
+             patch.object(account_probe, "_get_google_tier_map", return_value={}), \
+             patch.object(
+                 account_probe,
+                 "_http_get_json",
+                 side_effect=AssertionError("grok capability tests must not probe live gateways"),
+             ):
+            summary = grok_adapter.account_summary(str(self.ws))
+            probe = grok_adapter.probe_account(self.port, str(self.ws))
+            caps = account_probe.get_gateway_tier_capabilities(str(self.ws), force_refresh=True)
+        grok = caps["grok2api"]
+        self.assertEqual(summary["grouped_callable_for_channels"], 1)
+        self.assertEqual(summary["grouped_healthy_for_channels"], 0)
+        self.assertEqual(summary["grouped_degraded_for_channels"], 1)
+        self.assertEqual(grok["account_count"], 1)
+        self.assertNotEqual(grok["account_count"], 0)
+        self.assertEqual(grok["grouped_callable_for_channels"], 1)
+        self.assertEqual(grok["degraded_account_count"], 1)
+        self.assertEqual(grok["grouped_degraded_for_channels"], 1)
+        self.assertEqual(probe["healthy_enabled"], 1)
+        self.assertEqual(probe["degraded_enabled"], 1)
+        self.assertEqual(probe["state"], "warn")
+        self.assertIn("异常渠道", probe["summary"])
+        self.assertNotEqual(probe["state"], "ok")
 
     def test_disabled_and_reauth_accounts_are_not_healthy(self):
         accounts = [

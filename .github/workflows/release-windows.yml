@@ -53,35 +53,17 @@ jobs:
         shell: pwsh
         run: ./gateways/Grok2API/build.ps1
 
-      - name: Build Go gateways (Gemini2API & FlowMusic2API from source, AIStudio2API pinned source)
+      - name: Build pinned Go gateways from verified source
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
           corepack enable
-
-          # 1. Gemini2API (pnpm web build -> internal/webui/dist + pure Go build)
           npm install -g pnpm
-          Push-Location "gateways/Gemini2API/web"
-          pnpm install --frozen-lockfile
+          $outDir = Join-Path $PWD "release_bundle/go-gateways"
+          # AIStudio2API is built once in the following digest-verified pinned-source step.
+          ./scripts/build-windows-go-gateways.ps1 -OutDir $outDir -SkipAIStudio2API
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          pnpm run build
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          Pop-Location
-          if ((Test-Path "gateways/Gemini2API/web/dist") -and (-not (Get-ChildItem "gateways/Gemini2API/internal/webui/dist" -File -ErrorAction SilentlyContinue))) {
-            New-Item -ItemType Directory -Force -Path "gateways/Gemini2API/internal/webui/dist" | Out-Null
-            Copy-Item "gateways/Gemini2API/web/dist/*" "gateways/Gemini2API/internal/webui/dist/" -Recurse -Force
-          }
-          Push-Location "gateways/Gemini2API"
-          $env:CGO_ENABLED = "0"
-          go build -trimpath -tags "production,nomsgpack" -ldflags "-s -w -H windowsgui" -o "gemini-web2api.exe" ./cmd/gemini-web2api
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          Pop-Location
-
-          # 2. FlowMusic2API (pure Go build ./cmd/server)
-          Push-Location "gateways/FlowMusic2API"
-          $env:CGO_ENABLED = "0"
-          go build -trimpath -ldflags "-s -w" -o "flowmusic2api.exe" ./cmd/server
-          Pop-Location
+          "GATEWAY_BIN_DIR=$outDir" >> $env:GITHUB_ENV
 
       - name: Build AIStudio2API from pinned source
         shell: pwsh
@@ -91,10 +73,15 @@ jobs:
           $revision = "af8df1b3970e028c197470de82f63bc15822fea9"
           $work = Join-Path $env:RUNNER_TEMP ("aistudio-" + [guid]::NewGuid().ToString("N"))
           $src = Join-Path $work "src"
-          $output = Join-Path $PWD "gateways/AIStudio2API/aistudio2api.exe"
+          $outDir = if ($env:GATEWAY_BIN_DIR) { $env:GATEWAY_BIN_DIR } else { Join-Path $PWD "release_bundle/go-gateways" }
+          New-Item -ItemType Directory -Force -Path $outDir | Out-Null
+          $output = Join-Path $outDir "aistudio2api.exe"
+          if (Test-Path -LiteralPath $output) { throw "AIStudio2API binary already exists; refusing duplicate build: $output" }
           git init -q $src
           git -C $src fetch --depth=1 --no-tags https://github.com/Mag1cFall/AIStudio2API.git $revision
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           git -C $src checkout --detach FETCH_HEAD
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           if ((git -C $src rev-parse HEAD) -ne $revision) { throw "AIStudio2API revision mismatch" }
 
           function Expand-VerifiedArchive($url, $digest, $dest) {
@@ -105,6 +92,7 @@ jobs:
             }
             New-Item -ItemType Directory -Path $dest | Out-Null
             & "$env:SystemRoot/System32/tar.exe" -xf $archive -C $dest
+            if ($LASTEXITCODE -ne 0) { throw "Failed to extract $url" }
           }
           $llvm = Join-Path $work "llvm"
           $sm = Join-Path $work "spidermonkey"
@@ -122,15 +110,25 @@ jobs:
           $env:CGO_LDFLAGS = "-L$sm\lib -L$wp\lib"
           Push-Location "$src/web"
           npm ci --no-audit --no-fund
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           npm run build
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Pop-Location
           Push-Location $src
           if (!(Test-Path "internal/webui/dist/index.html")) { throw "Missing AIStudio2API web build" }
           go build -mod=readonly -buildvcs=true -trimpath -tags desktop,production -ldflags "-s -w -H windowsgui" -o $output ./cmd/aistudio2api
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $metadata = go version -m $output
           if (!($metadata -match "vcs.revision=$revision$")) { throw "Unexpected AIStudio2API binary revision" }
           Pop-Location
-          Get-Item "gateways/AIStudio2API/aistudio2api.exe","gateways/Gemini2API/gemini-web2api.exe","gateways/FlowMusic2API/flowmusic2api.exe" | Select-Object Name, Length
+          foreach ($pair in @(
+            @{ path=(Join-Path $outDir "aistudio2api.exe") },
+            @{ path=(Join-Path $outDir "gemini-web2api.exe") },
+            @{ path=(Join-Path $outDir "flowmusic2api.exe") }
+          )) {
+            if (-not (Test-Path -LiteralPath $pair.path)) { throw "Missing pinned gateway binary: $($pair.path)" }
+          }
+          Get-Item (Join-Path $outDir "aistudio2api.exe"), (Join-Path $outDir "gemini-web2api.exe"), (Join-Path $outDir "flowmusic2api.exe") | Select-Object Name, Length
 
       - name: Build PrismGate.exe with PyInstaller
         shell: pwsh
@@ -159,37 +157,52 @@ jobs:
           New-Item -ItemType Directory -Force -Path $stage | Out-Null
 
           Copy-Item "dist/PrismGate.exe" "$stage/PrismGate.exe"
-          Copy-Item -Recurse config,assets -Destination $stage
+          python scripts/windows_portable_bundle.py stage-tracked --repo . --stage $stage --roots config assets notebooks
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           New-Item -ItemType Directory -Path "$stage/core" | Out-Null
+          Copy-Item "core/__init__.py" "$stage/core/__init__.py"
           Copy-Item "core/layout.py" "$stage/core/layout.py"
+          Copy-Item "core/v1_http_security.py" "$stage/core/v1_http_security.py"
           Copy-Item "mcp_server.py","README.md","LICENSE","THIRD_PARTY_NOTICES.md" $stage
 
-          # Copy 3 built Go gateways (exe + start/stop scripts + env example)
+          # Copy 3 pinned Go gateways (exe from verified source build + start/stop scripts + env example)
+          $binDir = if ($env:GATEWAY_BIN_DIR) { $env:GATEWAY_BIN_DIR } else { Join-Path $PWD "release_bundle/go-gateways" }
           foreach ($g in @(
             @{ name="AIStudio2API"; exe="aistudio2api.exe" },
             @{ name="Gemini2API"; exe="gemini-web2api.exe" },
             @{ name="FlowMusic2API"; exe="flowmusic2api.exe" }
           )) {
+            $built = Join-Path $binDir $g.exe
+            if (-not (Test-Path -LiteralPath $built)) { throw "Missing pinned gateway binary: $built" }
             $dst = "$stage/gateways/$($g.name)"
             New-Item -ItemType Directory -Force -Path $dst | Out-Null
-            Copy-Item "gateways/$($g.name)/$($g.exe)" "$dst/"
+            Copy-Item $built "$dst/"
             foreach ($f in @("启动网关.ps1", "停止网关.ps1", ".env.example")) {
               if (Test-Path "gateways/$($g.name)/$f") { Copy-Item "gateways/$($g.name)/$f" "$dst/" }
             }
+          }
+          # FlowMusic2API defaults to 0.0.0.0:8000; PrismGate expects 127.0.0.1:8008.
+          $fmStage = "$stage/gateways/FlowMusic2API"
+          $fmExample = Join-Path $fmStage ".env.example"
+          if (-not (Test-Path -LiteralPath $fmExample)) { throw "Missing FlowMusic2API .env.example in stage" }
+          $fmEnv = Get-Content -LiteralPath $fmExample | ForEach-Object {
+            if ($_ -match '^\s*FLOWMUSIC_HTTP_HOST=') { 'FLOWMUSIC_HTTP_HOST=127.0.0.1' }
+            elseif ($_ -match '^\s*FLOWMUSIC_HTTP_PORT=') { 'FLOWMUSIC_HTTP_PORT=8008' }
+            else { $_ }
+          }
+          $fmEnv | Set-Content -Encoding utf8 -Path $fmExample
+          $fmEnv | Set-Content -Encoding utf8 -Path (Join-Path $fmStage ".env")
+          if (Test-Path (Join-Path $binDir "gateway-source-pins.json")) {
+            Copy-Item (Join-Path $binDir "gateway-source-pins.json") "$stage/gateway-source-pins.json"
           }
 
           # Grok2API has a separate frontend. Never bundle its data or local config.
           ./gateways/Grok2API/package.ps1 -Stage $stage
 
-          # Copy 3 Python gateways source (Flow2API, Vids2API & muse2api)
-          foreach ($g in @("Flow2API", "Vids2API", "muse2api")) {
-            $dst = "$stage/gateways/$g"
-            robocopy "gateways/$g" $dst /E /XD ".git" ".venv" "__pycache__" "tests" "data" "auth" "tmp" /NFL /NDL /NJH /NJS /NC /NS | Out-Null
-            if ($LASTEXITCODE -ge 8) { exit 1 }
-          }
-          if (Test-Path "notebooks") {
-            Copy-Item -Recurse -Force "notebooks" "$stage/notebooks"
-          }
+          # Copy 3 Python gateways from the Git-tracked source/safe-template whitelist.
+          # Never copy the live tree and then delete setting.toml, logs, caches or keys.
+          python scripts/windows_portable_bundle.py stage-python-gateways --repo . --stage $stage
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
           # Embed official Windows Embeddable Python 3.12 runtime + Flow2API & muse2api dependencies (zero host Python required)
           $embedVer = "3.12.10"
@@ -204,15 +217,21 @@ jobs:
 
           $sitePkg = Join-Path $pyRuntime "Lib\site-packages"
           New-Item -ItemType Directory -Force -Path $sitePkg | Out-Null
-          @('import os, sys', '_cwd = os.getcwd()', 'if _cwd and _cwd not in sys.path: sys.path.insert(0, _cwd)') | Set-Content -Encoding utf8 -Path (Join-Path $sitePkg "sitecustomize.py")
-          # 过滤可选的 playwright（~43MB），并将 Flow2API 锁死的 pydantic==2.10.4 放宽以兼容 google-colab-cli (>=2.12.5)
+          python scripts/windows_portable_deps.py write-sitecustomize --dest (Join-Path $sitePkg "sitecustomize.py")
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          # 保留 Flow2API 声明的 playwright；仅将共享便携运行时的 pydantic==2.10.4 放宽以兼容 google-colab-cli (>=2.12.5)
           $flowSlimReq = Join-Path $env:TEMP "flow2api-slim-requirements.txt"
           Get-Content "gateways/Flow2API/requirements.txt" |
-            Where-Object { $_ -notmatch '^\s*playwright\b' } |
             ForEach-Object { $_ -replace '^\s*pydantic\s*==\s*2\.10\.4\b', 'pydantic>=2.12.5,<3.0.0' } |
             Set-Content -Encoding utf8 -Path $flowSlimReq
+          # Vids2API 需要 patchright；其 pydantic==2.10.4 与 Flow2API 放宽后的版本对齐，避免解析冲突
+          $vidsSlimReq = Join-Path $env:TEMP "vids2api-slim-requirements.txt"
+          Get-Content "gateways/Vids2API/requirements.txt" |
+            ForEach-Object { $_ -replace '^\s*pydantic\s*==\s*2\.10\.4\b', 'pydantic>=2.12.5,<3.0.0' } |
+            Set-Content -Encoding utf8 -Path $vidsSlimReq
           python -m pip install --target $sitePkg --no-warn-script-location --no-compile `
             -r $flowSlimReq `
+            -r $vidsSlimReq `
             -r "gateways/muse2api/requirements.txt" `
             "cryptography>=43.0.0" `
             google-colab-cli
@@ -222,29 +241,81 @@ jobs:
           $fixture = Join-Path $sitePkg "tornado/test/test.key"
           if (Test-Path -LiteralPath $fixture) { Remove-Item -LiteralPath $fixture }
 
-          # Smoke-test embedded Python runtime against all 3 Python gateways and colab_cli
+          # Smoke-test embedded Python runtime against all 3 Python gateways and colab_cli.
+          # Gateway imports run in an independent temp package root so Flow logs.txt cannot pollute stage.
           $embedPy = (Resolve-Path (Join-Path $pyRuntime "python.exe")).Path
-          & $embedPy -c "import fastapi, uvicorn, aiosqlite, curl_cffi, httpx, requests, websocket, nodriver, tomli, bcrypt, prometheus_client, cryptography, colab_cli; print('Embedded runtime OK')"
+          $env:PYTHONDONTWRITEBYTECODE = "1"
+          & $embedPy -c "import fastapi, uvicorn, aiosqlite, curl_cffi, httpx, requests, websocket, nodriver, tomli, bcrypt, prometheus_client, cryptography, colab_cli, pydantic, patchright, playwright; print('Embedded runtime OK')"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python scripts/windows_portable_deps.py check-runtime --stage $stage
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-          Push-Location "$stage/gateways/Flow2API"
-          & $embedPy -c "import src.core.config; print('Flow2API import OK')"
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          Pop-Location
+          $importRoot = Join-Path $env:TEMP ("prismgate-import-" + [guid]::NewGuid().ToString("N"))
+          $importFailed = $false
+          try {
+            python scripts/windows_portable_deps.py prepare-import-root --stage $stage --dest $importRoot
+            if ($LASTEXITCODE -ne 0) { throw "prepare-import-root failed" }
+            $importPy = (Resolve-Path (Join-Path $importRoot "runtime/python/python.exe")).Path
 
-          Push-Location "$stage/gateways/Vids2API"
-          & $embedPy -c "import src.core.config; print('Vids2API import OK')"
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          Pop-Location
+            Push-Location (Join-Path $importRoot "gateways/Flow2API")
+            & $importPy -c "import src.core.config; print('Flow2API import OK')"
+            if ($LASTEXITCODE -ne 0) { $importFailed = $true }
+            Pop-Location
 
-          Push-Location "$stage/gateways/muse2api"
-          & $embedPy -c "import config, store; print('muse2api import OK')"
+            Push-Location (Join-Path $importRoot "gateways/Vids2API")
+            & $importPy -c "import pydantic, patchright; from src.core.models import Account; from src.core.settings import SettingsUpdate; from src.services.browser_profile import async_playwright; print('Vids2API import OK')"
+            if ($LASTEXITCODE -ne 0) { $importFailed = $true }
+            Pop-Location
+
+            Push-Location (Join-Path $importRoot "gateways/muse2api")
+            & $importPy -c "import config, store; print('muse2api import OK')"
+            if ($LASTEXITCODE -ne 0) { $importFailed = $true }
+            Pop-Location
+          } catch {
+            $importFailed = $true
+            Write-Host $_
+          } finally {
+            python scripts/windows_portable_deps.py cleanup-import-root --dest $importRoot --stage $stage
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          if ($importFailed) { exit 1 }
+
+          # FFmpeg is a host runtime condition: portable bundle does not ship ffmpeg.
+          # PrismGate uses it to transcode m4a/mp4 audio; muse2api uses it for optional image compress.
+          $ffmpeg = Get-Command ffmpeg -ErrorAction SilentlyContinue
+          $ffprobe = Get-Command ffprobe -ErrorAction SilentlyContinue
+          if ($ffmpeg -and $ffprobe) {
+            Write-Host "FFmpeg runtime OK: $($ffmpeg.Source)"
+          } else {
+            Write-Warning "FFmpeg/ffprobe not on PATH. Core gateways still start; m4a-to-mp3 transcode and optional Muse image compress need host FFmpeg."
+          }
+
+          foreach ($g in @(
+            @{ name="AIStudio2API"; exe="aistudio2api.exe" },
+            @{ name="Gemini2API"; exe="gemini-web2api.exe" },
+            @{ name="FlowMusic2API"; exe="flowmusic2api.exe" }
+          )) {
+            $built = Join-Path $binDir $g.exe
+            $staged = "$stage/gateways/$($g.name)/$($g.exe)"
+            if (-not (Test-Path -LiteralPath $staged)) { throw "Staged gateway binary missing: $staged" }
+            $builtHash = (Get-FileHash -LiteralPath $built -Algorithm SHA256).Hash
+            $stagedHash = (Get-FileHash -LiteralPath $staged -Algorithm SHA256).Hash
+            if ($builtHash -ne $stagedHash) { throw "Gateway binary overwritten during packaging: $($g.exe)" }
+          }
+
+          python scripts/windows_portable_bundle.py check-stage --stage $stage
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          Pop-Location
 
           $zipName = "PrismGate-$ver-windows-amd64.zip"
-          Compress-Archive -Path "$stage/*" -DestinationPath $zipName -Force
+          python scripts/windows_portable_bundle.py pack-zip --stage $stage --zip $zipName
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python scripts/windows_portable_bundle.py check-zip --zip $zipName --stage $stage
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m tests.e2e.windows_archive $zipName --first-boot
+          if ($LASTEXITCODE) { throw 'Windows archive validation failed' }
           python -m tests.integration.grok_package_check $zipName
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m tests.integration.portable_firstboot_check --zip $zipName --mode no-window
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $hash = (Get-FileHash $zipName -Algorithm SHA256).Hash.ToLower()
           python -m scripts.iteration_deploy --zip $zipName --sha256 $hash --root "$env:RUNNER_TEMP/PrismGate-candidates"
