@@ -1,0 +1,12 @@
+{
+  "id": "vids",
+  "version": "1.0.0",
+  "protocolVersion": 1,
+  "name": "Vids",
+  "adapter": "vids",
+  "capabilities": [
+    "image",
+    "video",
+    "speech"
+  ]
+}

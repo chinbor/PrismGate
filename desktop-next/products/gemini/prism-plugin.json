@@ -1,0 +1,11 @@
+{
+  "id": "gemini",
+  "version": "1.0.0",
+  "protocolVersion": 1,
+  "name": "Gemini",
+  "adapter": "gemini",
+  "capabilities": [
+    "text",
+    "image"
+  ]
+}

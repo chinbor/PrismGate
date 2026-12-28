@@ -1,0 +1,11 @@
+{
+  "id": "grok",
+  "version": "1.0.0",
+  "protocolVersion": 1,
+  "name": "Grok",
+  "adapter": "grok",
+  "capabilities": [
+    "web",
+    "build"
+  ]
+}

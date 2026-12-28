@@ -1,0 +1,11 @@
+{
+  "id": "flow",
+  "version": "1.0.0",
+  "protocolVersion": 1,
+  "name": "Flow",
+  "adapter": "flow",
+  "capabilities": [
+    "image",
+    "video"
+  ]
+}

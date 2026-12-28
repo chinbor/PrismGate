@@ -1,0 +1,14 @@
+{
+  "id": "aistudio",
+  "version": "1.0.0",
+  "protocolVersion": 1,
+  "name": "AI Studio",
+  "adapter": "aistudio",
+  "capabilities": [
+    "text",
+    "image",
+    "video",
+    "music",
+    "speech"
+  ]
+}

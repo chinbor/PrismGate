@@ -15,6 +15,16 @@ from core import v1_gateway, v1_task_store
 
 
 class ConsoleIntegrationTests(unittest.TestCase):
+    def test_desktop_session_is_local_only(self):
+        with self.opener.open(self.base + "/desktop/session", timeout=4) as response:
+            self.assertEqual(response.status, 204)
+            self.assertIn("HttpOnly", response.headers["Set-Cookie"])
+        req = urllib.request.Request(self.base + "/desktop/session",
+                                     headers={"Origin": "https://other.invalid"})
+        with self.assertRaises(urllib.error.HTTPError) as ctx:
+            self.opener.open(req, timeout=4)
+        self.assertEqual(ctx.exception.code, 403)
+
     def setUp(self):
         server = ThreadingHTTPServer(("127.0.0.1", 0), app.ManagerRequestHandler)
         self.addCleanup(server.server_close)

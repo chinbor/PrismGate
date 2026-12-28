@@ -1996,6 +1996,15 @@ class ManagerRequestHandler(BaseHTTPRequestHandler):
         parsed = urllib.parse.urlparse(self.path)
         path = parsed.path
 
+        if path == "/desktop/session":
+            if not self._guard_console_document():
+                return
+            self.send_response(204)
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Set-Cookie", self._issue_console_session_cookie())
+            self.end_headers()
+            return
+
         if path in ("/", "/index.html"):
             if not self._guard_console_document():
                 return
@@ -2889,9 +2898,16 @@ def _start_system_tray() -> None:
 def main() -> None:
     global _WEBVIEW_WINDOW
 
-    desktop_shell.set_windows_app_user_model_id("prismgate.ai.desktop")
-    if desktop_shell.activate_existing_instance(SERVER_PORT):
-        return
+    worker_only = "--service-only" in sys.argv
+    if worker_only:
+        with socket.socket() as probe:
+            probe.settimeout(1)
+            if probe.connect_ex(("127.0.0.1", SERVER_PORT)) == 0:
+                return
+    else:
+        desktop_shell.set_windows_app_user_model_id("prismgate.ai.desktop")
+        if desktop_shell.activate_existing_instance(SERVER_PORT):
+            return
 
     v1_gateway.maintain_task_backup()
     v1_gateway.queue_state()
@@ -2910,6 +2926,9 @@ def main() -> None:
     serve_thread.start()
 
     try:
+        if worker_only:
+            serve_thread.join()
+            return
         _start_system_tray()
 
         url = f"http://127.0.0.1:{SERVER_PORT}/#plugins"

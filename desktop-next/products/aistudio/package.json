@@ -1,0 +1,11 @@
+{
+  "name": "@prismgate/plugin-aistudio",
+  "version": "1.0.0",
+  "private": true,
+  "files": [
+    "prism-plugin.json"
+  ],
+  "prismGate": {
+    "manifest": "./prism-plugin.json"
+  }
+}
