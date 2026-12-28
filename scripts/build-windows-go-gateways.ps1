@@ -12,7 +12,7 @@ $ErrorActionPreference = 'Stop'
 $pins = @{
     AIStudio2API = @{
         Repo     = 'https://github.com/Mag1cFall/AIStudio2API.git'
-        Revision = 'af8df1b3970e028c197470de82f63bc15822fea9'
+        Revision = 'e1e9ae6f3f6c5f14c89428490ef41c7a75249228'
         Exe      = 'aistudio2api.exe'
     }
     Gemini2API = @{
@@ -296,7 +296,7 @@ try {
             $env:CXX = 'x86_64-w64-mingw32-clang++'
             $env:CGO_CPPFLAGS = "-I$smDir\include -I$wpDir\include"
             $env:CGO_LDFLAGS = "-L$smDir\lib -L$wpDir\lib"
-            Invoke-Native -FilePath go -ArgumentList @('build', '-trimpath', '-tags', 'desktop,production', '-ldflags', '-s -w -H windowsgui', '-o', (Join-Path $outFull $pins.AIStudio2API.Exe), './cmd/aistudio2api') -FailureMessage 'AIStudio2API go build failed'
+            Invoke-Native -FilePath go -ArgumentList @('build', '-trimpath', '-tags', 'desktop,production', '-ldflags', '-s -w -H windowsgui -X github.com/Mag1cFall/AIStudio2API/internal/app.version=v0.4.3', '-o', (Join-Path $outFull $pins.AIStudio2API.Exe), './cmd/aistudio2api') -FailureMessage 'AIStudio2API go build failed'
         } finally {
             Pop-Location
         }
