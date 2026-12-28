@@ -71,7 +71,7 @@ def _make_sample_models():
                 "default_duration": "5",
                 "min_images": 0,
                 "max_images": 4,
-                "supports_first_last_frame": True,
+                "supports_first_last_frame": False,
                 "supports_negative_prompt": True,
                 "supports_resolution": True,
             },
@@ -178,7 +178,7 @@ def _build_handler(state: dict):
             if path in ("/", "/index.html"):
                 self._send_bytes(200, (UI_DIR / "index.html").read_bytes(), "text/html; charset=utf-8")
                 return
-            if path in ("/style.css", "/app.js", "/history.css", "/history.js", "/access.css", "/access.js", "/model_details.css", "/model_details.js"):
+            if path in ("/style.css", "/app.js", "/nav.js", "/history.css", "/history.js", "/access.css", "/access.js", "/model_details.css", "/model_details.js", "/ops.js"):
                 fpath = UI_DIR / path.lstrip("/")
                 ctype = "text/css; charset=utf-8" if path.endswith(".css") else "application/javascript; charset=utf-8"
                 self._send_bytes(200, fpath.read_bytes(), ctype)

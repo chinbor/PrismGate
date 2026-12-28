@@ -9,13 +9,14 @@
 """
 from __future__ import annotations
 
+import json
 import re
 import threading
 import time
 import urllib.parse
 from typing import Any
 
-from core import v1_task_store
+from core import v1_http_security, v1_task_store
 
 # 允许按 kind 映射回既有 /v1 任务提交端点
 KIND_TO_ENDPOINT: dict[str, str] = {
@@ -82,6 +83,17 @@ _MAX_NEG_PROMPT_LEN = 1000
 _MAX_LYRICS_LEN = 2000
 _MAX_URL_LEN = 1024
 _MAX_DETAIL_INLINE_LEN = 256_000
+SNAPSHOT_MAX_UTF8_BYTES = 32_768
+SNAPSHOT_TOO_LARGE_REASON = (
+    "请求参数快照超过 32768 UTF-8 字节，未完整保存，无法安全重试"
+)
+RESTART_INTERRUPT_MARK = "任务中断"
+RESTART_INTERRUPT_WARNING = (
+    "本地任务因重启中断，上游可能已经完成并产生费用；请先核对原任务结果，系统不会自动重发。"
+)
+RESTART_UNDISPATCHED_WARNING = (
+    "任务在排队时因重启中断，尚未提交上游。系统不会自动重发；如需重新生成请手动确认。"
+)
 
 
 def _is_sensitive_key(key: str) -> bool:
@@ -89,6 +101,38 @@ def _is_sensitive_key(key: str) -> bool:
     if not low:
         return False
     return any(tok in low for tok in _SENSITIVE_KEY_TOKENS)
+
+
+def _redact_local_media_preview(preview_params: dict[str, Any]) -> None:
+    bases = _manager_public_base_urls()
+    for media_key in ("images", "source_videos"):
+        vals = preview_params.get(media_key)
+        if isinstance(vals, list):
+            preview_params[media_key] = [
+                item for item in vals
+                if not v1_http_security.is_manager_local_asset_ref(str(item), bases)
+            ]
+    for single_key in ("first_frame", "last_frame", "reference_audio"):
+        if preview_params.get(single_key) and v1_http_security.is_manager_local_asset_ref(
+            str(preview_params.get(single_key)), bases
+        ):
+            preview_params.pop(single_key, None)
+
+
+def _manager_public_base_urls() -> list[str]:
+    bases: list[str] = []
+    try:
+        from core import v1_gateway
+
+        got = v1_gateway._resolve_public_base_url()
+        if got:
+            bases.append(got)
+    except Exception:
+        pass
+    fallback = v1_http_security.resolve_public_base_url()
+    if fallback and fallback not in bases:
+        bases.append(fallback)
+    return bases
 
 
 def _classify_media_ref(raw_ref: str) -> tuple[bool, str]:
@@ -100,6 +144,8 @@ def _classify_media_ref(raw_ref: str) -> tuple[bool, str]:
     val = str(raw_ref or "").strip()
     if not val:
         return False, "空媒体引用"
+    if v1_http_security.is_manager_local_asset_ref(val, _manager_public_base_urls()):
+        return False, v1_http_security.LOCAL_ASSET_INPUT_REJECT_REASON + "，无法自动恢复"
     low = val.lower()
     if low.startswith("data:"):
         return False, "包含内联媒体数据（data URL），未落盘存储，无法自动恢复"
@@ -316,6 +362,196 @@ def build_request_snapshot(
     }
 
 
+def encode_snapshot_json(snapshot: dict[str, Any]) -> str:
+    """按落盘同一规则编码快照，便于按 UTF-8 字节计算体积。"""
+    return json.dumps(snapshot, ensure_ascii=False)
+
+
+def snapshot_utf8_size(snapshot: dict[str, Any]) -> int:
+    return len(encode_snapshot_json(snapshot).encode("utf-8"))
+
+
+_CLIENT_ID_CONTROL = re.compile(r"[\x00-\x1f\x7f]")
+_RETRY_KEY_MAX = 200
+UNSAFE_CLIENT_RETRY_REASON = (
+    "原任务带有无法安全重放的客户端标识，已禁止重试，避免落入空作用域或泄露凭据。"
+)
+
+
+def normalize_client_id(raw: Any) -> str:
+    """校验可放入 X-Client-Id 的客户端标识。
+
+    合法 64 位十六进制（含大小写、SHA-256 形态）按原文档视为普通 client_id。
+    只根据传入的客户端字段本身判断，不读取 key_hash、API Key 或其他凭据字段。
+    """
+    value = str(raw or "").strip()
+    if not value or len(value) > 128:
+        return ""
+    if _CLIENT_ID_CONTROL.search(value):
+        return ""
+    low = value.lower()
+    if low.startswith(("pgk-", "bearer ", "sk-", "api-key ", "authorization ")):
+        return ""
+    if "..." in value and low.startswith("pgk"):
+        return ""
+    return value
+
+
+def inspect_client_id(raw: Any) -> tuple[str, str]:
+    """返回 (可透传标识, 状态)。状态为 missing / ok / unsafe。"""
+    value = str(raw or "").strip()
+    if not value:
+        return "", "missing"
+    safe = normalize_client_id(value)
+    if safe:
+        return safe, "ok"
+    return "", "unsafe"
+
+
+def explicit_client_id_raw(task: dict[str, Any] | None) -> str:
+    """只从任务或快照上的明确 client_id 字段读取，不回退到凭据字段。"""
+    if not isinstance(task, dict):
+        return ""
+    raw = str(task.get("client_id") or "").strip()
+    if raw:
+        return raw
+    snapshot = task.get("request_snapshot")
+    if isinstance(snapshot, dict):
+        return str(snapshot.get("client_id") or "").strip()
+    return ""
+
+
+def resolve_task_client_id(task: dict[str, Any] | None) -> tuple[str, bool]:
+    """解析任务原客户端标识。返回 (可透传值, 是否存在但不可安全重放)。"""
+    safe, status = inspect_client_id(explicit_client_id_raw(task))
+    return safe, status == "unsafe"
+
+
+def build_retry_idempotency_key(task_id: Any) -> str:
+    """生成与前端默认规则一致的稳定重试幂等键：retry:<原任务ID>。"""
+    tid = str(task_id or "").strip()
+    if not tid or _CLIENT_ID_CONTROL.search(tid):
+        return ""
+    key = f"retry:{tid}"
+    if len(key) > _RETRY_KEY_MAX:
+        return ""
+    return key
+
+
+def _retry_preview_identity(
+    task: dict[str, Any],
+    client_id: str,
+    interrupted: bool,
+    outcome_unknown: bool,
+) -> dict[str, Any]:
+    task_id = str(task.get("id") or "")
+    return {
+        "task_id": task_id,
+        "client_id": client_id,
+        "interrupted": interrupted,
+        "outcome_unknown": outcome_unknown,
+        "idempotency_key": build_retry_idempotency_key(task_id),
+    }
+
+
+def prepare_snapshot_for_storage(
+    snapshot: dict[str, Any] | None,
+    *,
+    client_id: str = "",
+) -> dict[str, Any] | None:
+    """统一内存与落盘快照：超过 32768 UTF-8 字节时只保留不可重试标记，不截断重放。"""
+    if not isinstance(snapshot, dict) or not snapshot:
+        return None
+    prepared = dict(snapshot)
+    raw_cid = str(client_id or prepared.get("client_id") or "").strip()
+    cid, cid_status = inspect_client_id(raw_cid)
+    if cid:
+        prepared["client_id"] = cid
+    elif cid_status == "unsafe":
+        # 快照不落盘凭据形态标识；任务列保留原始 client_id 供重试阻断。
+        prepared.pop("client_id", None)
+    elif "client_id" in prepared and not str(prepared.get("client_id") or "").strip():
+        prepared.pop("client_id", None)
+    if snapshot_utf8_size(prepared) <= SNAPSHOT_MAX_UTF8_BYTES:
+        return prepared
+    stub = {
+        "version": int(prepared.get("version") or 1),
+        "endpoint": str(prepared.get("endpoint") or ""),
+        "kind": str(prepared.get("kind") or ""),
+        "requested_model": str(prepared.get("requested_model") or ""),
+        "resolved_model": str(prepared.get("resolved_model") or ""),
+        "resolved_service": str(prepared.get("resolved_service") or ""),
+        "params": {},
+        "omitted_fields": [
+            {
+                "field": "request_snapshot",
+                "count": 1,
+                "reason": SNAPSHOT_TOO_LARGE_REASON,
+            }
+        ],
+        "replayable": False,
+        "unrecoverable_reasons": [SNAPSHOT_TOO_LARGE_REASON],
+        "snapshot_truncated": False,
+    }
+    if cid:
+        stub["client_id"] = cid
+    return stub
+
+
+def is_restart_interrupted(task: dict[str, Any]) -> bool:
+    status = str(task.get("status") or "").strip().lower()
+    error = str(task.get("error") or "")
+    return status == "failed" and RESTART_INTERRUPT_MARK in error
+
+
+def task_dispatch_boundary(task: dict[str, Any] | None) -> str:
+    if not isinstance(task, dict):
+        return ""
+    return v1_task_store.normalize_dispatch_boundary(task.get("dispatch_boundary"))
+
+
+def classify_task_outcome(task: dict[str, Any] | None) -> dict[str, bool]:
+    """公开查询与历史详情共用的纯判定。
+
+    仅当明确重启中断，且持久化边界证明尚未派发、文案也不与未知/超时矛盾时，
+    才判定未提交上游。缺证据、冲突证据或超时不得靠文案判为安全。
+    """
+    empty = {"interrupted": False, "outcome_unknown": False, "undispatched": False}
+    if not isinstance(task, dict):
+        return empty
+    status = str(task.get("status") or "").strip().lower()
+    error = str(task.get("error") or "")
+    interrupted = status == "failed" and RESTART_INTERRUPT_MARK in error
+    boundary = task_dispatch_boundary(task)
+    text_claims_undispatched = "未提交上游" in error
+    text_claims_unknown = any(mark in error for mark in ("超时", "结果未知"))
+    undispatched = (
+        interrupted
+        and boundary == v1_task_store.DISPATCH_QUEUED
+        and not text_claims_unknown
+    )
+    if status != "failed":
+        outcome_unknown = False
+    elif undispatched:
+        outcome_unknown = False
+    elif interrupted or text_claims_unknown or RESTART_INTERRUPT_MARK in error:
+        outcome_unknown = True
+    elif text_claims_undispatched:
+        # 旧记录或冲突记录即使带“未提交上游”文案，也不得判为安全。
+        outcome_unknown = True
+    else:
+        outcome_unknown = False
+    return {
+        "interrupted": interrupted,
+        "outcome_unknown": outcome_unknown,
+        "undispatched": undispatched,
+    }
+
+
+def task_outcome_unknown(task: dict[str, Any] | None) -> bool:
+    return bool(classify_task_outcome(task)["outcome_unknown"])
+
+
 def resolve_log_target(task: dict[str, Any]) -> dict[str, Any]:
     """将任务所属服务映射到控制台底部日志 Tab，并给出推荐过滤关键字。"""
     raw_service = str(task.get("service") or "").strip().lower()
@@ -356,15 +592,29 @@ def build_retry_preview(task: dict[str, Any]) -> dict[str, Any]:
     missing_fields: list[dict[str, Any]] = []
     warnings: list[str] = [RETRY_COST_WARNING]
 
+    outcome = classify_task_outcome(task)
+    interrupted = outcome["interrupted"]
+    outcome_unknown = outcome["outcome_unknown"]
+    task_id = str(task.get("id") or "")
+    client_id, client_unsafe = resolve_task_client_id(task)
+
     if status == "cancelled":
         warnings.append(CANCEL_REFUND_NOTICE)
-    elif status == "failed" and any(x in str(task.get("error")) for x in ("超时", "结果未知", "任务中断")):
+    elif outcome["undispatched"]:
+        warnings.append(RESTART_UNDISPATCHED_WARNING)
+    elif interrupted:
+        warnings.append(RESTART_INTERRUPT_WARNING)
+        warnings.append("本地未能确认上游结果，请先确认原任务未生成，避免重复扣费。")
+        warnings.append("在原实例、原账号和原任务未核实前，系统不会自动查询或重发；请勿重复提交。")
+    elif outcome_unknown:
         warnings.append("本地未能确认上游结果，请先确认原任务未生成，避免重复扣费。")
     elif status in ("queued", "processing"):
         warnings.append("原任务目前仍在进行中，继续重试会并行创建一个新任务，可能导致重复消耗额度。")
 
     if not endpoint:
         blocking_reasons.append(f"未知或不支持重试的任务类型：{kind or 'unknown'}")
+    if client_unsafe:
+        blocking_reasons.append(UNSAFE_CLIENT_RETRY_REASON)
 
     preview_params: dict[str, Any] = {}
     if not isinstance(snapshot, dict) or not snapshot:
@@ -388,6 +638,7 @@ def build_retry_preview(task: dict[str, Any]) -> dict[str, Any]:
             "cost_warning": RETRY_COST_WARNING,
             "cancel_refund_warning": CANCEL_REFUND_NOTICE,
             "warnings": warnings,
+            **_retry_preview_identity(task, client_id, interrupted, outcome_unknown),
         }
 
     raw_params = snapshot.get("params")
@@ -427,13 +678,14 @@ def build_retry_preview(task: dict[str, Any]) -> dict[str, Any]:
             for u in preview_params[media_key]:
                 ok_u, why_u = _classify_media_ref(str(u))
                 if not ok_u:
-                    blocking_reasons.append(f"参数 {media_key} 校验未通过：{why_u}")
+                    blocking_reasons.append(f"参数 {media_key} 校验未通过：{why_u}。请重新选择素材。")
                     break
     for single_media_key in ("first_frame", "last_frame", "reference_audio"):
         if preview_params.get(single_media_key):
             ok_u, why_u = _classify_media_ref(str(preview_params[single_media_key]))
             if not ok_u:
-                blocking_reasons.append(f"参数 {single_media_key} 校验未通过：{why_u}")
+                blocking_reasons.append(f"参数 {single_media_key} 校验未通过：{why_u}。请重新选择素材。")
+    _redact_local_media_preview(preview_params)
 
     if str(preview_params.get("model") or "").startswith("auto/"):
         warnings.append("该任务使用智能路由别名（auto/*），重试时将按当前健康状态自动选择可用节点。")
@@ -450,6 +702,7 @@ def build_retry_preview(task: dict[str, Any]) -> dict[str, Any]:
         "cost_warning": RETRY_COST_WARNING,
         "cancel_refund_warning": CANCEL_REFUND_NOTICE,
         "warnings": warnings,
+        **_retry_preview_identity(task, client_id, interrupted, outcome_unknown),
     }
 
 
@@ -553,8 +806,26 @@ def format_task_detail(task: dict[str, Any]) -> dict[str, Any]:
         "media_summary": _summarize_output_media(task.get("media")),
         "log_target": resolve_log_target(task),
         "cancel_notice": CANCEL_REFUND_NOTICE if status == "cancelled" else "",
+        "client_id": resolve_task_client_id(task)[0],
+        "interrupted": classify_task_outcome(task)["interrupted"],
+        "outcome_unknown": classify_task_outcome(task)["outcome_unknown"],
         "retry_preview": build_retry_preview(task),
     }
+    try:
+        from core.v1_gateway import recovery_feedback_for_task
+
+        detail.update(recovery_feedback_for_task(task))
+    except Exception:
+        detail.update(
+            {
+                "recovery_state": "",
+                "recovery_reason": "",
+                "recovery_action": "",
+                "pending_confirmation": bool(detail.get("outcome_unknown")),
+                "can_recover_query": False,
+                "can_auto_resubmit": False,
+            }
+        )
     return detail
 
 

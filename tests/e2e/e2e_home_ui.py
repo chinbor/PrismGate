@@ -233,8 +233,8 @@ def _build_handler(state: _MockHomeState):
             if path in ("/", "/index.html"):
                 self._send_bytes(200, (UI_DIR / "index.html").read_bytes(), "text/html; charset=utf-8")
                 return
-            if path in ("/style.css", "/app.js", "/history.css", "/history.js",
-                        "/access.css", "/access.js", "/model_details.css", "/model_details.js"):
+            if path in ("/style.css", "/app.js", "/nav.js", "/history.css", "/history.js",
+                        "/access.css", "/access.js", "/model_details.css", "/model_details.js", "/ops.js"):
                 mime = "text/css" if path.endswith(".css") else "application/javascript"
                 self._send_bytes(200, (UI_DIR / path[1:]).read_bytes(), mime + "; charset=utf-8")
                 return
@@ -746,7 +746,7 @@ class HomeBatch2PlaywrightE2ETests(unittest.TestCase):
                     self.assertEqual(layout["stopAriaLabel"], "停止 AIStudio2API")
                     self.assertTrue(layout["stopVisible"])
                     self.assertEqual(layout["topPrimaryIds"], ["btnV1Gateway"])
-                    self.assertGreaterEqual(len(layout["topIcons"]), 6)
+                    self.assertGreaterEqual(len(layout["topIcons"]), 3)
 
                     # 摘要标注检查
                     self.assertEqual(page.locator("#kpiModels").inner_text().strip(), "121 个")
@@ -831,6 +831,58 @@ class HomeBatch2PlaywrightE2ETests(unittest.TestCase):
             final_log = page.locator("#embeddedLogContent").inner_text()
             self.assertIn("flow2api LOG LINE", final_log)
             self.assertNotIn("aistudio2api LOG LINE", final_log)
+        finally:
+            ctx.close()
+
+    def test_06_disabled_quota_unknown_and_grok_console_hidden(self):
+        self.state.reset()
+        with self.state.lock:
+            self.state.services.append({
+                "id": "grok2api",
+                "name": "Grok2API",
+                "desc": "Grok Web/Build/Console 独立账号网关",
+                "port": 8010,
+                "admin_url": "http://127.0.0.1:8010/",
+                "running": True,
+                "user_stopped": False,
+                "pid": 1007,
+                "mem_mb": 22.0,
+                "autostart": False,
+                "watchdog_restarts": 0,
+                "account": {
+                    "state": "ok",
+                    "summary": "2/2 个账号就绪 · Web 1/1 · Build 1/1 · Console 1/1",
+                    "detail": "Console 渠道",
+                },
+            })
+            for s in self.state.services:
+                if s["id"] == "vids2api":
+                    s["account"] = {
+                        "state": "warn",
+                        "summary": "0/1 可用 · 账号已停用",
+                        "per_account": {
+                            "off@example.test": {"state": "err", "label": "已停用", "reason": "disabled"},
+                        },
+                    }
+                elif s["id"] == "flow2api":
+                    s["account"] = {
+                        "state": "warn",
+                        "summary": "1/1 在线 · 含配额告警",
+                        "per_account": {
+                            "quota@example.test": {"state": "warn", "label": "配额耗尽", "reason": "quota_exhausted"},
+                        },
+                    }
+        ctx, page = self._new_page()
+        try:
+            page.wait_for_selector("#btnIssuesPill:not([hidden])")
+            page.click("#btnIssuesPill")
+            issues_txt = page.locator("#issuesList").inner_text()
+            self.assertNotIn("凭据异常", issues_txt)
+            self.assertIn("账号已停用", issues_txt)
+            self.assertIn("配额不足", issues_txt)
+            grok_txt = page.locator("tr[data-service-id='grok2api']").inner_text()
+            self.assertNotIn("Console", grok_txt)
+            self.assertIn("Web", grok_txt)
         finally:
             ctx.close()
 

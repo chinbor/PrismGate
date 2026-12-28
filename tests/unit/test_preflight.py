@@ -19,6 +19,10 @@ class PreflightTests(unittest.TestCase):
             self.assertEqual(res["mode"], "bundled_embed")
             self.assertEqual(res["path"], bundled_py)
 
+            skipped = preflight.resolve_python_runtime(td, gw_dir, preflight.FLOW_STARTUP_IMPORTS)
+            self.assertNotEqual(skipped["path"], bundled_py)
+            self.assertFalse(preflight.python_meets_runtime(bundled_py, preflight.VIDS_STARTUP_IMPORTS))
+
             gw_py = os.path.join(gw_dir, ".venv", "Scripts", "python.exe")
             os.makedirs(os.path.dirname(gw_py), exist_ok=True)
             with open(gw_py, "wb") as f:
@@ -60,7 +64,8 @@ class PreflightTests(unittest.TestCase):
                 {"id": "muse2api", "name": "Muse2API", "port": 18610},
             ]
             with mock.patch.object(preflight, "_find_browser_path", return_value=("Google Chrome", "C:\\chrome.exe")), \
-                 mock.patch.object(preflight, "_tcp_reachable", return_value=True):
+                 mock.patch.object(preflight, "_tcp_reachable", return_value=True), \
+                 mock.patch.object(preflight, "python_meets_runtime", return_value=True):
                 result = preflight.run_preflight_checks(
                     app_dir=td,
                     services=services,

@@ -5,6 +5,7 @@ import threading
 import time
 from http.cookies import CookieError, SimpleCookie
 
+from core import account_probe
 from core.model_catalog import invalidate_models_cache
 
 
@@ -118,7 +119,16 @@ class GrokAdminSessions:
         if action == "list":
             fields = (
                 "id", "label", "provider", "providers", "web_id", "build_id", "status", "enabled",
-                "quota", "quota_lines", "web_quota", "build_quota", "plan", "needs_reauth", "has_profile", "browser_open", "web_ready", "build_ready",
+                "quota", "quota_lines", "web_quota", "build_quota", "plan", "needs_reauth",
+                "has_profile", "browser_open", "web_ready", "build_ready",
+                "web_status", "build_status", "web_enabled", "build_enabled",
+                "web_needs_reauth", "build_needs_reauth",
+                "web_refreshable", "build_refreshable",
+                "web_refresh_due_at", "build_refresh_due_at",
+                "web_expires_at", "build_expires_at",
+                "web_cooldown_until", "build_cooldown_until",
+                "web_error", "build_error",
+                "last_heal_at", "last_heal_status", "last_heal_message",
             )
             data["accounts"] = [{k: row[k] for k in fields if k in row} for row in result.get("accounts", [])]
             for key in ("channels", "build_enabled", "key_allows", "by_channel"):
@@ -169,4 +179,5 @@ class GrokAdminSessions:
                     data[key] = result.get(key)
         if action in {"toggle", "refresh", "import", "enable-build", "web-login-poll", "build-sync", "delete"} or data.get("status") in {"succeeded", "syncFailed"}:
             invalidate_models_cache("grok2api")
+            account_probe.invalidate_tier_capabilities_cache()
         return reply(200, data, new_cookie)

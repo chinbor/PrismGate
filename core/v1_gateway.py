@@ -40,7 +40,7 @@ from contextlib import nullcontext
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
-from core import account_probe, asset_store, colab_studio, colab_voice_clone, config as gm_config, model_catalog, model_health, model_tester, task_history, v1_task_store
+from core import account_probe, api_keys, asset_store, colab_studio, colab_voice_clone, config as gm_config, model_catalog, model_health, model_tester, muse_receipt_recovery, task_history, v1_http_security, v1_task_store
 
 # 按上游网关粒度的并发保护（如 flow2api 浏览器打码队列偏串行，限制为 1 并发自动排队）
 _GATEWAY_SEMAPHORES: dict[str, threading.Semaphore] = {
@@ -75,6 +75,7 @@ def _init_task_db() -> None:
             warm_route_metrics_from_db(_TASK_DB_PATH, days=7)
         except Exception:
             pass
+        _annotate_receipts_pending_confirmation()
 
 
 _DB_HEALTH = {"ready": False, "errors": 0}
@@ -96,18 +97,183 @@ def _db_error(exc):
     logging.error("任务数据库异常 (%s)，请检查磁盘空间和目录权限", type(exc).__name__)
 
 
-def _offload_large_media(task: dict[str, Any]) -> None:
-    """将超过 256KB 的内联 data URL 自动落盘至 data/assets/ 并替换为可访问的相对路径。"""
-    raw_media = task.get("media")
-    if not isinstance(raw_media, dict):
-        return
+_PUBLIC_BASE_URL_GETTER: Callable[[], str] | None = None
+
+
+def set_public_base_url_getter(fn: Callable[[], str] | None) -> None:
+    global _PUBLIC_BASE_URL_GETTER
+    _PUBLIC_BASE_URL_GETTER = fn
+
+
+def _resolve_public_base_url(override: str = "") -> str:
+    norm_override = v1_http_security.normalize_public_base_url(override)
+    if norm_override:
+        return norm_override
+    getter = _PUBLIC_BASE_URL_GETTER
+    if getter is not None:
+        try:
+            got = v1_http_security.normalize_public_base_url(getter())
+            if got:
+                return got
+        except Exception:
+            pass
+    return v1_http_security.resolve_public_base_url()
+
+
+_CANONICAL_ASSET_REF_RE = re.compile(r"^/v1/assets/[0-9a-f]{32}$")
+_IMAGE_REUSE_PROTOCOLS = frozenset({"chat_completions", "gemini_native", "openai_images", "grok_media"})
+# 仅列入适配器会把完整图片字节/data URI 发给上游的视频协议。Colab、别名与未验证协议一律拒绝。
+_VIDEO_IMAGE_REUSE_PROTOCOLS = frozenset({"chat_completions", "openai_videos", "grok_media", "vids_media"})
+_REUSE_IMAGE_MAX_BYTES = 10 * 1024 * 1024
+_REUSE_IMAGE_TOTAL_MAX_BYTES = 20 * 1024 * 1024
+_REUSE_REJECT_MESSAGE = "本机图片素材当前无法按已验证主体安全复用，请重新选择素材"
+_FRAME_ROLE_REJECT_MESSAGE = "首尾帧参数不受支持或与参考图冲突，请改用受支持模型的 first_frame/last_frame，或仅使用 images"
+_AUDIO_REUSE_REJECT_MESSAGE = "本机音频素材当前无法按已验证主体安全复用，请重新选择素材"
+# 仅显式 Colab 入口可把本机参考音频完整传到执行层。supports_audio 只表示输出能力。
+_AUDIO_REUSE_TASK_LIMITS = {
+    ("audio", "colab/stem-split"): 30 * 1024 * 1024,
+    ("video", "colab/talking-sonic"): 25 * 1024 * 1024,
+    ("video", "colab/talking-minimax-h3"): 25 * 1024 * 1024,
+}
+_AUDIO_REUSE_SPEECH_MODEL = "colab/voice-clone"
+_AUDIO_REUSE_SPEECH_MAX_BYTES = 15 * 1024 * 1024
+_AUDIO_FIELD_CONFLICT_MESSAGE = "reference_audio 与 audio 同时提供且涉及本机素材，请只保留一个参考音频字段"
+
+
+def _task_assets_dir() -> str:
     assets_dir = os.path.join(os.path.dirname(os.path.abspath(_TASK_DB_PATH)), "..", "assets")
     if os.path.basename(os.path.dirname(os.path.abspath(_TASK_DB_PATH))) != "databases":
         assets_dir = os.path.join(os.path.dirname(os.path.abspath(_TASK_DB_PATH)), "assets")
+    return assets_dir
+
+
+def _is_canonical_asset_ref(raw: Any) -> bool:
+    return bool(_CANONICAL_ASSET_REF_RE.fullmatch(str(raw or "").strip()))
+
+
+def _payload_audio_fields(payload: dict[str, Any]) -> tuple[str, str]:
+    ref = str((payload or {}).get("reference_audio") or "").strip()
+    alias = str((payload or {}).get("audio") or "").strip()
+    return ref, alias
+
+
+def _reject_ambiguous_local_audio_fields(payload: dict[str, Any]) -> None:
+    """双字段都非空且任一涉及本机引用时，禁止静默丢掉其中一个。"""
+    if not isinstance(payload, dict):
+        return
+    ref, alias = _payload_audio_fields(payload)
+    if not ref or not alias:
+        return
+    bases = [_resolve_public_base_url()]
+    if v1_http_security.is_manager_local_asset_ref(ref, bases) or v1_http_security.is_manager_local_asset_ref(alias, bases):
+        raise V1Error(400, _AUDIO_FIELD_CONFLICT_MESSAGE)
+
+
+def _resolved_reference_audio(payload: dict[str, Any]) -> str:
+    ref, alias = _payload_audio_fields(payload)
+    return ref or alias
+
+
+def _audio_reuse_task_max_bytes(
+    kind: str,
+    candidates: list[tuple[str, str, dict[str, Any]]],
+    *,
+    is_alias: bool,
+) -> int | None:
+    """只有单一显式 Colab 候选、且该入口会把参考音频字节交给执行层时才返回上限。"""
+    if is_alias or len(candidates) != 1:
+        return None
+    service_id, model, _meta = candidates[0]
+    if str(service_id or "").strip() != "colab":
+        return None
+    return _AUDIO_REUSE_TASK_LIMITS.get((str(kind or "").strip(), str(model or "").strip().lower()))
+
+
+def _primary_media_protocol(service_id: str, meta: dict[str, Any]) -> str:
+    protocols = [str(item).strip() for item in (meta.get("protocols") or []) if str(item).strip()]
+    protocol = protocols[0] if protocols else ""
+    if service_id == "grok2api" or protocol == "grok_media":
+        return "grok_media"
+    return protocol
+
+
+def _candidate_forwards_image_refs(service_id: str, meta: dict[str, Any]) -> bool:
+    if str(meta.get("category") or "") != "image":
+        return False
+    if not bool(meta.get("supports_images")) and int(meta.get("max_images") or 0) <= 0:
+        return False
+    if int(meta.get("max_images") or 0) <= 0:
+        return False
+    return _primary_media_protocol(service_id, meta) in _IMAGE_REUSE_PROTOCOLS
+
+
+def _candidate_forwards_video_image_refs(service_id: str, meta: dict[str, Any]) -> bool:
+    if str(service_id or "") == "colab":
+        return False
+    if str(meta.get("category") or "") != "video":
+        return False
+    if int(meta.get("max_images") or 0) <= 0:
+        return False
+    if meta.get("requires_video_id"):
+        return False
+    return _primary_media_protocol(service_id, meta) in _VIDEO_IMAGE_REUSE_PROTOCOLS
+
+
+def _candidate_supports_first_last_frame(service_id: str, meta: dict[str, Any]) -> bool:
+    """首尾帧位置语义只认目录显式声明，不从 max_images 或协议名推导。"""
+    if str(service_id or "") != "flow2api":
+        return False
+    if str(meta.get("category") or "") != "video":
+        return False
+    return bool(meta.get("supports_first_last_frame"))
+
+
+def _video_frame_field_values(payload: dict[str, Any], field: str) -> list[str]:
+    return [item for item in _iter_payload_field_strings(payload.get(field)) if item]
+
+
+def _reject_video_frame_role_request(
+    payload: dict[str, Any],
+    *,
+    kind: str,
+    meta: dict[str, Any],
+    candidates: list[tuple[str, str, dict[str, Any]]] | None = None,
+    is_alias: bool = False,
+    service_id: str = "",
+) -> None:
+    """在归一化前拒绝仅尾帧、首尾与 images 混用、字段冲突和不支持角色的请求。"""
+    if kind != "video" or not isinstance(payload, dict):
+        return
+    first_vals = _video_frame_field_values(payload, "first_frame")
+    last_vals = _video_frame_field_values(payload, "last_frame")
+    if not first_vals and not last_vals:
+        return
+    if len(first_vals) > 1 or len(last_vals) > 1:
+        raise V1Error(400, _FRAME_ROLE_REJECT_MESSAGE)
+    if last_vals and not first_vals:
+        raise V1Error(400, _FRAME_ROLE_REJECT_MESSAGE)
+    if _payload_field_has_content(payload.get("images")) or _payload_field_has_content(payload.get("image")):
+        raise V1Error(400, _FRAME_ROLE_REJECT_MESSAGE)
+    if is_alias:
+        raise V1Error(400, _FRAME_ROLE_REJECT_MESSAGE)
+    checked = list(candidates or [])
+    if not checked:
+        checked = [(service_id, str(meta.get("id") or ""), meta)]
+    if not checked or any(not _candidate_supports_first_last_frame(sid, item) for sid, _model, item in checked):
+        raise V1Error(400, _FRAME_ROLE_REJECT_MESSAGE)
+
+
+def _offload_large_media(task: dict[str, Any]) -> None:
+    """将超过 256KB 的内联 data URL 自动落盘至 data/assets/ 并保存受保护媒体逻辑路径。"""
+    raw_media = task.get("media")
+    if not isinstance(raw_media, dict):
+        return
+    assets_dir = _task_assets_dir()
     kind = str(task.get("kind") or "media")
     task_id = str(task.get("id") or "")
     service = str(task.get("service") or "")
     model = str(task.get("model") or "")
+    owner_principal = str(task.get("owner_principal") or "")
     for key in ("images", "videos", "audios"):
         vals = raw_media.get(key)
         if not isinstance(vals, list):
@@ -120,8 +286,9 @@ def _offload_large_media(task: dict[str, Any]) -> None:
                     saved = asset_store.save_data_url_asset(
                         assets_dir, _TASK_DB_PATH, u,
                         kind=kind, task_id=task_id, service=service, model=model,
+                        owner_principal=owner_principal,
                     )
-                    new_vals.append(f"/api/v1-gateway/assets/{saved['id']}")
+                    new_vals.append(f"/v1/assets/{saved['id']}")
                     changed = True
                     continue
                 except Exception as exc:
@@ -145,6 +312,477 @@ def _persist_task(task: dict[str, Any]) -> bool:
         if task["id"] in _TASKS:
             _DIRTY[task["id"]] = task
         return False
+
+
+def _persist_receipt_from_adapter(raw: dict[str, Any]) -> None:
+    """适配器在首次轮询前回调。落盘失败不得改发第二次生成。"""
+    try:
+        v1_task_store.persist_upstream_receipt(_TASK_DB_PATH, raw)
+    except Exception as exc:
+        logging.warning("上游回执落盘失败 (%s)", type(exc).__name__)
+
+
+def _bind_receipt_from_adapter(raw: dict[str, Any]) -> None:
+    """补写实例/账户绑定。失败不得改发第二次生成。"""
+    try:
+        v1_task_store.bind_upstream_receipt(
+            _TASK_DB_PATH,
+            str(raw.get("local_task_id") or ""),
+            int(raw.get("attempt_index") or 0),
+            instance_id=str(raw.get("instance_id") or ""),
+            account_id=str(raw.get("account_id") or ""),
+        )
+    except Exception as exc:
+        logging.warning("上游回执绑定失败 (%s)", type(exc).__name__)
+
+
+_RECOVERY_LOCK = threading.Lock()
+_RECOVERY_INFLIGHT: set[str] = set()
+_RECOVERY_CONTEXT: dict[str, Any] = {"services": None, "get_api_key": None}
+
+
+def set_recovery_context(
+    services_getter: Callable[[], list[dict[str, Any]]] | None,
+    get_api_key: Callable[[str], str] | None,
+) -> None:
+    _RECOVERY_CONTEXT["services"] = services_getter
+    _RECOVERY_CONTEXT["get_api_key"] = get_api_key
+
+
+def _latest_receipt_for_task(task_id: str) -> dict[str, Any] | None:
+    try:
+        receipts = v1_task_store.get_receipts_for_task(_TASK_DB_PATH, task_id)
+    except Exception:
+        return None
+    return receipts[-1] if receipts else None
+
+
+def recovery_feedback_for_task(task: dict[str, Any] | None) -> dict[str, Any]:
+    """给公开查询和历史详情的可操作恢复状态。不访问网络。"""
+    empty = {
+        "recovery_state": "",
+        "recovery_reason": "",
+        "recovery_action": "",
+        "pending_confirmation": False,
+        "can_recover_query": False,
+        "can_auto_resubmit": False,
+    }
+    if not isinstance(task, dict):
+        return empty
+    status = str(task.get("status") or "")
+    error = str(task.get("error") or "")
+    if status == "cancelled":
+        return {
+            **empty,
+            "recovery_state": "terminated",
+            "recovery_reason": v1_task_store.RECEIPT_TERMINATED_SKIP_ERROR,
+            "recovery_action": "本地任务已终止，不会恢复或重发。",
+        }
+    if status != "failed" or v1_task_store.RESTART_INTERRUPT_PREFIX not in error:
+        return empty
+    if "未提交上游" in error:
+        return {
+            **empty,
+            "recovery_state": "undispatched",
+            "recovery_reason": error,
+            "recovery_action": "排队中断且未提交上游。如需重新生成，请手动确认后提交，系统不会自动重发。",
+        }
+    receipt = _latest_receipt_for_task(str(task.get("id") or ""))
+    state = str((receipt or {}).get("recovery_state") or "")
+    reason = str((receipt or {}).get("recovery_reason") or error)
+    pending = True
+    action = "请核对原实例、原账号和原任务。任何不确定都保持待确认，系统不会自动重发。"
+    can_query = bool(receipt and v1_task_store.receipt_has_recovery_bindings(receipt))
+    if state == "recovered":
+        pending = False
+        can_query = False
+        action = "已按原回执只读核对完成，未重新生成。"
+    elif state == "upstream_failed":
+        pending = False
+        can_query = False
+        action = "已确认上游失败。系统不会自动重发。"
+    elif state == "account_changed":
+        action = "账户绑定发生变更，结果待确认。不要猜测账户，也不要重新提交。"
+        can_query = False
+    elif not receipt:
+        action = "没有可核实回执，结果待确认。请人工核对上游，系统不会自动查询或重发。"
+        can_query = False
+    elif not v1_task_store.receipt_has_recovery_bindings(receipt):
+        action = "回执缺少同实例、同账户或同任务绑定，禁止自动查询。结果待确认，不要重新提交。"
+        can_query = False
+    elif state == "upstream_pending":
+        action = "上游仍在处理。可稍后再次只读核对，不要重新提交。"
+    elif state in ("instance_mismatch", "account_mismatch", "unreachable", "binding_incomplete"):
+        action = "当前无法确认原上下文。请恢复原实例和原账号后再核对，不要换号查询或重发。"
+    return {
+        "recovery_state": state or "pending_confirmation",
+        "recovery_reason": reason,
+        "recovery_action": action,
+        "pending_confirmation": pending,
+        "can_recover_query": can_query,
+        "can_auto_resubmit": False,
+    }
+
+
+def _annotate_receipts_pending_confirmation() -> None:
+    """有合法回执的重启中断任务保持未知并写明待确认。不访问网络。"""
+    try:
+        receipts = v1_task_store.list_latest_receipts(_TASK_DB_PATH)
+    except Exception as exc:
+        _db_error(exc)
+        return
+    for receipt in receipts:
+        local_id = str(receipt.get("local_task_id") or "")
+        with _TASK_LOCK:
+            task = _TASKS.get(local_id)
+        if not isinstance(task, dict):
+            continue
+        status = str(task.get("status") or "")
+        error = str(task.get("error") or "")
+        if status == "cancelled":
+            continue
+        if status != "failed" or v1_task_store.RESTART_INTERRUPT_PREFIX not in error:
+            continue
+        if "未提交上游" in error:
+            continue
+        if str(receipt.get("recovery_state") or "") == "account_changed":
+            task["error"] = v1_task_store.RECEIPT_ACCOUNT_CHANGED_ERROR
+        elif v1_task_store.receipt_has_recovery_bindings(receipt):
+            task["error"] = v1_task_store.RECEIPT_PENDING_CONFIRM_ERROR
+        else:
+            task["error"] = v1_task_store.RECEIPT_BINDING_INCOMPLETE_ERROR
+        task["updated_at"] = time.time()
+        _persist_task(task)
+        try:
+            next_state = (
+                "account_changed"
+                if str(receipt.get("recovery_state") or "") == "account_changed"
+                else "pending_confirmation"
+            )
+            v1_task_store.update_receipt_recovery_state(
+                _TASK_DB_PATH,
+                local_id,
+                int(receipt.get("attempt_index") or 0),
+                next_state,
+                task["error"],
+            )
+        except Exception:
+            pass
+
+
+def _service_by_id(services: list[dict[str, Any]] | None, service_id: str) -> dict[str, Any] | None:
+    for item in services or []:
+        if str(item.get("id") or "") == service_id:
+            return item
+    return None
+
+
+def _snapshot_recovery_task(task: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "id": str(task.get("id") or ""),
+        "status": str(task.get("status") or ""),
+        "error": str(task.get("error") or ""),
+        "updated_at": float(task.get("updated_at") or 0),
+    }
+
+
+def _recovery_task_still_writable(task_id: str, snapshot: dict[str, Any], receipt: dict[str, Any]) -> dict[str, Any] | None:
+    """锁内重验内存与库中的状态、版本和绑定。取消或终态不可写。"""
+    with _TASK_LOCK:
+        current = _TASKS.get(task_id)
+        if not isinstance(current, dict):
+            return None
+        if str(current.get("status") or "") in ("cancelled", "succeeded", "queued", "processing"):
+            return None
+        if str(current.get("status") or "") != str(snapshot.get("status") or ""):
+            return None
+        if str(current.get("error") or "") != str(snapshot.get("error") or ""):
+            return None
+        if abs(float(current.get("updated_at") or 0) - float(snapshot.get("updated_at") or 0)) > 1e-6:
+            return None
+        latest = _latest_receipt_for_task(task_id) or {}
+        if str(latest.get("instance_id") or "") != str(receipt.get("instance_id") or ""):
+            return None
+        if str(latest.get("account_id") or "") != str(receipt.get("account_id") or ""):
+            return None
+        if str(latest.get("upstream_task_id") or "") != str(receipt.get("upstream_task_id") or ""):
+            return None
+        db_row = v1_task_store.get_task_by_id(_TASK_DB_PATH, task_id)
+        if not isinstance(db_row, dict):
+            return None
+        if str(db_row.get("status") or "") != str(snapshot.get("status") or ""):
+            return None
+        if str(db_row.get("error") or "") != str(snapshot.get("error") or ""):
+            return None
+        if abs(float(db_row.get("updated_at") or 0) - float(snapshot.get("updated_at") or 0)) > 1e-6:
+            return None
+        return current
+
+
+def _commit_recovery_write(
+    task_id: str,
+    snapshot: dict[str, Any],
+    receipt: dict[str, Any],
+    *,
+    new_status: str,
+    new_error: str,
+    recovery_state: str,
+    recovery_reason: str,
+    media: dict[str, Any] | None = None,
+    text: str | None = None,
+) -> bool:
+    now = time.time()
+    with _TASK_LOCK:
+        current = _recovery_task_still_writable(task_id, snapshot, receipt)
+        if current is None:
+            return False
+        ok = v1_task_store.compare_and_update_task(
+            _TASK_DB_PATH,
+            task_id,
+            expected_status=str(snapshot.get("status") or ""),
+            expected_updated_at=float(snapshot.get("updated_at") or 0),
+            expected_error=str(snapshot.get("error") or ""),
+            new_status=new_status,
+            new_error=new_error,
+            new_updated_at=now,
+            media=media,
+            text=text,
+        )
+        if not ok:
+            reloaded = v1_task_store.get_task_by_id(_TASK_DB_PATH, task_id)
+            if isinstance(reloaded, dict):
+                _TASKS[task_id] = reloaded
+            return False
+        current["status"] = new_status
+        current["error"] = new_error
+        current["updated_at"] = now
+        if media is not None:
+            current["media"] = media
+        if text is not None:
+            current["text"] = text
+        try:
+            v1_task_store.update_receipt_recovery_state(
+                _TASK_DB_PATH,
+                task_id,
+                int(receipt.get("attempt_index") or 0),
+                recovery_state,
+                recovery_reason,
+            )
+        except Exception:
+            pass
+        return True
+
+
+def _mark_recovery_pending(task: dict[str, Any], receipt: dict[str, Any], state: str, error: str) -> bool:
+    snapshot = _snapshot_recovery_task(task)
+    return _commit_recovery_write(
+        str(task.get("id") or ""),
+        snapshot,
+        receipt,
+        new_status="failed",
+        new_error=error,
+        recovery_state=state,
+        recovery_reason=error,
+    )
+
+
+def reconcile_interrupted_video_receipts(
+    services: list[dict[str, Any]] | None = None,
+    get_api_key: Callable[[str], str] | None = None,
+) -> dict[str, int]:
+    """仅在同实例、同账户、同任务绑定且只读状态接口可用时查询。
+
+    先不带凭据核对 /healthz 实例标识；任何不确定都保留待确认。
+    不 POST、不重发、不下载成片、不改登录。
+    """
+    stats = {"queried": 0, "recovered": 0, "failed": 0, "unknown": 0, "skipped": 0, "query_enabled": 1}
+    if not v1_task_store.RECEIPT_QUERY_ENABLED:
+        stats["query_enabled"] = 0
+        return stats
+    if services is None:
+        getter = _RECOVERY_CONTEXT.get("services")
+        services = getter() if callable(getter) else []
+    if get_api_key is None:
+        get_api_key = _RECOVERY_CONTEXT.get("get_api_key")
+    _init_task_db()
+    try:
+        receipts = v1_task_store.list_latest_receipts(_TASK_DB_PATH)
+    except Exception as exc:
+        _db_error(exc)
+        return stats
+
+    with _RECOVERY_LOCK:
+        for receipt in receipts:
+            local_id = str(receipt.get("local_task_id") or "")
+            if not local_id or local_id in _RECOVERY_INFLIGHT:
+                stats["skipped"] += 1
+                continue
+            with _TASK_LOCK:
+                task = _TASKS.get(local_id)
+            if not isinstance(task, dict):
+                stats["skipped"] += 1
+                continue
+            status = str(task.get("status") or "")
+            error = str(task.get("error") or "")
+            if status in ("cancelled", "succeeded", "queued", "processing"):
+                stats["skipped"] += 1
+                continue
+            if status != "failed" or v1_task_store.RESTART_INTERRUPT_PREFIX not in error:
+                stats["skipped"] += 1
+                continue
+            if "未提交上游" in error:
+                stats["skipped"] += 1
+                continue
+            if str(receipt.get("recovery_state") or "") in ("recovered", "upstream_failed"):
+                stats["skipped"] += 1
+                continue
+            if str(receipt.get("recovery_state") or "") == "account_changed":
+                _mark_recovery_pending(task, receipt, "account_changed", v1_task_store.RECEIPT_ACCOUNT_CHANGED_ERROR)
+                stats["unknown"] += 1
+                continue
+            if str(receipt.get("service") or "") != v1_task_store.RECEIPT_SERVICE_MUSE:
+                stats["skipped"] += 1
+                continue
+            if str(receipt.get("auth_context") or "") != v1_task_store.RECEIPT_AUTH_PRESENT:
+                _mark_recovery_pending(task, receipt, "pending_confirmation", v1_task_store.MISSING_AUTH_INTERRUPT_ERROR)
+                stats["unknown"] += 1
+                continue
+            if not v1_task_store.receipt_has_recovery_bindings(receipt):
+                _mark_recovery_pending(task, receipt, "binding_incomplete", v1_task_store.RECEIPT_BINDING_INCOMPLETE_ERROR)
+                stats["unknown"] += 1
+                continue
+
+            svc = _service_by_id(services, str(receipt.get("service") or ""))
+            port = int((svc or {}).get("port") or 0)
+            if not svc or port <= 0:
+                _mark_recovery_pending(task, receipt, "unreachable", v1_task_store.RECEIPT_UNREACHABLE_ERROR)
+                stats["unknown"] += 1
+                continue
+
+            snapshot = _snapshot_recovery_task(task)
+            _RECOVERY_INFLIGHT.add(local_id)
+            try:
+                probe = muse_receipt_recovery.probe_instance(port)
+                if not probe.get("ok"):
+                    reason = (
+                        v1_task_store.RECEIPT_UNREACHABLE_ERROR
+                        if probe.get("reason") == "unreachable"
+                        else v1_task_store.RECEIPT_INSTANCE_MISMATCH_ERROR
+                    )
+                    state = "unreachable" if probe.get("reason") == "unreachable" else "instance_mismatch"
+                    _mark_recovery_pending(task, receipt, state, reason)
+                    stats["unknown"] += 1
+                    continue
+                if probe.get("instance_id") != receipt.get("instance_id"):
+                    _mark_recovery_pending(
+                        task, receipt, "instance_mismatch", v1_task_store.RECEIPT_INSTANCE_MISMATCH_ERROR
+                    )
+                    stats["unknown"] += 1
+                    continue
+                if not callable(get_api_key):
+                    _mark_recovery_pending(task, receipt, "pending_confirmation", v1_task_store.MISSING_AUTH_INTERRUPT_ERROR)
+                    stats["unknown"] += 1
+                    continue
+                try:
+                    api_key = str(get_api_key(str(receipt.get("service") or "")) or "")
+                except Exception:
+                    api_key = ""
+                if not api_key:
+                    _mark_recovery_pending(task, receipt, "pending_confirmation", v1_task_store.MISSING_AUTH_INTERRUPT_ERROR)
+                    stats["unknown"] += 1
+                    continue
+
+                queried = muse_receipt_recovery.query_readonly_status(
+                    port, str(receipt.get("upstream_task_id") or ""), api_key
+                )
+                stats["queried"] += 1
+                if not queried.get("ok"):
+                    _mark_recovery_pending(task, receipt, "unreachable", v1_task_store.RECEIPT_UNREACHABLE_ERROR)
+                    stats["unknown"] += 1
+                    continue
+                payload = queried.get("payload") if isinstance(queried.get("payload"), dict) else {}
+                mismatch = muse_receipt_recovery.status_matches_receipt(payload, receipt)
+                if mismatch == "account_mismatch":
+                    _mark_recovery_pending(task, receipt, "account_mismatch", v1_task_store.RECEIPT_ACCOUNT_MISMATCH_ERROR)
+                    stats["unknown"] += 1
+                    continue
+                if mismatch:
+                    _mark_recovery_pending(task, receipt, "pending_confirmation", v1_task_store.RECEIPT_STATUS_UNKNOWN_ERROR)
+                    stats["unknown"] += 1
+                    continue
+
+                upstream = muse_receipt_recovery.classify_upstream_status(payload)
+                if upstream == "completed":
+                    url = muse_receipt_recovery.completed_result_url(payload)
+                    if not url:
+                        _mark_recovery_pending(
+                            task,
+                            receipt,
+                            "pending_confirmation",
+                            v1_task_store.RECEIPT_STATUS_UNKNOWN_ERROR,
+                        )
+                        stats["unknown"] += 1
+                        continue
+                    wrote = _commit_recovery_write(
+                        local_id,
+                        snapshot,
+                        receipt,
+                        new_status="succeeded",
+                        new_error="",
+                        recovery_state="recovered",
+                        recovery_reason="readonly_status_completed",
+                        media={"images": [], "videos": [url], "audios": []},
+                        text="已按原回执只读核对上游完成结果，未重新生成、未下载成片",
+                    )
+                    if wrote:
+                        stats["recovered"] += 1
+                    else:
+                        stats["skipped"] += 1
+                    continue
+                if upstream == "restart_unknown":
+                    _mark_recovery_pending(
+                        task,
+                        receipt,
+                        "pending_confirmation",
+                        v1_task_store.RECEIPT_GATEWAY_RESTART_UNKNOWN_ERROR,
+                    )
+                    stats["unknown"] += 1
+                    continue
+                if upstream == "failed":
+                    wrote = _commit_recovery_write(
+                        local_id,
+                        snapshot,
+                        receipt,
+                        new_status="failed",
+                        new_error="已按原回执只读核对：上游任务失败，未重新生成",
+                        recovery_state="upstream_failed",
+                        recovery_reason=str(payload.get("error") or "upstream_failed")[:240],
+                    )
+                    if wrote:
+                        stats["failed"] += 1
+                    else:
+                        stats["skipped"] += 1
+                    continue
+                if upstream == "cancelled":
+                    _mark_recovery_pending(
+                        task,
+                        receipt,
+                        "terminated",
+                        v1_task_store.RECEIPT_TERMINATED_SKIP_ERROR,
+                    )
+                    stats["skipped"] += 1
+                    continue
+                if upstream == "pending":
+                    _mark_recovery_pending(
+                        task, receipt, "upstream_pending", v1_task_store.RECEIPT_UPSTREAM_PENDING_ERROR
+                    )
+                    stats["unknown"] += 1
+                    continue
+                _mark_recovery_pending(task, receipt, "pending_confirmation", v1_task_store.RECEIPT_STATUS_UNKNOWN_ERROR)
+                stats["unknown"] += 1
+            finally:
+                _RECOVERY_INFLIGHT.discard(local_id)
+    return stats
 
 # 异步任务并发上限：避免一次提交几十个任务把下游网关打爆或耗尽本机资源。
 _MAX_CONCURRENT_TASKS = limit("GM_V1_MAX_CONCURRENT", 4)
@@ -567,6 +1205,68 @@ def _is_auto_excluded(model_id: str) -> bool:
     return any(tok in low for tok in _AUTO_EXCLUDED_SUBSTRINGS)
 
 
+def _resolve_model_availability(
+    service_id: str,
+    model_id: str,
+    category: str,
+    tier_caps: dict[str, dict[str, Any]],
+    lifecycle: dict[str, Any],
+    now_wall: float,
+) -> dict[str, Any]:
+    """统一计算单模型订阅门槛、生命周期停用状态与当前可用账号数。
+
+    available_accounts 语义：
+    - int >= 1: 明确有可用账号
+    - 0: 明确零可用
+    - None: 未知或无需账号网关
+    """
+    gw_cap = tier_caps.get(service_id) if isinstance(tier_caps, dict) else None
+    flow_min_tier = account_probe.infer_flow2api_min_tier(model_id) if service_id == "flow2api" else "free"
+    lc_entry = lifecycle.get(f"{service_id}/{model_id}") or {}
+    lc_state = str(lc_entry.get("state") or "")
+    reprobe_after = float(lc_entry.get("reprobe_after") or 0)
+    auto_disabled = lc_state == "auto_disabled" and (reprobe_after == 0 or now_wall < reprobe_after)
+    mid_low = str(model_id or "").strip().lower()
+    full_low = f"{service_id}/{model_id}".lower()
+    is_requires_ultra = (
+        lc_state == "requires_ultra"
+        or flow_min_tier in ("ultra", "tier1p5")
+        or mid_low in _KNOWN_ULTRA_MODELS
+        or full_low in _KNOWN_ULTRA_MODELS
+    )
+    is_requires_pro = is_requires_ultra or (
+        lc_state == "requires_pro"
+        or flow_min_tier == "pro"
+        or mid_low in _KNOWN_PRO_MODELS
+        or full_low in _KNOWN_PRO_MODELS
+    )
+    requires_tier = (
+        "tier1p5"
+        if flow_min_tier == "tier1p5"
+        else ("ultra" if is_requires_ultra else ("pro" if is_requires_pro else "free"))
+    )
+    category_n = str(category or "")
+    if service_id == "vids2api" and category_n.strip().lower() in {"speech", "tts", "audio"}:
+        category_n = "audio"
+    eligible_accounts = account_probe.count_model_accounts(
+        service_id,
+        model_id,
+        gw_cap,
+        category=category_n,
+        requires_pro=is_requires_pro,
+        requires_ultra=is_requires_ultra,
+    )
+    return {
+        "gw_cap": gw_cap or {},
+        "lc_state": lc_state,
+        "auto_disabled": auto_disabled,
+        "requires_ultra": is_requires_ultra,
+        "requires_pro": is_requires_pro,
+        "requires_tier": requires_tier,
+        "available_accounts": eligible_accounts,
+    }
+
+
 def aggregate_models(
     services: list[dict[str, Any]],
     get_api_key: Callable[[str], str],
@@ -589,10 +1289,10 @@ def aggregate_models(
     route_metrics = get_route_metrics()
     seen: set[str] = set()
     published_ids: set[str] = set()
+    published_avail: dict[str, int | None] = {}
     data: list[dict[str, Any]] = []
     for svc in services:
         listing = model_catalog.list_service_models(svc["id"], services, get_api_key)
-        gw_cap = tier_caps.get(svc["id"]) or {}
         for m in listing.get("models") or []:
             mid = m["id"]
             pub = mid if mid not in seen else f"{svc['id']}/{mid}"
@@ -600,40 +1300,23 @@ def aggregate_models(
             if not is_pinned and (_is_model_disabled(svc["id"], mid, pub, disabled) or _is_auto_excluded(mid)):
                 continue
 
-            flow_min_tier = account_probe.infer_flow2api_min_tier(mid) if svc["id"] == "flow2api" else "free"
-            lc_entry = lifecycle.get(f"{svc['id']}/{mid}") or {}
-            lc_state = str(lc_entry.get("state") or "")
-            is_requires_ultra = (
-                lc_state == "requires_ultra"
-                or flow_min_tier in ("ultra", "tier1p5")
-                or mid.lower() in _KNOWN_ULTRA_MODELS
-                or f"{svc['id']}/{mid}".lower() in _KNOWN_ULTRA_MODELS
-            )
-            is_requires_pro = is_requires_ultra or (
-                lc_state == "requires_pro"
-                or flow_min_tier == "pro"
-                or mid.lower() in _KNOWN_PRO_MODELS
-                or f"{svc['id']}/{mid}".lower() in _KNOWN_PRO_MODELS
-            )
-            requires_tier = (
-                "tier1p5"
-                if flow_min_tier == "tier1p5"
-                else ("ultra" if is_requires_ultra else ("pro" if is_requires_pro else "free"))
-            )
-            eligible_accounts = account_probe.count_model_accounts(
+            avail = _resolve_model_availability(
                 svc["id"],
                 mid,
-                gw_cap,
-                category=str(m.get("category") or ""),
-                requires_pro=is_requires_pro,
-                requires_ultra=is_requires_ultra,
+                str(m.get("category") or ""),
+                tier_caps,
+                lifecycle,
+                now_wall,
             )
+            gw_cap = avail["gw_cap"]
+            is_requires_ultra = avail["requires_ultra"]
+            is_requires_pro = avail["requires_pro"]
+            requires_tier = avail["requires_tier"]
+            eligible_accounts = avail["available_accounts"]
 
             if not is_pinned:
-                if lc_state == "auto_disabled":
-                    reprobe_after = float(lc_entry.get("reprobe_after") or 0)
-                    if reprobe_after == 0 or now_wall < reprobe_after:
-                        continue
+                if avail["auto_disabled"]:
+                    continue
                 if is_requires_ultra and gw_cap and not gw_cap.get("has_ultra", False):
                     continue
                 if is_requires_pro and gw_cap and not gw_cap.get("has_pro", False):
@@ -641,7 +1324,13 @@ def aggregate_models(
 
             seen.add(mid)
             published_ids.add(pub)
-            published_ids.add(f"{svc['id']}/{mid}")
+            full_id = f"{svc['id']}/{mid}"
+            published_ids.add(full_id)
+            # 同一裸模型跨多网关时，记录是否存在非零可用候选，避免零可用网关遮蔽其他网关
+            for key_id in (pub, full_id):
+                prev = published_avail.get(key_id)
+                if key_id not in published_avail or prev == 0:
+                    published_avail[key_id] = eligible_accounts
             tags = list(m.get("tags") or [])
             if is_requires_ultra and "需Ultra订阅" not in tags:
                 tags.append("需Ultra订阅")
@@ -682,10 +1371,13 @@ def aggregate_models(
                 }
             )
 
-    # 发布至少命中 1 个已上线模型的 auto/* 场景路由别名（排在最前便于发现）
+    # 发布至少命中 1 个可用模型（排除明确零可用，保留未知/无需账号网关）的 auto/* 场景路由别名
     alias_items: list[dict[str, Any]] = []
     for a in AUTO_ALIASES:
-        active_targets = [t for t in a["targets"] if t in published_ids]
+        active_targets = [
+            t for t in a["targets"]
+            if t in published_ids and published_avail.get(t) != 0
+        ]
         if not active_targets:
             continue
         alias_items.append(
@@ -848,31 +1540,53 @@ def _candidate_score_key(
     return (avail_penalty, h_rank, prio)
 
 
-def resolve_model_candidates(
+def _resolve_model_candidates_detailed(
     model_ref: str,
     services: list[dict[str, Any]],
     get_api_key: Callable[[str], str],
     runtime_cache: dict[str, dict[str, Any]] | None = None,
     strategy: str | None = None,
-) -> list[tuple[str, str, dict[str, Any]]]:
-    """把公开模型引用解析为按策略与健康度排序的候选列表 [(service_id, model_id, meta), ...]。"""
+    tier_caps: dict[str, dict[str, Any]] | None = None,
+) -> tuple[list[tuple[str, str, dict[str, Any]]], list[dict[str, Any]], dict[str, dict[str, Any]]]:
+    """统一的候选路由解析（供实际自动路由与路由预览共用）。
+
+    规则：
+    - 显式路由（colab/* 或 service_id/model_id）直接直达，不因零可用账号拦截；
+    - 自动路由（auto/* 场景别名及跨多网关重名模型）排除明确零可用账号（available_accounts == 0），
+      保留未知或无需账号网关（available_accounts is None），账号恢复后自动重入；
+    - 全部候选均不可用时抛出 V1Error(503, ...)。
+    """
     ref = (model_ref or "").strip()
     if not ref:
         raise V1Error(400, "model is required")
     strat = normalize_routing_strategy(strategy)
 
+    def _load_caps() -> dict[str, dict[str, Any]]:
+        if tier_caps is not None:
+            return tier_caps
+        return account_probe.get_gateway_tier_capabilities(
+            getattr(gm_config, "WORKSPACE_DIR", ""),
+            get_api_key=get_api_key,
+        )
+
     if ref in _AUTO_ALIAS_MAP:
         alias_def = _AUTO_ALIAS_MAP[ref]
         cands_map = _get_model_candidates_map(services, get_api_key)
         health_ledger = model_health.read()
+        lifecycle = model_health.read_lifecycle()
+        _disabled, pinned = _load_model_overrides()
+        eff_caps = _load_caps()
         route_metrics = get_route_metrics()
+        now_wall = time.time()
         collected: list[tuple[tuple[Any, ...], str, str, dict[str, Any]]] = []
+        excluded: list[dict[str, Any]] = []
         seen_pairs: set[tuple[str, str]] = set()
         for prio, target in enumerate(alias_def["targets"]):
             if "/" in target:
                 tsid, _, tmid = target.partition("/")
                 if any(s["id"] == tsid for s in services) and tmid:
-                    pair_list = [(tsid, "")]
+                    listed_pairs = [pair for pair in (cands_map.get(tmid) or []) if pair[0] == tsid]
+                    pair_list = listed_pairs if listed_pairs else [(tsid, "")]
                     real_mid = tmid
                 else:
                     continue
@@ -883,39 +1597,103 @@ def resolve_model_candidates(
                 if (sid, real_mid) in seen_pairs:
                     continue
                 seen_pairs.add((sid, real_mid))
+                meta = model_catalog.classify_model_meta(sid, real_mid, desc)
+                avail = _resolve_model_availability(
+                    sid,
+                    real_mid,
+                    str(meta.get("category") or ""),
+                    eff_caps,
+                    lifecycle,
+                    now_wall,
+                )
+                eligible_accounts = avail["available_accounts"]
+                is_pinned = _in_model_set(sid, real_mid, f"{sid}/{real_mid}", pinned)
+                if not is_pinned and avail["auto_disabled"]:
+                    excluded.append({
+                        "service": sid,
+                        "model": real_mid,
+                        "available_accounts": eligible_accounts,
+                        "exclude_reason": "auto_disabled",
+                        "flags": ["已自动停用"],
+                    })
+                    continue
+                if eligible_accounts == 0:
+                    excluded.append({
+                        "service": sid,
+                        "model": real_mid,
+                        "available_accounts": 0,
+                        "exclude_reason": "zero_accounts",
+                        "flags": ["0可用账号"],
+                    })
+                    continue
                 offline_penalty = 0
                 if runtime_cache is not None and sid in runtime_cache:
                     if not (runtime_cache.get(sid) or {}).get("running"):
                         offline_penalty = 100
                 circuit_penalty = 50 if model_health.is_circuit_open(sid, real_mid) else 0
                 h_rank = _health_rank(sid, real_mid, health_ledger)
-                meta = model_catalog.classify_model_meta(sid, real_mid, desc)
                 metric = route_metrics.get(f"{sid}/{real_mid}")
                 key = _candidate_score_key(strat, offline_penalty, circuit_penalty, h_rank, prio, meta, metric)
                 collected.append((key, sid, real_mid, meta))
         if not collected:
+            zero_cnt = sum(1 for item in excluded if item.get("exclude_reason") == "zero_accounts")
+            if zero_cnt > 0:
+                raise V1Error(503, f"no available target model for alias: {ref} ({zero_cnt} 个候选无可用账号)")
             raise V1Error(503, f"no available target model for alias: {ref}")
         collected.sort(key=lambda x: x[0])
-        return [(sid, real_mid, meta) for _, sid, real_mid, meta in collected]
+        return [(sid, real_mid, meta) for _, sid, real_mid, meta in collected], excluded, eff_caps
 
     if colab_studio.is_colab_model(ref):
         norm_ref = ref.lower()
         meta = next((m for m in colab_studio.list_virtual_models() if m["id"] == norm_ref), {"id": norm_ref, "gateway": "colab"})
-        return [("colab", norm_ref, meta)]
+        return [("colab", norm_ref, meta)], [], (tier_caps if tier_caps is not None else {})
 
     if "/" in ref:
         sid, _, mid = ref.partition("/")
         if any(s["id"] == sid for s in services):
             if not mid:
                 raise V1Error(400, f"invalid model reference: {ref}")
-            return [(sid, mid, model_catalog.classify_model_meta(sid, mid))]
+            eff_caps = tier_caps if tier_caps is not None else {}
+            return [(sid, mid, model_catalog.classify_model_meta(sid, mid))], [], eff_caps
 
     cands = _get_model_candidates_map(services, get_api_key).get(ref)
     if not cands:
         raise V1Error(404, f"unknown model: {ref}")
 
-    health_ledger = model_health.read() if len(cands) > 1 else {}
-    route_metrics = get_route_metrics() if len(cands) > 1 else {}
+    excluded: list[dict[str, Any]] = []
+    eff_caps: dict[str, dict[str, Any]] = tier_caps if tier_caps is not None else {}
+    active_cands = list(cands)
+    if len(cands) > 1:
+        eff_caps = _load_caps()
+        lifecycle = model_health.read_lifecycle()
+        now_wall = time.time()
+        filtered: list[tuple[str, str]] = []
+        for sid, desc in cands:
+            meta = model_catalog.classify_model_meta(sid, ref, desc)
+            avail = _resolve_model_availability(
+                sid,
+                ref,
+                str(meta.get("category") or ""),
+                eff_caps,
+                lifecycle,
+                now_wall,
+            )
+            if avail["available_accounts"] == 0:
+                excluded.append({
+                    "service": sid,
+                    "model": ref,
+                    "available_accounts": 0,
+                    "exclude_reason": "zero_accounts",
+                    "flags": ["0可用账号"],
+                })
+                continue
+            filtered.append((sid, desc))
+        if not filtered:
+            raise V1Error(503, f"no available accounts for model: {ref} ({len(excluded)} 个候选网关无可用账号)")
+        active_cands = filtered
+
+    health_ledger = model_health.read() if len(active_cands) > 1 else {}
+    route_metrics = get_route_metrics() if len(active_cands) > 1 else {}
 
     def _sort_key(item: tuple[int, tuple[str, str]]) -> tuple[Any, ...]:
         orig_idx, (sid, desc) = item
@@ -929,8 +1707,28 @@ def resolve_model_candidates(
         metric = route_metrics.get(f"{sid}/{ref}")
         return _candidate_score_key(strat, offline_penalty, circuit_penalty, h_rank, orig_idx, meta, metric)
 
-    ordered = [pair for _idx, pair in sorted(enumerate(cands), key=_sort_key)]
-    return [(sid, ref, model_catalog.classify_model_meta(sid, ref, desc)) for sid, desc in ordered]
+    ordered = [pair for _idx, pair in sorted(enumerate(active_cands), key=_sort_key)]
+    return [(sid, ref, model_catalog.classify_model_meta(sid, ref, desc)) for sid, desc in ordered], excluded, eff_caps
+
+
+def resolve_model_candidates(
+    model_ref: str,
+    services: list[dict[str, Any]],
+    get_api_key: Callable[[str], str],
+    runtime_cache: dict[str, dict[str, Any]] | None = None,
+    strategy: str | None = None,
+    tier_caps: dict[str, dict[str, Any]] | None = None,
+) -> list[tuple[str, str, dict[str, Any]]]:
+    """把公开模型引用解析为按策略与健康度排序的候选列表 [(service_id, model_id, meta), ...]。"""
+    candidates, _excluded, _caps = _resolve_model_candidates_detailed(
+        model_ref,
+        services,
+        get_api_key,
+        runtime_cache=runtime_cache,
+        strategy=strategy,
+        tier_caps=tier_caps,
+    )
+    return candidates
 
 
 def explain_model_route(
@@ -939,15 +1737,34 @@ def explain_model_route(
     get_api_key: Callable[[str], str],
     strategy: str | None = None,
     runtime_cache: dict[str, dict[str, Any]] | None = None,
+    tier_caps: dict[str, dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    """返回模型路由决策说明及所有候选节点的排序原因。"""
+    """返回模型路由决策说明及所有候选节点的排序与排除原因。"""
     strat = normalize_routing_strategy(strategy)
-    candidates = resolve_model_candidates(model_ref, services, get_api_key, runtime_cache=runtime_cache, strategy=strat)
+    eff_caps_in = (
+        tier_caps
+        if tier_caps is not None
+        else account_probe.get_gateway_tier_capabilities(
+            getattr(gm_config, "WORKSPACE_DIR", ""),
+            get_api_key=get_api_key,
+        )
+    )
+    candidates, excluded, eff_caps = _resolve_model_candidates_detailed(
+        model_ref,
+        services,
+        get_api_key,
+        runtime_cache=runtime_cache,
+        strategy=strat,
+        tier_caps=eff_caps_in,
+    )
     health_ledger = model_health.read()
+    lifecycle = model_health.read_lifecycle()
+    now_wall = time.time()
     route_metrics = get_route_metrics()
     details: list[dict[str, Any]] = []
     skipped_offline = 0
     skipped_circuit = 0
+    excluded_zero_accounts = sum(1 for item in excluded if item.get("exclude_reason") == "zero_accounts")
     for sid, mid, meta in candidates:
         offline = bool(runtime_cache is not None and sid in runtime_cache and not (runtime_cache.get(sid) or {}).get("running"))
         circuit_open = model_health.is_circuit_open(sid, mid)
@@ -958,11 +1775,22 @@ def explain_model_route(
         scopes = health_ledger.get(f"{sid}/{mid}") or {}
         h_summary = model_health.summarize(scopes) if scopes else {"status": "untested", "label": "未测试"}
         metric = route_metrics.get(f"{sid}/{mid}")
+        avail = _resolve_model_availability(
+            sid,
+            mid,
+            str(meta.get("category") or ""),
+            eff_caps,
+            lifecycle,
+            now_wall,
+        )
+        eligible_accounts = avail["available_accounts"]
         flags: list[str] = []
         if offline:
             flags.append("网关离线")
         if circuit_open:
             flags.append("短熔断中")
+        if eligible_accounts == 0:
+            flags.append("0可用账号")
         details.append({
             "service": sid,
             "model": mid,
@@ -971,6 +1799,7 @@ def explain_model_route(
             "cost_label": meta.get("cost_label", "未知"),
             "health_status": h_summary.get("status", "untested"),
             "health_label": h_summary.get("label", "未测试"),
+            "available_accounts": eligible_accounts,
             "offline": offline,
             "circuit_open": circuit_open,
             "metrics": metric,
@@ -978,6 +1807,8 @@ def explain_model_route(
         })
     selected = details[0]
     parts = [f"策略：{_STRATEGY_LABELS.get(strat, strat)}（{strat}）"]
+    if excluded_zero_accounts:
+        parts.append(f"排除 {excluded_zero_accounts} 个无可用账号节点")
     if skipped_offline:
         parts.append(f"降级 {skipped_offline} 个离线节点")
     if skipped_circuit:
@@ -995,6 +1826,7 @@ def explain_model_route(
         "selected": selected,
         "reason": "；".join(parts),
         "candidates": details,
+        "excluded_candidates": excluded,
     }
 
 
@@ -1083,16 +1915,85 @@ def flatten_messages(messages: Any) -> tuple[str, list[str]]:
     return prompt, images
 
 
-def _normalize_images(payload: dict[str, Any]) -> list[str]:
+_UNSUPPORTED_IMAGE_ALIAS_FIELDS = ("reference_image", "reference_images", "image_url")
+_REFERENCE_IMAGE_REJECT_MESSAGE = "聚合接口不支持 reference_image，请改用 images"
+_UNSUPPORTED_IMAGE_ALIAS_REJECT_MESSAGE = "聚合接口不支持该参考图字段，请改用 images"
+
+
+def _payload_field_has_content(raw: Any) -> bool:
+    if raw is None:
+        return False
+    if isinstance(raw, str):
+        return bool(raw.strip())
+    if isinstance(raw, (list, tuple)):
+        return any(_payload_field_has_content(item) for item in raw)
+    if isinstance(raw, dict):
+        return bool(raw)
+    return True
+
+
+def _iter_payload_field_strings(raw: Any) -> list[str]:
+    if raw is None:
+        return []
+    if isinstance(raw, str):
+        text = raw.strip()
+        return [text] if text else []
+    if isinstance(raw, (list, tuple)):
+        out: list[str] = []
+        for item in raw:
+            out.extend(_iter_payload_field_strings(item))
+        return out
+    if isinstance(raw, dict):
+        out = []
+        for key in ("url", "image_url", "reference_image"):
+            if key in raw:
+                out.extend(_iter_payload_field_strings(raw.get(key)))
+        return out
+    text = str(raw).strip()
+    return [text] if text else []
+
+
+def _reject_unsupported_image_alias_fields(payload: dict[str, Any], kind: str) -> None:
+    """聚合层只接受 images/image。未支持别名不得静默丢图后继续生成。"""
+    if not isinstance(payload, dict):
+        return
+    if kind == "image" and _payload_field_has_content(payload.get("reference_image")):
+        raise V1Error(400, _REFERENCE_IMAGE_REJECT_MESSAGE)
+    bases = [_resolve_public_base_url()]
+    for field in _UNSUPPORTED_IMAGE_ALIAS_FIELDS:
+        raw = payload.get(field)
+        if not _payload_field_has_content(raw):
+            continue
+        values = _iter_payload_field_strings(raw)
+        if kind == "image":
+            raise V1Error(400, _UNSUPPORTED_IMAGE_ALIAS_REJECT_MESSAGE if field != "reference_image" else _REFERENCE_IMAGE_REJECT_MESSAGE)
+        if any(v1_http_security.is_manager_local_asset_ref(value, bases) for value in values):
+            raise V1Error(
+                400,
+                f"参数 {field} 含本机受保护素材引用，当前无法在生成时安全解析或授权，请重新选择素材",
+            )
+
+
+def _normalize_images(payload: dict[str, Any], *, kind: str = "") -> list[str]:
+    first_vals = _video_frame_field_values(payload, "first_frame")
+    last_vals = _video_frame_field_values(payload, "last_frame")
+    if kind == "video" and (first_vals or last_vals):
+        # 视频首尾帧只按声明顺序组装，不与 images/image 合并或重排。
+        out: list[str] = []
+        if first_vals:
+            out.append(first_vals[0])
+        if last_vals:
+            out.append(last_vals[0])
+        return out
     imgs = payload.get("images")
     if imgs is None:
         imgs = payload.get("image")
-    out: list[str] = []
+    out = []
     if isinstance(imgs, str) and imgs.strip():
         out.append(imgs.strip())
     elif isinstance(imgs, list):
         out.extend(str(x).strip() for x in imgs if x and str(x).strip())
-    # 支持首尾帧语义参数（first_frame / last_frame）自动组装到 images
+    # 非视频入口仍兼容把首尾帧语义参数组装到 images
     first_f = str(payload.get("first_frame") or "").strip()
     last_f = str(payload.get("last_frame") or "").strip()
     if first_f and first_f not in out:
@@ -1150,10 +2051,45 @@ def normalize_media_params(
     meta: dict[str, Any],
     kind: str,
     is_alias: bool = False,
+    *,
+    allow_image_asset_reuse: bool = False,
+    allow_audio_asset_reuse: bool = False,
+    candidates: list[tuple[str, str, dict[str, Any]]] | None = None,
+    service_id: str = "",
 ) -> dict[str, Any]:
     """统一归一化并前置校验媒体生成参数（兼容 OpenAI 与 BeefTV 参数约定）。"""
+    _reject_unsupported_image_alias_fields(payload, kind)
+    _reject_ambiguous_local_audio_fields(payload)
+    raw_images = _normalize_images(
+        {key: payload.get(key) for key in ("images", "image") if key in payload},
+        kind="",
+    )
+    raw_first = (_video_frame_field_values(payload, "first_frame") or [""])[0]
+    raw_last = (_video_frame_field_values(payload, "last_frame") or [""])[0]
+    _reject_unresolved_local_media_inputs(
+        images=raw_images,
+        source_videos=_normalize_source_videos(payload),
+        reference_audio=_resolved_reference_audio(payload),
+        first_frame=raw_first,
+        last_frame=raw_last,
+        allow_canonical_image_refs=bool(allow_image_asset_reuse and kind in ("image", "video")),
+        allow_canonical_frame_refs=bool(
+            allow_image_asset_reuse
+            and kind == "video"
+            and _candidate_supports_first_last_frame(service_id or (candidates[0][0] if candidates else ""), meta)
+        ),
+        allow_canonical_audio_refs=bool(allow_audio_asset_reuse),
+    )
+    _reject_video_frame_role_request(
+        payload,
+        kind=kind,
+        meta=meta,
+        candidates=candidates,
+        is_alias=is_alias,
+        service_id=service_id,
+    )
     prompt = str(payload.get("prompt") or "").strip()
-    images = _normalize_images(payload)
+    images = _normalize_images(payload, kind=kind)
     source_videos = _normalize_source_videos(payload)
     raw_ar = str(payload.get("aspect_ratio") or payload.get("size") or "").strip()
     aspect_ratio = _normalize_aspect_ratio(raw_ar)
@@ -1171,6 +2107,21 @@ def normalize_media_params(
     except Exception:
         n_val = 1
     n_val = max(1, min(4, n_val))
+
+    _reject_unresolved_local_media_inputs(
+        images=images,
+        source_videos=source_videos,
+        reference_audio=_resolved_reference_audio(payload),
+        first_frame=str(payload.get("first_frame") or "").strip(),
+        last_frame=str(payload.get("last_frame") or "").strip(),
+        allow_canonical_image_refs=bool(allow_image_asset_reuse and kind in ("image", "video")),
+        allow_canonical_frame_refs=bool(
+            allow_image_asset_reuse
+            and kind == "video"
+            and _candidate_supports_first_last_frame(service_id or (candidates[0][0] if candidates else ""), meta)
+        ),
+        allow_canonical_audio_refs=bool(allow_audio_asset_reuse),
+    )
 
     # 前置校验（仅针对非 alias 具体模型或必填项，不合法直接 400 秒回）
     if meta.get("requires_video_id") and not video_media_id:
@@ -1200,7 +2151,7 @@ def normalize_media_params(
         "keep_url": keep_url,
         "n": n_val,
         "max_audios": n_val if kind == "audio" else 0,
-        "reference_audio": str(payload.get("reference_audio") or payload.get("audio") or "").strip(),
+        "reference_audio": _resolved_reference_audio(payload),
         "fps": int(payload.get("fps") or 0) if str(payload.get("fps") or "").isdigit() else 0,
         "gpu": str(payload.get("gpu") or "").strip(),
         "high_mem": bool(payload.get("high_mem", False)),
@@ -1213,6 +2164,199 @@ def normalize_media_params(
         "width": int(payload.get("width") or 0) if str(payload.get("width") or "").isdigit() else 0,
         "height": int(payload.get("height") or 0) if str(payload.get("height") or "").isdigit() else 0,
     }
+
+
+def _reject_unresolved_local_media_inputs(
+    *,
+    images: list[str] | None = None,
+    source_videos: list[str] | None = None,
+    reference_audio: str = "",
+    first_frame: str = "",
+    last_frame: str = "",
+    allow_canonical_image_refs: bool = False,
+    allow_canonical_frame_refs: bool = False,
+    allow_canonical_audio_refs: bool = False,
+) -> None:
+    """本机受保护素材默认不能作为生成输入。仅显式放行的规范短引用可进入后续主体校验。"""
+    bases = [_resolve_public_base_url()]
+    candidates: list[tuple[str, str]] = []
+    for item in images or []:
+        candidates.append(("images", str(item)))
+    for item in source_videos or []:
+        candidates.append(("source_videos", str(item)))
+    if reference_audio:
+        candidates.append(("reference_audio", reference_audio))
+    if first_frame:
+        candidates.append(("first_frame", first_frame))
+    if last_frame:
+        candidates.append(("last_frame", last_frame))
+    for field, value in candidates:
+        if not v1_http_security.is_manager_local_asset_ref(value, bases):
+            continue
+        if allow_canonical_image_refs and field == "images" and _is_canonical_asset_ref(value):
+            continue
+        if allow_canonical_frame_refs and field in ("first_frame", "last_frame") and _is_canonical_asset_ref(value):
+            continue
+        if allow_canonical_audio_refs and field == "reference_audio" and _is_canonical_asset_ref(value):
+            continue
+        raise V1Error(
+            400,
+            f"参数 {field} 含本机受保护素材引用，当前无法在生成时安全解析或授权，请重新选择素材",
+        )
+
+
+def _expand_canonical_image_refs(
+    images: list[str],
+    *,
+    principal: str,
+) -> list[str]:
+    actor = asset_store.normalize_asset_principal(principal)
+    if not actor or not api_keys.principal_is_authorized(_TASK_DB_PATH, actor):
+        raise V1Error(400, _REUSE_REJECT_MESSAGE)
+    assets_dir = _task_assets_dir()
+    expanded: list[str] = []
+    total = 0
+    for ref in images:
+        asset_id = ref.rsplit("/", 1)[-1]
+        loaded = asset_store.load_reusable_image(
+            assets_dir,
+            _TASK_DB_PATH,
+            asset_id,
+            actor,
+            max_bytes=_REUSE_IMAGE_MAX_BYTES,
+        )
+        if not loaded.get("ok"):
+            raise V1Error(400, _REUSE_REJECT_MESSAGE)
+        raw = loaded.get("data") or b""
+        total += len(raw)
+        if total > _REUSE_IMAGE_TOTAL_MAX_BYTES:
+            raise V1Error(400, _REUSE_REJECT_MESSAGE)
+        mime = str(loaded.get("mime_type") or "image/png")
+        expanded.append(f"data:{mime};base64,{base64.b64encode(raw).decode('ascii')}")
+    return expanded
+
+
+def _expand_image_asset_refs_for_upstream(
+    *,
+    kind: str,
+    payload: dict[str, Any],
+    params: dict[str, Any],
+    candidates: list[tuple[str, str, dict[str, Any]]],
+    principal: str,
+    is_alias: bool,
+) -> dict[str, Any]:
+    """把规范短引用展开为仅内存使用的 data URI。失败时抛出不含素材标识的 400。"""
+    images = [str(item).strip() for item in (params.get("images") or []) if str(item).strip()]
+    first_f = str(payload.get("first_frame") or "").strip()
+    last_f = str(payload.get("last_frame") or "").strip()
+    canonical = [item for item in images if _is_canonical_asset_ref(item)]
+    frame_canonical = [item for item in (first_f, last_f) if _is_canonical_asset_ref(item)]
+    if not canonical and not frame_canonical:
+        return params
+    if is_alias or kind not in ("image", "video"):
+        raise V1Error(400, _REUSE_REJECT_MESSAGE)
+    if any(not _is_canonical_asset_ref(item) for item in images):
+        raise V1Error(400, _REUSE_REJECT_MESSAGE)
+    audio_ref = _resolved_reference_audio(payload)
+    if kind == "image":
+        extra_fields = (first_f, last_f, audio_ref)
+        if any(extra_fields) or params.get("source_videos"):
+            raise V1Error(400, _REUSE_REJECT_MESSAGE)
+        forwards = _candidate_forwards_image_refs
+    else:
+        if audio_ref or params.get("source_videos") or str(params.get("video_media_id") or payload.get("video_media_id") or "").strip():
+            raise V1Error(400, _REUSE_REJECT_MESSAGE)
+        frame_vals = _video_frame_field_values(payload, "first_frame") + _video_frame_field_values(payload, "last_frame")
+        if frame_vals:
+            if any(not _candidate_supports_first_last_frame(sid, meta) for sid, _model, meta in candidates):
+                raise V1Error(400, _REUSE_REJECT_MESSAGE)
+            expected = []
+            first_vals = _video_frame_field_values(payload, "first_frame")
+            last_vals = _video_frame_field_values(payload, "last_frame")
+            if first_vals:
+                expected.append(first_vals[0])
+            if last_vals:
+                expected.append(last_vals[0])
+            if images != expected:
+                raise V1Error(400, _REUSE_REJECT_MESSAGE)
+        for frame in frame_vals:
+            if frame and (not _is_canonical_asset_ref(frame) or frame not in images):
+                raise V1Error(400, _REUSE_REJECT_MESSAGE)
+        if not images:
+            raise V1Error(400, _REUSE_REJECT_MESSAGE)
+        forwards = _candidate_forwards_video_image_refs
+    if not candidates:
+        raise V1Error(400, _REUSE_REJECT_MESSAGE)
+    max_allowed = None
+    for service_id, _model, meta in candidates:
+        if not forwards(service_id, meta):
+            raise V1Error(400, _REUSE_REJECT_MESSAGE)
+        cap = int(meta.get("max_images") or 0)
+        max_allowed = cap if max_allowed is None else min(max_allowed, cap)
+    if max_allowed is None or len(images) > max_allowed:
+        raise V1Error(400, _REUSE_REJECT_MESSAGE)
+
+    next_params = dict(params)
+    next_params["images"] = _expand_canonical_image_refs(images, principal=principal)
+    return next_params
+
+
+def _expand_audio_asset_ref_for_upstream(
+    *,
+    kind: str,
+    params: dict[str, Any],
+    candidates: list[tuple[str, str, dict[str, Any]]],
+    principal: str,
+    is_alias: bool,
+) -> dict[str, Any]:
+    """把规范音频短引用展开为仅内存使用的 data URI。失败时抛出不含素材标识的 400。"""
+    ref = str(params.get("reference_audio") or "").strip()
+    if not ref or not _is_canonical_asset_ref(ref):
+        return params
+    max_bytes = _audio_reuse_task_max_bytes(kind, candidates, is_alias=is_alias)
+    if max_bytes is None:
+        raise V1Error(400, _AUDIO_REUSE_REJECT_MESSAGE)
+    actor = asset_store.normalize_asset_principal(principal)
+    if not actor or not api_keys.principal_is_authorized(_TASK_DB_PATH, actor):
+        raise V1Error(400, _AUDIO_REUSE_REJECT_MESSAGE)
+    loaded = asset_store.load_reusable_audio(
+        _task_assets_dir(),
+        _TASK_DB_PATH,
+        ref.rsplit("/", 1)[-1],
+        actor,
+        max_bytes=max_bytes,
+    )
+    if not loaded.get("ok"):
+        raise V1Error(400, _AUDIO_REUSE_REJECT_MESSAGE)
+    raw = loaded.get("data") or b""
+    mime = str(loaded.get("mime_type") or "")
+    if not raw or not mime:
+        raise V1Error(400, _AUDIO_REUSE_REJECT_MESSAGE)
+    next_params = dict(params)
+    next_params["reference_audio"] = f"data:{mime};base64,{base64.b64encode(raw).decode('ascii')}"
+    return next_params
+
+
+def _expand_speech_audio_asset_ref(reference_audio: str, principal: str) -> str:
+    """语音克隆同步入口：仅规范短引用可按主体展开，其余本机形态由调用方拒绝。"""
+    ref = str(reference_audio or "").strip()
+    actor = asset_store.normalize_asset_principal(principal)
+    if not actor or not api_keys.principal_is_authorized(_TASK_DB_PATH, actor):
+        raise V1Error(400, _AUDIO_REUSE_REJECT_MESSAGE)
+    loaded = asset_store.load_reusable_audio(
+        _task_assets_dir(),
+        _TASK_DB_PATH,
+        ref.rsplit("/", 1)[-1],
+        actor,
+        max_bytes=_AUDIO_REUSE_SPEECH_MAX_BYTES,
+    )
+    if not loaded.get("ok"):
+        raise V1Error(400, _AUDIO_REUSE_REJECT_MESSAGE)
+    raw = loaded.get("data") or b""
+    mime = str(loaded.get("mime_type") or "")
+    if not raw or not mime:
+        raise V1Error(400, _AUDIO_REUSE_REJECT_MESSAGE)
+    return f"data:{mime};base64,{base64.b64encode(raw).decode('ascii')}"
 
 
 def _get_media_proxy() -> str:
@@ -1393,6 +2537,10 @@ def _execute(
     source_videos: list[str] | None = None,
     check_active=None,
 ) -> dict[str, Any]:
+    try:
+        _reject_unresolved_local_media_inputs(images=images, source_videos=source_videos)
+    except V1Error as exc:
+        return {"ok": False, "error": exc.message, "status": exc.status}
     payload: dict[str, Any] = {
         "service_id": service_id,
         "model": model,
@@ -1420,12 +2568,16 @@ def _execute(
         payload["video_media_id"] = str(video_media_id).strip()
     sem = _GATEWAY_SEMAPHORES.get(service_id)
     token = model_tester.active_check.set(check_active)
+    sink_token = model_tester.upstream_receipt_sink.set(_persist_receipt_from_adapter)
+    bind_token = model_tester.upstream_receipt_bind_sink.set(_bind_receipt_from_adapter)
     try:
         with sem if sem is not None else nullcontext():
             if check_active and not check_active():
                 return {"ok": False, "error": "任务已停止"}
             res = model_tester.run_model_test(payload, services, get_api_key)
     finally:
+        model_tester.upstream_receipt_bind_sink.reset(bind_token)
+        model_tester.upstream_receipt_sink.reset(sink_token)
         model_tester.active_check.reset(token)
     if check_active and not check_active():
         return {"ok": False, "error": "任务已停止"}
@@ -1453,6 +2605,11 @@ def chat_completions(
         return {"body": _error_body(e.message), "status": e.status}
 
     prompt, images = flatten_messages(payload.get("messages"))
+    try:
+        _reject_unsupported_image_alias_fields(payload, "chat")
+        _reject_unresolved_local_media_inputs(images=images)
+    except V1Error as e:
+        return {"body": _error_body(e.message), "status": e.status}
     aspect_ratio = str(payload.get("aspect_ratio") or payload.get("size") or "").strip()
     duration = str(payload.get("duration") or "").strip()
     video_media_id = str(payload.get("video_media_id") or "").strip()
@@ -1830,7 +2987,7 @@ def images_generations(
 
 # ======================== 异步任务（images / videos / audio 通用） ========================
 
-def _task_public(task: dict[str, Any], kind: str, *, summary: bool = False) -> dict[str, Any]:
+def _task_public(task: dict[str, Any], kind: str, *, summary: bool = False, public_base_url: str = "") -> dict[str, Any]:
     status = task["status"]
     out: dict[str, Any] = {
         "id": task["id"],
@@ -1843,17 +3000,28 @@ def _task_public(task: dict[str, Any], kind: str, *, summary: bool = False) -> d
     }
     if status == "cancelled":
         out.update(cancel_scope="local", upstream_cancelled=None, message="本地已停止，未确认上游取消或退款")
-    if status == "failed" and any(x in str(task.get("error")) for x in ("超时", "结果未知", "任务中断")):
-        out["outcome_unknown"] = True
+        feedback = recovery_feedback_for_task(task)
+        if feedback.get("recovery_state"):
+            out.update(feedback)
+    if status == "failed":
+        outcome = task_history.classify_task_outcome(task)
+        if outcome["undispatched"]:
+            out["outcome_unknown"] = False
+        elif outcome["outcome_unknown"]:
+            out["outcome_unknown"] = True
+        feedback = recovery_feedback_for_task(task)
+        if feedback.get("recovery_state"):
+            out.update(feedback)
     if summary:
         if status == "failed":
             out["error"] = str(task.get("error") or "生成失败")[:500]
         return out
     if status == "succeeded":
         media = task.get("media") or {}
-        imgs = media.get("images") or []
-        vids = media.get("videos") or []
-        auds = media.get("audios") or []
+        base_url = _resolve_public_base_url(public_base_url)
+        imgs = v1_http_security.rewrite_media_urls_for_public(media.get("images") or [], base_url)
+        vids = v1_http_security.rewrite_media_urls_for_public(media.get("videos") or [], base_url)
+        auds = v1_http_security.rewrite_media_urls_for_public(media.get("audios") or [], base_url)
         # 避免超大内联 data URL 在 data / images|audios / audio_url 中重复拷贝 3 份导致 JSON 膨胀
         has_large_inline = any(isinstance(u, str) and u.startswith("data:") and len(u) > 512_000 for u in (imgs + vids + auds))
         if not has_large_inline:
@@ -1982,7 +3150,10 @@ def _digest(value):
     return hashlib.sha256(value.encode()).hexdigest()
 
 
-def _replay(key, fingerprint):
+_IDEMPOTENCY_PRINCIPAL_CONFLICT = "同一幂等键已绑定其他主体或缺少可核对归属，已拒绝重放"
+
+
+def _replay(key, fingerprint, principal=""):
     if not key:
         return None
     try:
@@ -1993,9 +3164,14 @@ def _replay(key, fingerprint):
     if not found:
         return None
     previous, task = found
+    task = _TASKS.get(task["id"], task)
+    stored = api_keys.normalize_principal(task.get("owner_principal"))
+    incoming = api_keys.normalize_principal(principal) or api_keys.principal_for_anonymous()
+    # 旧记录空归属、主体缺失或不一致时一律拒绝，不回传原任务 ID，也不新建。
+    if not stored or stored != incoming:
+        return {"status": 409, "body": _error_body(_IDEMPOTENCY_PRINCIPAL_CONFLICT)}
     if previous != fingerprint:
         return {"status": 409, "body": _error_body("同一幂等键不能提交不同的请求")}
-    task = _TASKS.get(task["id"], task)
     return {"status": 200, "body": {**_task_public(task, task["kind"], summary=True), "replayed": True}}
 
 
@@ -2015,6 +3191,7 @@ def _run_task(
         if task["status"] != "queued":
             return
         task["status"] = "processing"
+        task["dispatch_boundary"] = v1_task_store.DISPATCH_PROCESSING
         task["started_at"] = time.time()
         task["updated_at"] = time.time()
         if _persist_task(task) is False:
@@ -2054,6 +3231,8 @@ def _run_task(
 
         final_sid, final_mid = service_id, model
         used_failover = idx > 0
+        tid_token = model_tester.local_task_id_var.set(task_id)
+        attempt_token = model_tester.attempt_index_var.set(idx)
         try:
             # 只对明确限流的请求退避，不重放网络超时等结果未知的调用。
             for retry in range(3):
@@ -2103,6 +3282,9 @@ def _run_task(
                 res["images"] = collected_imgs
         except Exception as exc:
             res = {"ok": False, "error": f"internal error: {exc}"}
+        finally:
+            model_tester.attempt_index_var.reset(attempt_token)
+            model_tester.local_task_id_var.reset(tid_token)
 
         if not _active(task_id):
             return
@@ -2170,13 +3352,14 @@ def _prune_tasks_locked() -> None:
         _TASKS.pop(t["id"], None)
 
 
-def list_tasks(limit: int = 50, *, summary: bool = False) -> list[dict[str, Any]]:
+def list_tasks(limit: int = 50, *, summary: bool = False, public_base_url: str = "") -> list[dict[str, Any]]:
+    _init_task_db()
     with _TASK_LOCK:
         items = sorted(_TASKS.values(), key=lambda t: t.get("created_at", 0), reverse=True)[:limit]
         out: list[dict[str, Any]] = []
         for task in items:
             _active(task["id"])
-            pub = _task_public(task, str(task.get("kind") or "image"), summary=summary)
+            pub = _task_public(task, str(task.get("kind") or "image"), summary=summary, public_base_url=public_base_url)
             pub["prompt_preview"] = str(task.get("prompt") or "")[:80]
             out.append(pub)
         return out
@@ -2212,22 +3395,43 @@ def create_task(
     get_api_key: Callable[[str], str],
     runtime_cache: dict[str, dict[str, Any]] | None = None,
     *, idempotency_key: str = "", client: str = "", priority: int = 0, routing_strategy: str = "",
+    principal: str = "",
 ) -> dict[str, Any]:
     if not isinstance(payload, dict) or not isinstance(priority, int) or not 0 <= priority <= 2 or len(client) > 128 or len(idempotency_key) > 200:
         return {"status": 400, "body": _error_body("无效任务参数、优先级或标识长度")}
+    raw_client = str(client or "")
+    client = task_history.normalize_client_id(raw_client)
+    if raw_client.strip() and not client:
+        return {"status": 400, "body": _error_body("无效客户端标识")}
+    principal = api_keys.normalize_principal(principal) or api_keys.principal_for_anonymous()
     _init_task_db()
     key = _digest(json.dumps([client, idempotency_key])) if idempotency_key else ""
     fingerprint = _digest(json.dumps([kind, payload], sort_keys=True)) if key else ""
     with _TASK_LOCK:
         if not _TASK_DB_READY or _DIRTY:
             return {"status": 503, "body": _error_body("任务数据库未就绪，请检查存储")}
-        replay = _replay(key, fingerprint)
+        replay = _replay(key, fingerprint, principal)
         if replay:
             return replay
+    try:
+        _reject_ambiguous_local_audio_fields(payload)
+    except V1Error as e:
+        return {"body": _error_body(e.message), "status": e.status}
     raw_model = str(payload.get("model") or "").strip()
     explicit_sid = str(payload.get("service_id") or "").strip()
     model_ref = f"{explicit_sid}/{raw_model}" if (explicit_sid and "/" not in raw_model and raw_model) else raw_model
     is_alias = model_ref in _AUTO_ALIAS_MAP
+    raw_ref_audio = _resolved_reference_audio(payload)
+    alias_audio = _payload_audio_fields(payload)[1]
+    local_audio_values = [item for item in (raw_ref_audio, alias_audio) if item]
+    if is_alias and any(
+        v1_http_security.is_manager_local_asset_ref(item, [_resolve_public_base_url()])
+        for item in local_audio_values
+    ):
+        return {
+            "status": 400,
+            "body": _error_body("参数 reference_audio 含本机受保护素材引用，当前无法在生成时安全解析或授权，请重新选择素材"),
+        }
     raw_strategy = routing_strategy or str(payload.get("routing_strategy") or "").strip()
     try:
         strategy = normalize_routing_strategy(raw_strategy)
@@ -2241,21 +3445,51 @@ def create_task(
         f"选中 {service_id}/{model}（{meta.get('cost_label', '未知')}、梯队 {meta.get('tier', 'A')}）"
     )
     try:
-        params = normalize_media_params(payload, meta, kind, is_alias=is_alias)
+        params = normalize_media_params(
+            payload,
+            meta,
+            kind,
+            is_alias=is_alias,
+            allow_image_asset_reuse=(kind in ("image", "video")),
+            allow_audio_asset_reuse=_audio_reuse_task_max_bytes(kind, candidates, is_alias=is_alias) is not None,
+            candidates=candidates,
+            service_id=service_id,
+        )
     except V1Error as e:
         return {"body": _error_body(e.message), "status": e.status}
 
-    req_snapshot = task_history.build_request_snapshot(
-        kind,
-        payload,
-        params,
-        requested_model=model_ref or model,
-        resolved_model=model,
-        resolved_service=service_id,
+    req_snapshot = task_history.prepare_snapshot_for_storage(
+        task_history.build_request_snapshot(
+            kind,
+            payload,
+            params,
+            requested_model=model_ref or model,
+            resolved_model=model,
+            resolved_service=service_id,
+        ),
+        client_id=client,
     )
+    try:
+        params = _expand_image_asset_refs_for_upstream(
+            kind=kind,
+            payload=payload,
+            params=params,
+            candidates=candidates,
+            principal=principal,
+            is_alias=is_alias,
+        )
+        params = _expand_audio_asset_ref_for_upstream(
+            kind=kind,
+            params=params,
+            candidates=candidates,
+            principal=principal,
+            is_alias=is_alias,
+        )
+    except V1Error as e:
+        return {"body": _error_body(e.message), "status": e.status}
     task_id = uuid.uuid4().hex
     with _TASK_LOCK:
-        replay = _replay(key, fingerprint)
+        replay = _replay(key, fingerprint, principal)
         if replay:
             return replay
         if len(_QUEUE.pending) >= _QUEUE.capacity:
@@ -2271,6 +3505,9 @@ def create_task(
             "routing_reason": routing_reason,
             "prompt": params["prompt"][:200],
             "request_snapshot": req_snapshot,
+            "client_id": client,
+            "owner_principal": principal,
+            "dispatch_boundary": v1_task_store.DISPATCH_QUEUED,
             "created_at": time.time(),
             "updated_at": time.time(),
         }
@@ -2305,7 +3542,7 @@ def _lookup_task(task_id):
         raise V1Error(503, "任务数据库无法读取") from exc
 
 
-def get_task(task_id: str, kind: str) -> dict[str, Any]:
+def get_task(task_id: str, kind: str, *, public_base_url: str = "") -> dict[str, Any]:
     _init_task_db()
     with _TASK_LOCK:
         task = _TASKS.get(str(task_id))
@@ -2314,7 +3551,7 @@ def get_task(task_id: str, kind: str) -> dict[str, Any]:
         if task is None:
             raise V1Error(404, f"unknown task: {task_id}")
         _active(task_id)
-        return _task_public(task, kind)
+        return _task_public(task, kind, public_base_url=public_base_url)
 
 
 def _refresh_tasks():
@@ -2386,6 +3623,8 @@ def audio_speech(
     services: list[dict[str, Any]],
     get_api_key: Callable[[str], str],
     runtime_cache: dict[str, dict[str, Any]] | None = None,
+    *,
+    principal: str = "",
 ) -> dict[str, Any]:
     """OpenAI 兼容 POST /v1/audio/speech：返回二进制音频字节或错误 JSON。"""
     t0 = time.monotonic()
@@ -2394,8 +3633,32 @@ def audio_speech(
         return {"status": 400, "body": _error_body("input is required")}
     model_ref = str(payload.get("model") or "auto/tts-best").strip()
     voice = str(payload.get("voice") or "").strip()
+    try:
+        _reject_ambiguous_local_audio_fields(payload)
+    except V1Error as e:
+        return {"status": e.status, "body": _error_body(e.message)}
     ref_audio = str(payload.get("reference_audio") or "").strip()
+    alias_audio = str(payload.get("audio") or "").strip()
+    if not ref_audio and alias_audio and v1_http_security.is_manager_local_asset_ref(
+        alias_audio, [_resolve_public_base_url()]
+    ):
+        return {
+            "status": 400,
+            "body": _error_body("参数 reference_audio 含本机受保护素材引用，当前无法在生成时安全解析或授权，请重新选择素材"),
+        }
     ref_text = str(payload.get("reference_text") or "").strip()
+    if ref_audio:
+        try:
+            local_ref = v1_http_security.is_manager_local_asset_ref(ref_audio, [_resolve_public_base_url()])
+            if local_ref:
+                if model_ref.lower() != _AUDIO_REUSE_SPEECH_MODEL or not _is_canonical_asset_ref(ref_audio):
+                    raise V1Error(400, "参数 reference_audio 含本机受保护素材引用，当前无法在生成时安全解析或授权，请重新选择素材")
+                _init_task_db()
+                ref_audio = _expand_speech_audio_asset_ref(ref_audio, principal)
+            else:
+                _reject_unresolved_local_media_inputs(reference_audio=ref_audio)
+        except V1Error as e:
+            return {"status": e.status, "body": _error_body(e.message)}
 
     # Colab Kokoro-82M 超轻量旁白路由（默认免费 CPU，1~2 秒出片）
     if model_ref.lower() in ("colab/kokoro-tts", "auto/kokoro-tts"):

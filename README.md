@@ -41,7 +41,7 @@
 - **OpenAI 兼容统一多模态聚合层（`/v1/*`）**
   - 统一文本对话（真流式 SSE + 工具调用透传）、文/图生图、文/图/多图参考生视频、视频续写、AI 作曲、TTS 语音合成与 ASR 语音转写。
   - **跨平台媒体输出标准化**：自动代下载受限外链图片/音频为标准 `data:<mime>;base64,...`（支持 `response_format="url"` 透传），并将 MP4/M4A 音频自动转码为通用 MP3。
-  - **参数归一化与前置校验**：自动将 OpenAI `size` 换算为 `aspect_ratio`，统一承接 `first_frame` / `last_frame`、`negative_prompt`、`n`、`video_media_id` 等参数，不合法请求直接秒返 `400`。
+  - **参数归一化与前置校验**：自动将 OpenAI `size` 换算为 `aspect_ratio`。视频普通参考图使用 `images`/`image`；`first_frame`/`last_frame` 仅用于目录显式支持的 Flow I2V 首尾帧，且必须先有首帧。Muse、Vids、Grok、Gemini、AIStudio 等非 Flow I2V 模型请改用 `images`，即使图片是外部 URL。仅尾帧、与 `images` 混用或不支持该角色时直接秒返 `400`。同时承接 `negative_prompt`、`n`、`video_media_id` 等参数。
   - **SQLite 轻量持久化**：异步任务状态落盘至 `data/databases/v1-tasks.db`，支持并发排队控制与取消任务。
 - **智能路由与动态模型生命周期治理**
   - **`auto/*` 语义化场景别名**：`auto/chat-best`、`auto/chat-fast`、`auto/image-best`、`auto/video-best`、`auto/video-ref`、`auto/music-best`、`auto/tts-best`，按「免积分优先 → 高阶兜底」自动选型与多网关容灾。
@@ -79,7 +79,7 @@
 │ ├─ Flow2API      (:8009)   Google Flow 高阶生图 / 视频 / 视频续写     │
 │ ├─ Vids2API      (:8687)   Google Vids 免打码生图 / 视频 / 语音       │
 │ ├─ muse2api      (:18610)  Muse AI 文本 / 生图 / 视频（独立账号）     │
-│ └─ Grok2API      (:8010)   Grok Web/Build/Console（独立账号）         │
+│ └─ Grok2API      (:8010)   Grok Web/Build（独立账号）                 │
 └──────────────────────────────────────────────────────────────────────┘
 ```
 
@@ -96,9 +96,9 @@
 | 步骤 | 在哪点 | 做什么 & 为什么要做 |
 | :---: | :--- | :--- |
 | **① 配代理** | 顶栏 **`⚙ 设置`** → `🔍 自动探测` | **说明**：这里的“科学上网代理”用于访问 **Google 系网关、Muse AI、Grok 与 Colab**（自动探测 Clash Verge `:7897`、Clash `:7890`、v2rayN `:10808` 等）。如果你在海外或已开 TUN 全局模式，留空直连即可。 |
-| **② 登 Google 系（5 网关一次搞定）** | 顶栏 **`🔑 账号托管`** | 添加你的 Google 邮箱 → 点 `🌐 登录` 在独立 Chrome 窗口完成登录 → 点 `🔄 同步`，**一次自动同步到 AIStudio / Gemini / Flow / FlowMusic / Vids 全部 5 个网关**，后续后台自动低风险保活续登。 |
-| **③ 登 Grok（可选）** | 顶栏 **`🔑 账号托管`** → **`Grok 多账号`** | Grok 使用独立账号，不走 Google 体系。点 `添加账号` 后，在该账号自己的独立浏览器先登录 [grok.com](https://grok.com)，窗口会保持打开并继续完成同一账号的 Build 授权。默认开放 Web 和 Build；Console 需核对费用后再显式放开。 |
-| **④ 登 Muse AI（可选）** | 主表 `Muse2API` 行 → 点 **`后台`** | Muse AI 使用独立账号（免费生图/视频主力，不走 Google 账号体系），点击 `后台` 打开 `http://127.0.0.1:18610/` 按提示扫码或填入账号即可。 |
+| **② 登 Google 系（5 网关一次搞定）** | 顶栏 **`账号`** | 添加你的 Google 邮箱 → 点 `🌐 登录` 在独立 Chrome 窗口完成登录 → 点 `🔄 同步`，**一次自动同步到 AIStudio / Gemini / Flow / FlowMusic / Vids 全部 5 个网关**，后续后台自动低风险保活续登。 |
+| **③ 登 Grok（可选）** | 顶栏 **`账号`** → **`Grok 多账号`** | Grok 使用独立账号，不走 Google 体系。点 `添加账号` 后，在该账号自己的独立浏览器先登录 [grok.com](https://grok.com)，窗口会保持打开并继续完成同一账号的 Build 授权。当前只开放 Web 和 Build；Console 按量通道不提供导入、刷新或调用。 |
+| **④ 登 Muse AI（可选）** | 顶栏 **`账号`** → **`Muse 多账号`** | Muse AI 使用独立账号（免费生图/视频主力，不走 Google 账号体系）。推荐点击 **「网页登录（免插件）」** 在每号独立隔离的 Chrome 窗口直接登录 `muse.ai`，进入工作区后自动导入并校验可用性；会话失效时可直接点卡片 **「网页续登」** 复用该账号独立环境一键重登。同时保留原有 Muse2API 浏览器扩展（内置 **1.0.5**）作为兼容入口（本页绝不接收或回显 Cookie/密码）；**健康检测（「检测可用性」）不等于成功续期**，日常续期请使用「尝试续期 / 全部尝试续期」。 |
 | **⑤ 拿接口地址接入** | 顶栏 **`🔌 聚合网关`** | 复制 **Base URL**（`http://127.0.0.1:18999/v1`）和 **API Key**，粘贴到任意支持 OpenAI 接口的客户端、脚本或视频工作台即可使用全部模型！（如需 Colab 开源算力，在主表 `Google Colab` 行点 **`⚡ 算力台`** 授权即可。） |
 
 ### 方式二：从源码运行（开发者）
@@ -147,15 +147,17 @@ python app.py --no-window
 | `GM_V1_ACCOUNT_CONCURRENT` | 显式指定 email 的任务并发上限，网关内部自动分配的账号不可见 | `1` |
 | `GM_V1_FLOW_CONCURRENT` | `flow2api` 网关并发信号量上限 | `1` |
 | `GM_V1_TASK_TIMEOUT` | 单个异步任务超时秒数 | `1080` |
+| `GM_V1_CORS_ORIGINS` | 仅面向 `/v1/*` 与受保护媒体读取的明确 CORS 来源白名单（逗号分隔，优先于 `data/settings.json` 中的 `v1_cors_allowed_origins`；拒绝 `*` 与 `null`） | 空（默认拒绝所有跨域） |
+| `GM_V1_PUBLIC_BASE_URL` | 对外返回落盘大媒体绝对地址时使用的可信基址（如反向代理地址，优先于 `v1_public_base_url`；服务端不信任任意 `Host` 头） | `http://127.0.0.1:18999` |
 
 ---
 
 ### Grok 多账号托管
 
-1. 在「设置 → 管理后台密码」统一设置用户名、密码和本机免登录，启动 Grok2API 后打开「账号托管 → Grok 多账号」。已有统一凭据会自动同步到首次安装的 Grok 后台。如果曾在 Grok 单独改密，需在设置中填写原密码核验。同步不会修改订阅账号或 API 密钥。
+1. 在「设置 → 管理后台密码」统一设置用户名、密码和本机免登录，启动 Grok2API 后打开顶栏「账号 → Grok 多账号」。已有统一凭据会自动同步到首次安装的 Grok 后台。如果曾在 Grok 单独改密，需在设置中填写原密码核验。同步不会修改订阅账号或 API 密钥。
 2. 点「添加账号」后，会打开该账号自己的独立浏览器。先登录 grok.com，窗口保持打开并继续完成同一账号的 Build 授权。登录成功后显示完整邮箱，SSO 失效时用该账号自己的环境自动续登。
-3. 账号卡片按 Web / Build 分行显示状态和额度，支持重新登录、刷新、停用和删除。Console 默认关闭，不作为当前订阅调用通道。
-4. 默认开放 Web 和 Build。Console 仍需核对费用后，再通过 `PRISMGATE_GROK_API_KEY` 和 `PRISMGATE_GROK_CHANNELS` 显式放开，重启 PrismGate 生效。
+3. 账号卡片按 Web / Build 分行显示状态和额度，支持重新登录、刷新、停用和删除。历史 Console 账号仅保留兼容解析，不会出现在托管列表，也不能导入或刷新。
+4. 当前只开放 Web 和 Build。Console 按量通道的导入、额度刷新和自动操作会在本地直接拒绝，不会请求上游；`PRISMGATE_GROK_CHANNELS` 含 Console 时也不会改走该通道。
 
 ## `/v1` 统一 API 速查
 
@@ -165,13 +167,40 @@ python app.py --no-window
 | :--- | :--- |
 | `GET /v1/models` | 列出全部可用模型、`auto/*` 智能别名、健康度与 `supported_params` |
 | `POST /v1/chat/completions` | 文本对话 / 多模态识图 / 工具调用（支持 `stream: true` 真流式 SSE） |
-| `POST /v1/images/generations` | 同步生图（支持 `size` 自动换算、`n` 多图、`negative_prompt`） |
-| `POST /v1/images/tasks` & `GET /v1/images/tasks/{id}` | 异步生图 / 图生图任务（支持多网关容灾） |
-| `POST /v1/videos` & `GET /v1/videos/{id}` | 异步文生视频 / 首尾帧 / 多图参考 / 视频续写（`video_media_id`） |
+| `POST /v1/images/generations` | 同步生图（支持 `size` 自动换算、`n` 多图、`negative_prompt`）。参考图只接受 `images` 或单值 `image`；非空 `reference_image` 返回 400，请改用 `images` |
+| `POST /v1/images/tasks` & `GET /v1/images/tasks/{id}` | 异步生图 / 图生图任务（支持多网关容灾）。参考图只接受 `images` 或单值 `image`；非空 `reference_image`（含与 `images`/`image` 混传）在入队前返回脱敏 400，不占用幂等键、不派发上游。同一幂等键若已有原任务，仍按原任务重放 |
+| `POST /v1/videos` & `GET /v1/videos/{id}` | 异步文生视频 / 首尾帧 / 多图参考 / 视频续写（`video_media_id`）。普通参考图用 `images`/`image`；`first_frame`/`last_frame` 只开放给显式支持的 Flow I2V。非 Flow 模型请改用 `images`。规范图片短引用 `/v1/assets/{id}` 仅在已验证主体且能完整传图时于内存展开。仅尾帧、字段混用、别名、Colab、参考视频与无法安全转发的请求返回脱敏 400 |
 | `POST /v1/audio/tasks` & `GET /v1/audio/tasks/{id}` | 异步音乐生成 / TTS 任务 |
 | `POST /v1/audio/speech` | OpenAI 标准 TTS（直接返回 `audio/wav` 或 `audio/mpeg` 二进制流） |
 | `POST /v1/audio/transcriptions` | 音频转写 ASR（返回 `{"text": "..."}`） |
+| `GET /v1/assets/{id}` | 受保护读取本地落盘大媒体资产（遵循 `/v1` 鉴权，不把密钥放 URL） |
 | `POST /v1/tasks/{id}/cancel` | 取消排队中或处理中的异步任务 |
+
+### 浏览器前端跨域接入示例（如 PrismCanvas）
+
+PrismGate 默认关闭跨域（不返回 `Access-Control-Allow-Origin`），且**仅对 `/v1/*` 数据接口与受保护媒体读取（`/v1/assets/{id}` 及兼容旧入口 `/api/v1-gateway/assets/{id}`）启用白名单 CORS**；管理接口 `/api/*` 始终不开放跨域。
+
+接入 PrismCanvas 等本地前端时，请先在浏览器地址栏或开发者工具执行 `window.location.origin` 确认其实际来源（不要假设固定端口），然后通过以下任一方式配置明确来源白名单（拒绝 `*`、`null` 或带路径的值）：
+
+- **方式 A：编辑 `data/settings.json`**（按实际来源填写，重启或重新加载生效）：
+
+```json
+{
+  "v1_cors_allowed_origins": [
+    "http://localhost:<PrismCanvas实际端口>",
+    "http://127.0.0.1:<PrismCanvas实际端口>"
+  ]
+}
+```
+
+- **方式 B：启动前设置环境变量**（优先级高于 `data/settings.json`）：
+
+```powershell
+$env:GM_V1_CORS_ORIGINS = "http://localhost:<PrismCanvas实际端口>,http://127.0.0.1:<PrismCanvas实际端口>"
+```
+
+- **读取受保护大媒体**：异步任务落盘的大媒体会返回可信绝对地址（默认 `http://127.0.0.1:18999/v1/assets/{id}`，如需自定义对外基址请显式设置 `v1_public_base_url` 或 `GM_V1_PUBLIC_BASE_URL`）。浏览器前端应使用 `fetch(url, { headers: { Authorization: "Bearer <API_KEY>" } })` 读取后转为 Blob URL，勿将密钥拼入 URL；PrismGate 桌面窗口内通过进程内桌面桥实现页内预览与受控保存，不向页面暴露主 Key。
+- **子 API Key 权限范围**：`pgk-*` 子 Key 绑定的 `client_id` 仅用于队列调度分组与幂等键隔离，不提供跨子 Key 的任务/媒体租户隔离；所有有效未吊销子 Key 与主 Key 共享按随机 ID 读取 `/v1/assets/{id}` 及兼容旧入口 `/api/v1-gateway/assets/{id}` 的权限。幂等重放额外核对服务端主体，不能只靠相同 `client_id` 和 `Idempotency-Key` 重放其他 Key 的任务。同键冲突返回 409 后保持原键并核对已有任务。单用户控制台在人工确认后，用主 Key 和新键 `retry:<原任务ID>` 做历史重试的首次提交；这是新提交，随后同一重试键的再次确认才是重放。`client_id` 最长 128 字符，允许 64 位十六进制标识；绑定、请求头、历史预览和重试使用同一校验。历史接口只回传明确的客户端字段，不回传 `key_hash`、API Key 或内部主体标识。
 
 ### 调用示例
 

@@ -33,6 +33,14 @@ _EXT_BY_MIME: dict[str, str] = {
 }
 
 _DATA_URL_RE = re.compile(r"^data:([a-zA-Z0-9.+/-]+);base64,(.+)$", re.DOTALL)
+# 资产归属只接受已验证主 Key 与合法子 Key 记录，不接受任务幂等用的 anonymous。
+_ASSET_PRINCIPAL_RE = re.compile(r"^(?:master|key:[0-9a-f]{16})$")
+
+
+_ASSET_EXTRA_COLUMNS: tuple[tuple[str, str], ...] = (
+    ("owner_principal", "TEXT DEFAULT ''"),
+    ("expires_at", "REAL"),
+)
 
 
 def _ensure_schema(conn: sqlite3.Connection) -> None:
@@ -48,13 +56,87 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
             file_name TEXT NOT NULL,
             file_size INTEGER NOT NULL,
             sha256_prefix TEXT NOT NULL,
-            created_at REAL NOT NULL
+            created_at REAL NOT NULL,
+            owner_principal TEXT DEFAULT '',
+            expires_at REAL
         )
         """
     )
+    existing = {
+        str(row[1])
+        for row in conn.execute("PRAGMA table_info(generated_assets)").fetchall()
+        if len(row) > 1
+    }
+    for col_name, col_def in _ASSET_EXTRA_COLUMNS:
+        if col_name not in existing:
+            conn.execute(f"ALTER TABLE generated_assets ADD COLUMN {col_name} {col_def}")
     conn.execute(
         "CREATE INDEX IF NOT EXISTS idx_assets_created ON generated_assets (created_at DESC)"
     )
+
+
+def normalize_asset_principal(raw: Any) -> str:
+    value = str(raw or "").strip().lower()
+    if _ASSET_PRINCIPAL_RE.fullmatch(value):
+        return value
+    return ""
+
+
+def _normalize_owner_principal(raw: Any) -> str:
+    return normalize_asset_principal(raw)
+
+
+_IMAGE_MIME_ALIASES = {
+    "image/jpg": "image/jpeg",
+}
+
+
+def sniff_image_mime(data: bytes) -> str:
+    raw = data or b""
+    if raw.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if raw.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    if raw.startswith(b"GIF87a") or raw.startswith(b"GIF89a"):
+        return "image/gif"
+    if len(raw) >= 12 and raw[:4] == b"RIFF" and raw[8:12] == b"WEBP":
+        return "image/webp"
+    return ""
+
+
+def _canonical_image_mime(raw: Any) -> str:
+    mime = str(raw or "").split(";", 1)[0].strip().lower()
+    return _IMAGE_MIME_ALIASES.get(mime, mime)
+
+
+_AUDIO_MIME_ALIASES = {
+    "audio/mp3": "audio/mpeg",
+    "audio/x-wav": "audio/wav",
+    "audio/wave": "audio/wav",
+    "audio/x-flac": "audio/flac",
+}
+_REUSABLE_AUDIO_MIMES = frozenset({"audio/wav", "audio/mpeg", "audio/ogg", "audio/flac"})
+
+
+def sniff_audio_mime(data: bytes) -> str:
+    """只根据文件魔数识别可复用音频；无法确认则返回空串。"""
+    raw = data or b""
+    if len(raw) >= 12 and raw[:4] == b"RIFF" and raw[8:12] == b"WAVE":
+        return "audio/wav"
+    if raw.startswith(b"fLaC"):
+        return "audio/flac"
+    if raw.startswith(b"OggS"):
+        return "audio/ogg"
+    if raw.startswith(b"ID3"):
+        return "audio/mpeg"
+    if len(raw) >= 2 and raw[0] == 0xFF and (raw[1] & 0xE0) == 0xE0:
+        return "audio/mpeg"
+    return ""
+
+
+def _canonical_audio_mime(raw: Any) -> str:
+    mime = str(raw or "").split(";", 1)[0].strip().lower()
+    return _AUDIO_MIME_ALIASES.get(mime, mime)
 
 
 def save_data_url_asset(
@@ -66,6 +148,7 @@ def save_data_url_asset(
     task_id: str = "",
     service: str = "",
     model: str = "",
+    owner_principal: str = "",
 ) -> dict[str, Any]:
     """将 base64 data URL 解码写入 assets_dir 并登记 SQLite 索引。"""
     m = _DATA_URL_RE.match(str(data_url or "").strip())
@@ -90,6 +173,7 @@ def save_data_url_asset(
     sha_prefix = hashlib.sha256(raw).hexdigest()[:16]
     created_at = time.time()
     size = len(raw)
+    principal = _normalize_owner_principal(owner_principal)
 
     conn = sqlite3.connect(str(db_path), timeout=3)
     try:
@@ -97,10 +181,23 @@ def save_data_url_asset(
         conn.execute(
             """
             INSERT INTO generated_assets
-            (id, task_id, kind, service, model, mime_type, file_name, file_size, sha256_prefix, created_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            (id, task_id, kind, service, model, mime_type, file_name, file_size, sha256_prefix, created_at, owner_principal, expires_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
-            (asset_id, task_id, kind, service, model, mime_type, file_name, size, sha_prefix, created_at),
+            (
+                asset_id,
+                task_id,
+                kind,
+                service,
+                model,
+                mime_type,
+                file_name,
+                size,
+                sha_prefix,
+                created_at,
+                principal,
+                None,
+            ),
         )
         conn.commit()
     finally:
@@ -117,6 +214,8 @@ def save_data_url_asset(
         "file_size": size,
         "sha256_prefix": sha_prefix,
         "created_at": created_at,
+        "owner_principal": principal,
+        "expires_at": None,
     }
 
 
@@ -173,3 +272,186 @@ def resolve_asset_path(assets_dir: str | Path, db_path: str | Path, asset_id: st
     if not target.is_relative_to(root) or not target.is_file():
         return None
     return target, str(row["mime_type"])
+
+
+def check_reuse_eligibility(
+    assets_dir: str | Path,
+    db_path: str | Path,
+    asset_id: str,
+    principal: str,
+) -> dict[str, Any]:
+    """内部只读复用资格检查。不改变读取权限，也不根据旧记录推断归属。"""
+    aid = str(asset_id or "").strip()
+    actor = _normalize_owner_principal(principal)
+    result = {
+        "eligible": False,
+        "asset_id": aid,
+        "reason": "",
+        "owner_principal": "",
+        "expires_at": None,
+    }
+    if not re.fullmatch(r"[0-9a-f]{32}", aid):
+        result["reason"] = "invalid_id"
+        return result
+    if not actor:
+        result["reason"] = "missing_principal"
+        return result
+
+    conn = sqlite3.connect(str(db_path), timeout=3)
+    try:
+        conn.row_factory = sqlite3.Row
+        _ensure_schema(conn)
+        row = conn.execute(
+            "SELECT file_name, owner_principal, expires_at FROM generated_assets WHERE id=?",
+            (aid,),
+        ).fetchone()
+    finally:
+        conn.close()
+    if row is None:
+        result["reason"] = "not_found"
+        return result
+
+    owner = _normalize_owner_principal(row["owner_principal"] if "owner_principal" in row.keys() else "")
+    expires_at = row["expires_at"] if "expires_at" in row.keys() else None
+    result["owner_principal"] = owner
+    result["expires_at"] = None if expires_at in (None, "") else float(expires_at)
+    if not owner:
+        result["reason"] = "unbound"
+        return result
+    if owner != actor:
+        result["reason"] = "principal_mismatch"
+        return result
+    if result["expires_at"] is not None and result["expires_at"] <= time.time():
+        result["reason"] = "expired"
+        return result
+
+    root = Path(assets_dir).resolve()
+    target = (root / str(row["file_name"])).resolve()
+    if not target.is_relative_to(root) or not target.is_file():
+        result["reason"] = "missing_file"
+        return result
+    result["eligible"] = True
+    result["reason"] = "ok"
+    return result
+
+
+def load_reusable_image(
+    assets_dir: str | Path,
+    db_path: str | Path,
+    asset_id: str,
+    principal: str,
+    *,
+    max_bytes: int,
+) -> dict[str, Any]:
+    """按已验证主体读取可复用图片字节。不改变共享读取，也不复制输入文件。"""
+    check = check_reuse_eligibility(assets_dir, db_path, asset_id, principal)
+    if not check.get("eligible"):
+        return {"ok": False, "reason": str(check.get("reason") or "ineligible")}
+
+    aid = str(asset_id or "").strip()
+    conn = sqlite3.connect(str(db_path), timeout=3)
+    try:
+        conn.row_factory = sqlite3.Row
+        row = conn.execute(
+            "SELECT kind, mime_type, file_size FROM generated_assets WHERE id=?",
+            (aid,),
+        ).fetchone()
+    finally:
+        conn.close()
+    if row is None:
+        return {"ok": False, "reason": "not_found"}
+    kind = str(row["kind"] or "").strip().lower()
+    stored_mime = _canonical_image_mime(row["mime_type"])
+    if kind != "image" or not stored_mime.startswith("image/"):
+        return {"ok": False, "reason": "not_image"}
+
+    resolved = resolve_asset_path(assets_dir, db_path, aid)
+    if resolved is None:
+        return {"ok": False, "reason": "missing_file"}
+    path, path_mime = resolved
+    try:
+        size = path.stat().st_size
+    except OSError:
+        return {"ok": False, "reason": "missing_file"}
+    limit = max(1, int(max_bytes or 0))
+    declared = int(row["file_size"] or 0)
+    if size <= 0 or size > limit or (declared > 0 and declared > limit):
+        return {"ok": False, "reason": "too_large"}
+    try:
+        data = path.read_bytes()
+    except OSError:
+        return {"ok": False, "reason": "missing_file"}
+    if len(data) != size or len(data) > limit:
+        return {"ok": False, "reason": "too_large" if len(data) > limit else "missing_file"}
+    sniffed = sniff_image_mime(data)
+    path_mime = _canonical_image_mime(path_mime)
+    if not sniffed or sniffed != stored_mime or (path_mime and path_mime != sniffed):
+        return {"ok": False, "reason": "not_image"}
+    return {
+        "ok": True,
+        "reason": "ok",
+        "mime_type": sniffed,
+        "file_size": len(data),
+        "data": data,
+    }
+
+
+def load_reusable_audio(
+    assets_dir: str | Path,
+    db_path: str | Path,
+    asset_id: str,
+    principal: str,
+    *,
+    max_bytes: int,
+) -> dict[str, Any]:
+    """按已验证主体读取可复用音频字节。不改变共享读取，也不复制输入文件。"""
+    check = check_reuse_eligibility(assets_dir, db_path, asset_id, principal)
+    if not check.get("eligible"):
+        return {"ok": False, "reason": str(check.get("reason") or "ineligible")}
+
+    aid = str(asset_id or "").strip()
+    conn = sqlite3.connect(str(db_path), timeout=3)
+    try:
+        conn.row_factory = sqlite3.Row
+        row = conn.execute(
+            "SELECT kind, mime_type, file_size FROM generated_assets WHERE id=?",
+            (aid,),
+        ).fetchone()
+    finally:
+        conn.close()
+    if row is None:
+        return {"ok": False, "reason": "not_found"}
+    kind = str(row["kind"] or "").strip().lower()
+    stored_mime = _canonical_audio_mime(row["mime_type"])
+    if kind != "audio" or stored_mime not in _REUSABLE_AUDIO_MIMES:
+        return {"ok": False, "reason": "not_audio"}
+
+    resolved = resolve_asset_path(assets_dir, db_path, aid)
+    if resolved is None:
+        return {"ok": False, "reason": "missing_file"}
+    path, path_mime = resolved
+    try:
+        size = path.stat().st_size
+    except OSError:
+        return {"ok": False, "reason": "missing_file"}
+    limit = max(1, int(max_bytes or 0))
+    declared = int(row["file_size"] or 0)
+    if size <= 0 or size > limit or (declared > 0 and declared > limit):
+        return {"ok": False, "reason": "too_large"}
+    try:
+        data = path.read_bytes()
+    except OSError:
+        return {"ok": False, "reason": "missing_file"}
+    if len(data) != size or len(data) > limit:
+        return {"ok": False, "reason": "too_large" if len(data) > limit else "missing_file"}
+    sniffed = sniff_audio_mime(data)
+    path_mime = _canonical_audio_mime(path_mime)
+    if not sniffed or sniffed != stored_mime or (path_mime and path_mime != sniffed):
+        return {"ok": False, "reason": "not_audio"}
+    return {
+        "ok": True,
+        "reason": "ok",
+        "mime_type": sniffed,
+        "file_size": len(data),
+        "data": data,
+    }

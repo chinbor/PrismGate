@@ -112,19 +112,43 @@ class ModelCatalogAndTesterTests(unittest.TestCase):
             FakeResp(200, {"status": "processing"}),
             FakeResp(200, {"status": "succeeded", "video_url": "http://localhost/out.mp4"}),
         ]
+        calls = []
+        closed = {"open": 0, "close": 0}
 
         class FakeConn:
             def __init__(self, host, port, timeout=None):
-                pass
+                closed["open"] += 1
+                self.path = ""
+                self.timeout = timeout
 
             def request(self, method, path, body=None, headers=None):
-                pass
+                self.path = path
+                calls.append({
+                    "method": method,
+                    "path": path,
+                    "headers": dict(headers or {}),
+                    "timeout": self.timeout,
+                })
 
             def getresponse(self):
+                # Muse 恢复探测按路径回答，原 3 个响应只服务 POST 与任务轮询。
+                if self.path == "/healthz":
+                    return FakeResp(200, {
+                        "status": "ok",
+                        "readonly_status": True,
+                        "instance_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                    })
+                if str(self.path).endswith("/status"):
+                    return FakeResp(200, {
+                        "readonly": True,
+                        "status": "processing",
+                        "account": "",
+                        "instance_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                    })
                 return responses.pop(0)
 
             def close(self):
-                return None
+                closed["close"] += 1
 
         with (
             patch("core.model_tester.http.client.HTTPConnection", FakeConn),
@@ -138,6 +162,83 @@ class ModelCatalogAndTesterTests(unittest.TestCase):
 
         self.assertTrue(res["ok"])
         self.assertEqual(res["videos"], ["http://localhost/out.mp4"])
+        self.assertEqual(
+            [item["path"] for item in calls],
+            [
+                "/v1/videos",
+                "/healthz",
+                "/v1/videos/task_123/status",
+                "/v1/videos/task_123",
+                "/v1/videos/task_123/status",
+                "/v1/videos/task_123",
+                "/v1/videos/task_123/status",
+            ],
+        )
+        self.assertEqual(calls[1]["headers"], {})
+        self.assertEqual(calls[2]["headers"].get("Authorization"), "Bearer k")
+        self.assertEqual(closed["open"], closed["close"])
+        self.assertEqual(len(responses), 0)
+
+    def test_generic_openai_videos_does_not_probe_muse_healthz_or_status(self):
+        services = [{"id": "customvid", "port": 8001}]
+        responses = [
+            FakeResp(200, {"id": "task_123"}),
+            FakeResp(200, {"status": "processing"}),
+            FakeResp(200, {"status": "succeeded", "video_url": "http://localhost/out.mp4"}),
+        ]
+        calls = []
+        closed = {"open": 0, "close": 0}
+
+        class FakeConn:
+            def __init__(self, host, port, timeout=None):
+                closed["open"] += 1
+                self.timeout = timeout
+
+            def request(self, method, path, body=None, headers=None):
+                calls.append({
+                    "method": method,
+                    "path": path,
+                    "headers": dict(headers or {}),
+                    "timeout": self.timeout,
+                })
+
+            def getresponse(self):
+                return responses.pop(0)
+
+            def close(self):
+                closed["close"] += 1
+
+        with (
+            patch("core.model_tester.http.client.HTTPConnection", FakeConn),
+            patch("core.model_tester.time.sleep", return_value=None),
+        ):
+            res = model_tester._run_model_test(
+                {
+                    "id": "customvid",
+                    "service_id": "customvid",
+                    "model": "custom-video",
+                    "prompt": "london rain",
+                    "protocol": "openai_videos",
+                },
+                services,
+                lambda _id: "k",
+            )
+
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["videos"], ["http://localhost/out.mp4"])
+        self.assertEqual(
+            [(item["method"], item["path"]) for item in calls],
+            [
+                ("POST", "/v1/videos"),
+                ("GET", "/v1/videos/task_123"),
+                ("GET", "/v1/videos/task_123"),
+            ],
+        )
+        self.assertFalse(any(item["path"] == "/healthz" or str(item["path"]).endswith("/status") for item in calls))
+        self.assertEqual([item["timeout"] for item in calls], [900, 15, 15])
+        self.assertEqual(calls[1]["headers"].get("Authorization"), "Bearer k")
+        self.assertEqual(closed["open"], closed["close"])
+        self.assertEqual(len(responses), 0)
 
     def test_extract_media_wraps_l16_pcm_to_wav(self):
         pcm_b64 = base64.b64encode(b"\x00\x00\x01\x00").decode("ascii")

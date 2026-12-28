@@ -14,6 +14,7 @@ from __future__ import annotations
 import os
 import shutil
 import socket
+import subprocess
 import time
 import urllib.parse
 from typing import Any
@@ -62,8 +63,41 @@ def detect_local_proxies(timeout: float = 0.25) -> list[dict[str, Any]]:
     return found
 
 
-def resolve_python_runtime(app_dir: str, gateway_folder: str = "") -> dict[str, str]:
-    """按优先级解析可用 Python 运行时：网关独立 .venv > 内置便携 runtime/python > 根目录 .venv > 系统 PATH。"""
+FLOW_STARTUP_IMPORTS = "import fastapi, uvicorn, pydantic, bcrypt, curl_cffi, httpx, tomli"
+VIDS_STARTUP_IMPORTS = (
+    "import fastapi, uvicorn, pydantic, curl_cffi, cryptography, tomli, aiosqlite\n"
+    "try:\n"
+    "    import patchright\n"
+    "except ImportError:\n"
+    "    import playwright\n"
+)
+
+
+def python_meets_runtime(python_exe: str, import_check: str) -> bool:
+    """只读探测解释器能否导入启动所需模块，不安装、不改版本。"""
+    if not python_exe or not os.path.isfile(python_exe) or not import_check:
+        return False
+    try:
+        proc = subprocess.run(
+            [python_exe, "-c", import_check],
+            capture_output=True,
+            timeout=12,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return proc.returncode == 0
+
+
+def resolve_python_runtime(
+    app_dir: str,
+    gateway_folder: str = "",
+    import_check: str = "",
+) -> dict[str, str]:
+    """按优先级解析可用 Python 运行时：网关独立 .venv > 内置便携 runtime/python > 根目录 .venv > 系统 PATH。
+
+    传入 import_check 时，跳过文件存在但启动依赖不可导入的解释器，避免把不可用报成可用。
+    """
     candidates: list[tuple[str, str]] = []
     if gateway_folder:
         candidates.append(("gateway_venv", os.path.join(gateway_folder, ".venv", "Scripts", "python.exe")))
@@ -72,10 +106,13 @@ def resolve_python_runtime(app_dir: str, gateway_folder: str = "") -> dict[str, 
         ("workspace_venv", os.path.join(app_dir, ".venv", "Scripts", "python.exe")),
     ])
     for mode, path in candidates:
-        if os.path.isfile(path):
-            return {"mode": mode, "path": path}
+        if not os.path.isfile(path):
+            continue
+        if import_check and not python_meets_runtime(path, import_check):
+            continue
+        return {"mode": mode, "path": path}
     sys_py = shutil.which("python") or shutil.which("python3") or ""
-    if sys_py:
+    if sys_py and (not import_check or python_meets_runtime(sys_py, import_check)):
         return {"mode": "system_python", "path": sys_py}
     return {"mode": "missing", "path": ""}
 
@@ -125,33 +162,53 @@ def run_preflight_checks(
     runtime_cache = runtime_cache or {}
     account_cache = account_cache or {}
 
-    # 1. Python 运行时检查（Flow2API / Muse2API 依赖）
+    # 1. Python 运行时检查：Flow/Vids 与启动脚本同一选择规则，只读探测导入条件。
     flow_dir = gateway_path(app_dir, "Flow2API")
+    vids_dir = gateway_path(app_dir, "Vids2API")
     muse_dir = gateway_path(app_dir, "muse2api")
-    flow_py = resolve_python_runtime(app_dir, flow_dir)
+    flow_py = resolve_python_runtime(app_dir, flow_dir, FLOW_STARTUP_IMPORTS)
+    vids_py = resolve_python_runtime(app_dir, vids_dir, VIDS_STARTUP_IMPORTS)
     muse_py = resolve_python_runtime(app_dir, muse_dir)
-    if flow_py["mode"] == "missing" or muse_py["mode"] == "missing":
+    missing = [
+        name
+        for name, info in (("Flow2API", flow_py), ("Vids2API", vids_py), ("Muse2API", muse_py))
+        if info["mode"] == "missing"
+    ]
+    fallback = [
+        f"{name}:{info['mode']}"
+        for name, info in (("Flow2API", flow_py), ("Vids2API", vids_py))
+        if info["mode"] in {"workspace_venv", "system_python"}
+    ]
+    if missing:
         checks.append({
             "id": "runtime_python",
-            "name": "Python 运行时（Flow2API / Muse2API）",
+            "name": "Python 运行时（Flow2API / Vids2API / Muse2API）",
             "status": "error",
-            "detail": "未检测到内置便携 Python（runtime/python/python.exe）或本地 .venv，Python 网关将无法启动。",
-            "hint": "请下载完整的 Windows All-in-One 发布包，或在本地创建 .venv 并安装 requirements.txt。",
+            "detail": "以下网关没有已满足启动导入条件的解释器：" + "、".join(missing),
+            "hint": "请运行对应网关目录中的 准备环境.ps1 -Prepare，或使用已预装依赖的 Windows 便携包。预检不会自动安装。",
         })
-    elif flow_py["mode"] == "bundled_embed" or muse_py["mode"] == "bundled_embed":
+    elif fallback:
         checks.append({
             "id": "runtime_python",
-            "name": "Python 运行时（Flow2API / Muse2API）",
+            "name": "Python 运行时（Flow2API / Vids2API / Muse2API）",
+            "status": "warn",
+            "detail": "启动依赖已可导入，但仍在使用兼容回退：" + "、".join(fallback),
+            "hint": "旧安装可继续启动。隔离环境请在停机后运行 gateways\\Flow2API\\准备环境.ps1 -Prepare 与 gateways\\Vids2API\\准备环境.ps1 -Prepare。",
+        })
+    elif flow_py["mode"] == "bundled_embed" or vids_py["mode"] == "bundled_embed" or muse_py["mode"] == "bundled_embed":
+        checks.append({
+            "id": "runtime_python",
+            "name": "Python 运行时（Flow2API / Vids2API / Muse2API）",
             "status": "pass",
-            "detail": f"已就绪（内置便携运行时：{flow_py['path']}）",
+            "detail": f"已就绪（Flow2API={flow_py['mode']} / Vids2API={vids_py['mode']} / Muse2API={muse_py['mode']}）",
             "hint": "",
         })
     else:
         checks.append({
             "id": "runtime_python",
-            "name": "Python 运行时（Flow2API / Muse2API）",
+            "name": "Python 运行时（Flow2API / Vids2API / Muse2API）",
             "status": "pass",
-            "detail": f"已就绪（{flow_py['mode']} / {muse_py['mode']}）",
+            "detail": f"已就绪（Flow2API={flow_py['mode']} / Vids2API={vids_py['mode']} / Muse2API={muse_py['mode']}）",
             "hint": "",
         })
 

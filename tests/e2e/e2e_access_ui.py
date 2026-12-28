@@ -278,7 +278,7 @@ def _build_handler(state: _MockAccessState):
                 raw = (UI_DIR / "index.html").read_text(encoding="utf-8")
                 self._send_bytes(200, raw.encode("utf-8"), "text/html; charset=utf-8")
                 return
-            if path in ("/style.css", "/app.js", "/history.css", "/history.js", "/access.css", "/access.js", "/model_details.css", "/model_details.js", "/ops.js"):
+            if path in ("/style.css", "/app.js", "/nav.js", "/history.css", "/history.js", "/access.css", "/access.js", "/model_details.css", "/model_details.js", "/ops.js"):
                 mime = "text/css" if path.endswith(".css") else "application/javascript"
                 self._send_bytes(200, (UI_DIR / path[1:]).read_bytes(), mime + "; charset=utf-8")
                 return
@@ -401,7 +401,7 @@ def _build_handler(state: _MockAccessState):
                         self._send_json(200, {
                             "ok": True,
                             "accounts": [dict(a) for a in state.grok_accounts],
-                            "channels": ["Web"],
+                            "channels": ["Web", "Console"],
                             "build_enabled": False,
                         })
                         return
@@ -604,11 +604,13 @@ class AccessUiPlaywrightE2ETests(unittest.TestCase):
             self.assertIn("AIStudio2API", card_text)
             self.assertIn("FlowMusic2API", card_text)
             self.assertIn("Vids2API", card_text)
+            self.assertIn("可立即重试", card_text)
+            self.assertIn("仅重试失败项 (2)", card_text)
+            card.locator(".pg-acc-detail > summary").click()
+            card_text = card.inner_text()
             self.assertIn("上次成功", card_text)
             self.assertIn("下次可重试", card_text)
             self.assertIn("从未成功", card_text)
-            self.assertIn("可立即重试", card_text)
-            self.assertIn("仅重试失败项 (2)", card_text)
 
             # 点击「仅重试失败项 (2)」：只发送失败的两个网关，不动已成功的三个网关
             card.locator("[data-pg-action='retry-failed']").click()
@@ -684,6 +686,20 @@ class AccessUiPlaywrightE2ETests(unittest.TestCase):
         finally:
             ctx.close()
 
+    def _expand_account_add_panel(self, page, *, panel_id: str, open_label: str) -> None:
+        add_btn = page.locator("#btnAccountAddJump")
+        self.assertTrue(add_btn.is_visible(), "顶部添加按钮应可见")
+        self.assertEqual(add_btn.get_attribute("aria-controls"), panel_id)
+        self.assertEqual(add_btn.get_attribute("aria-expanded"), "false")
+        self.assertIn(open_label, add_btn.inner_text())
+        self.assertTrue(page.locator(f"#{panel_id}").is_hidden(), "添加区默认应收起")
+        add_btn.click()
+        page.wait_for_function(
+            f"() => document.getElementById('{panel_id}') && document.getElementById('{panel_id}').hidden === false"
+        )
+        self.assertEqual(add_btn.get_attribute("aria-expanded"), "true")
+        self.assertTrue(page.locator(f"#{panel_id}").is_visible(), "展开后对应添加区应可见")
+
     def test_05_grok_multi_account_hosting_with_fake_backend(self) -> None:
         self.state.grok_logged_in = False
         self.state.grok_login_calls = 0
@@ -714,10 +730,14 @@ class AccessUiPlaywrightE2ETests(unittest.TestCase):
             self.assertIn("web-user-***", panel_text)
             self.assertIn("Web", panel_text)
             self.assertIn("Build", panel_text)
+            self.assertNotIn("console-user-***", panel_text)
+            self.assertNotIn("Console", panel_text)
             self.assertNotIn("手动导入", panel_text)
             self.assertNotIn("设备登录", panel_text)
             self.assertEqual(page.locator("#btnGrokDeviceStart").count(), 0)
-            self.assertIn("添加账号", panel_text)
+            self._expand_account_add_panel(page, panel_id="grokAddFold", open_label="添加 Grok 账号")
+            self.assertIn("添加 Grok 账号", page.locator("#grokAddFold").inner_text())
+            self.assertTrue(page.locator("#btnGrokWebLogin").is_visible())
 
             page.locator("[data-grok-account-id='grok-web-1'] [data-pg-grok-action='web-login-start']").click()
             page.wait_for_selector("#grokWebLoginBox")
@@ -771,7 +791,7 @@ class AccessUiPlaywrightE2ETests(unittest.TestCase):
                     }"""
                 )
                 self.assertTrue(acc_ok, f"{theme} 主题下账号托管弹窗存在横向溢出")
-                page.click("#accountSyncModal button:has-text('关闭')")
+                page.click("#accountSyncModal .pg-page-close")
 
                 # Colab 释放确认框在 1100x660 下居中无溢出且焦点环可见
                 page.locator("button:has-text('算力台')").first.click()

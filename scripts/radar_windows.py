@@ -81,7 +81,11 @@ def dispatch(directory, thread, cli, now, run=subprocess.run):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("thread", type=str)
+    parser.add_argument("--dispatcher", help="独立开发调度线程，省略时沿用日报线程")
     args = parser.parse_args()
+    if args.dispatcher and not re.fullmatch(
+            r"(?:mcp:)?[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}", args.dispatcher):
+        parser.error("invalid dispatcher")
     if not re.fullmatch(r"mcp:[0-9a-f-]{36}", args.thread):
         parser.error("invalid thread")
     directory = (ROOT / command("git", "rev-parse", "--git-common-dir")).resolve()
@@ -91,7 +95,7 @@ def main():
         state = dispatch(directory, args.thread, cli, now)
         if state == "done" and dt.datetime.fromtimestamp(now, TAIPEI).hour >= 12:
             from scripts.iteration import tick
-            outcome = tick(directory, args.thread, cli, now)
+            outcome = tick(directory, args.dispatcher or args.thread, cli, now)
             if outcome != "idle":
                 state += "/" + outcome
     except Exception as exc:

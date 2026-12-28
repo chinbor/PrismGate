@@ -190,6 +190,89 @@ class AccountProbeTests(unittest.TestCase):
         self.assertEqual(account_probe.count_model_accounts("vids2api", "vids-img", vids_cap, category="image"), 1)
         self.assertEqual(account_probe.count_model_accounts("vids2api", "vids-vid", vids_cap, category="video"), 2)
 
+    def test_refresh_result_accepts_only_production_success_enums(self):
+        for value in ("", *sorted(account_probe.FLOW2API_REFRESH_SUCCESS_RESULTS)):
+            self.assertFalse(
+                account_probe._is_refresh_result_bad(value, account_probe.FLOW2API_REFRESH_SUCCESS_RESULTS),
+                value,
+            )
+        for value in ("", *sorted(account_probe.FLOWMUSIC_REFRESH_SUCCESS_RESULTS)):
+            self.assertFalse(
+                account_probe._is_refresh_result_bad(value, account_probe.FLOWMUSIC_REFRESH_SUCCESS_RESULTS),
+                value,
+            )
+        self.assertTrue(
+            account_probe._is_refresh_result_bad(
+                "supabase_jwt_refresh_success",
+                account_probe.FLOW2API_REFRESH_SUCCESS_RESULTS,
+            )
+        )
+        for value in (
+            "unsuccessful",
+            "success: false",
+            "success=false",
+            "totally_fake_success",
+            "refresh_success",
+            "supabase_jwt_refresh_failed",
+            "http 401",
+            "passed",
+            "succeeded",
+        ):
+            self.assertTrue(
+                account_probe._is_refresh_result_bad(value, account_probe.FLOW2API_REFRESH_SUCCESS_RESULTS),
+                value,
+            )
+            self.assertTrue(
+                account_probe._is_refresh_result_bad(value, account_probe.FLOWMUSIC_REFRESH_SUCCESS_RESULTS),
+                value,
+            )
+
+    def test_flowmusic_and_flow2api_priority_over_success_refresh_result(self):
+        future = "2099-01-01T00:00:00+00:00"
+        past = "2000-01-01T00:00:00+00:00"
+        healthy_fm = {
+            "is_active": 1,
+            "at_expires": future,
+            "last_refresh_result": "supabase_jwt_refresh_success",
+            "consecutive_error_count": 0,
+        }
+        self.assertEqual(account_probe.evaluate_flowmusic_account(healthy_fm)["reason"], "ok")
+
+        disabled = dict(healthy_fm, is_active=0)
+        self.assertEqual(account_probe.evaluate_flowmusic_account(disabled)["reason"], "inactive")
+
+        expired = dict(healthy_fm, at_expires=past, consecutive_error_count=5)
+        self.assertEqual(account_probe.evaluate_flowmusic_account(expired)["reason"], "expired")
+
+        consecutive = dict(healthy_fm, consecutive_error_count=3, last_refresh_result="http 401")
+        ev = account_probe.evaluate_flowmusic_account(consecutive)
+        self.assertEqual(ev["reason"], "consecutive_errors")
+        self.assertFalse(ev["healthy"])
+
+        healthy_f2 = {
+            "is_active": 1,
+            "at": "tok",
+            "at_expires": future,
+            "last_st_refresh_result": "success",
+            "ban_reason": "",
+        }
+        self.assertEqual(account_probe.evaluate_flow2api_account(healthy_f2, has_at_col=True)["reason"], "ok")
+        self.assertEqual(
+            account_probe.evaluate_flow2api_account(dict(healthy_f2, is_active=0), has_at_col=True)["reason"],
+            "inactive",
+        )
+        self.assertEqual(
+            account_probe.evaluate_flow2api_account(dict(healthy_f2, at_expires=past), has_at_col=True)["reason"],
+            "expired",
+        )
+        self.assertEqual(
+            account_probe.evaluate_flow2api_account(
+                dict(healthy_f2, last_st_refresh_result="totally_fake_success"),
+                has_at_col=True,
+            )["reason"],
+            "refresh_failed",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

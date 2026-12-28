@@ -38,6 +38,9 @@ class _MockHistoryState:
         self.log_requests: list[str] = []
         self.tasks_mem: dict[str, dict] = {}
         self.tasks_lock = threading.Lock()
+        self.detail_overrides: dict[str, dict] = {}
+        self.v1_post_delay: float = 0.0
+        self.v1_next_responses: list[tuple[int, dict]] = []
         self.seed_data()
 
     def seed_data(self):
@@ -200,7 +203,7 @@ def _build_handler(state: _MockHistoryState):
                 self._send_bytes(200, html.encode("utf-8"), "text/html; charset=utf-8")
                 return
 
-            if path in ("/style.css", "/app.js", "/history.css", "/history.js", "/access.css", "/access.js", "/model_details.css", "/model_details.js"):
+            if path in ("/style.css", "/app.js", "/nav.js", "/history.css", "/history.js", "/access.css", "/access.js", "/model_details.css", "/model_details.js", "/ops.js"):
                 fpath = UI_DIR / path.lstrip("/")
                 ctype = "text/css; charset=utf-8" if path.endswith(".css") else "application/javascript; charset=utf-8"
                 self._send_bytes(200, fpath.read_bytes(), ctype)
@@ -307,7 +310,29 @@ def _build_handler(state: _MockHistoryState):
                     state.tasks_lock,
                 )
                 if handled is not None:
-                    self._send_json(handled[0], handled[1])
+                    code, body_obj = handled
+                    if path.startswith("/api/v1-gateway/history/") and isinstance(body_obj, dict) and isinstance(body_obj.get("task"), dict):
+                        tid = str(body_obj["task"].get("id") or "")
+                        with state.lock:
+                            override = state.detail_overrides.get(tid)
+                        if isinstance(override, dict):
+                            task_copy = dict(body_obj["task"])
+                            for k, v in override.items():
+                                if k == "retry_preview" and isinstance(v, dict):
+                                    rp = dict(task_copy.get("retry_preview") or {})
+                                    for rk, rv in v.items():
+                                        if rv is None:
+                                            rp.pop(rk, None)
+                                        else:
+                                            rp[rk] = rv
+                                    task_copy["retry_preview"] = rp
+                                elif v is None:
+                                    task_copy.pop(k, None)
+                                else:
+                                    task_copy[k] = v
+                            body_obj = dict(body_obj)
+                            body_obj["task"] = task_copy
+                    self._send_json(code, body_obj)
                     return
 
             self._send_json(404, {"ok": False, "message": "not found"})
@@ -322,6 +347,27 @@ def _build_handler(state: _MockHistoryState):
                 auth = self.headers.get("Authorization") or ""
                 if auth != f"Bearer {FAKE_V1_KEY}":
                     self._send_json(401, {"error": {"message": "unauthorized"}})
+                    return
+                idemp_key = self.headers.get("Idempotency-Key")
+                client_id = self.headers.get("X-Client-Id")
+                with state.lock:
+                    delay = state.v1_post_delay
+                    forced = state.v1_next_responses.pop(0) if state.v1_next_responses else None
+                if delay > 0:
+                    time.sleep(delay)
+                if forced is not None:
+                    with state.lock:
+                        state.v1_submissions.append(
+                            {
+                                "path": parsed.path,
+                                "payload": payload,
+                                "id": "",
+                                "idempotency_key": idemp_key,
+                                "client_id": client_id,
+                                "status": forced[0],
+                            }
+                        )
+                    self._send_json(forced[0], forced[1])
                     return
                 kind = "image" if "images" in parsed.path else ("video" if "videos" in parsed.path else "audio")
                 new_id = f"retried-{kind}-{int(time.time() * 1000)}"
@@ -358,7 +404,16 @@ def _build_handler(state: _MockHistoryState):
                 with state.tasks_lock:
                     state.tasks_mem[new_id] = rec
                 with state.lock:
-                    state.v1_submissions.append({"path": parsed.path, "payload": payload, "id": new_id})
+                    state.v1_submissions.append(
+                        {
+                            "path": parsed.path,
+                            "payload": payload,
+                            "id": new_id,
+                            "idempotency_key": idemp_key,
+                            "client_id": client_id,
+                            "status": 200,
+                        }
+                    )
                 self._send_json(200, {"id": new_id, "status": "queued", "model": "veo-demo", "service": "flow2api"})
                 return
 
@@ -423,6 +478,7 @@ class HistoryUiPlaywrightE2ETests(unittest.TestCase):
             page.wait_for_selector("#pgHistList .pg-hist-row")
 
             # 切换每页 10 条并翻页（24 条 -> 第 1 页 10 条，第 2 页 10 条，第 3 页 4 条）
+            page.locator("#pgHistMoreFilters > summary").click()
             page.select_option("#pgHistLimit", "10")
             page.wait_for_function("() => document.querySelectorAll('#pgHistList .pg-hist-row').length === 10")
             self.assertIn("共 24 条 · 第 1 页", page.locator("#pgHistPagerInfo").inner_text())
@@ -565,6 +621,261 @@ class HistoryUiPlaywrightE2ETests(unittest.TestCase):
                 row_bgs[theme] = metrics["rowBg"]
             self.assertNotEqual(row_bgs["dark"], row_bgs["light"])
         finally:
+            ctx.close()
+
+    def test_03_retry_idempotency_interrupted_confirm_409_and_limit_blocked(self):
+        self.state.v1_submissions.clear()
+        self.state.detail_overrides.clear()
+        self.state.v1_next_responses.clear()
+        self.state.v1_post_delay = 0.0
+
+        tid_23 = "hist-e2e-023-abcdef012345"
+        tid_19 = "hist-e2e-019-abcdef012345"
+        tid_18 = "hist-e2e-018-abcdef012345"
+        tid_17 = "hist-e2e-017-abcdef012345"
+
+        # 1) #23 携带合法原 X-Client-Id；依次模拟响应丢失(502)、幂等冲突(409)、重开页面后再次提交成功
+        self.state.detail_overrides[tid_23] = {"client_id": "client-studio-a"}
+        self.state.detail_overrides[tid_18] = {"interrupted": True}
+        self.state.detail_overrides[tid_17] = {
+            "retry_preview": {
+                "can_retry": False,
+                "blocking_reasons": ["已达最大重试次数上限（3 次）"],
+            }
+        }
+        self.state.v1_post_delay = 0.2
+        self.state.v1_next_responses = [
+            (502, {"error": {"message": "上游回执超时丢失"}}),
+            (409, {"error": {"message": "幂等键正在处理中，请勿重复提交"}}),
+        ]
+
+        ctx, page = self._new_page()
+        try:
+            def open_task_retry(tid: str):
+                page.click("#btnV1Gateway")
+                page.wait_for_selector("#v1Overlay.show")
+                page.click("#v1TabHistory")
+                page.fill("#pgHistIdInput", tid)
+                page.click("#pgHistBtnLookup")
+                page.wait_for_selector(f"#pgHistList .pg-hist-row[data-task-id='{tid}']")
+                page.locator(f"#pgHistList .pg-hist-row[data-task-id='{tid}'] .pg-hist-detail-btn").click()
+                page.wait_for_selector("#pgHistDetailView:not([hidden])")
+                page.click("#pgHistDetailRetryBtn")
+                page.wait_for_selector("#pgHistRetryOverlay.show")
+
+            open_task_retry(tid_23)
+            self.assertEqual(page.text_content("#pgHistRetryIdempKey"), f"retry:{tid_23}")
+
+            # 防双击：连续点击两次只发 1 次请求，不自动重发
+            page.evaluate("""() => {
+              const btn = document.getElementById('pgHistRetryConfirmBtn');
+              btn.click();
+              btn.click();
+            }""")
+            page.wait_for_function("() => (document.getElementById('pgHistRetrySubmitFeedback').textContent || '').includes('上游回执超时丢失')")
+            self.assertEqual(len(self.state.v1_submissions), 1)
+            self.assertEqual(self.state.v1_submissions[0]["idempotency_key"], f"retry:{tid_23}")
+            self.assertEqual(self.state.v1_submissions[0]["client_id"], "client-studio-a")
+
+            # 手动再次确认 -> 命中 409，不换键
+            self.state.v1_post_delay = 0.0
+            page.click("#pgHistRetryConfirmBtn")
+            page.wait_for_function("() => (document.getElementById('pgHistRetrySubmitFeedback').textContent || '').includes('幂等冲突（409）')")
+            self.assertEqual(len(self.state.v1_submissions), 2)
+            self.assertEqual(self.state.v1_submissions[1]["idempotency_key"], f"retry:{tid_23}")
+            self.assertEqual(self.state.v1_submissions[1]["client_id"], "client-studio-a")
+
+            # 重开页面后再次打开同一任务提交 -> 仍复用同一稳定键并成功
+            page.reload(wait_until="load")
+            open_task_retry(tid_23)
+            self.assertEqual(page.text_content("#pgHistRetryIdempKey"), f"retry:{tid_23}")
+            page.click("#pgHistRetryConfirmBtn")
+            page.wait_for_selector("#pgHistRetrySuccess:not([hidden])")
+            self.assertEqual(len(self.state.v1_submissions), 3)
+            self.assertEqual(self.state.v1_submissions[2]["idempotency_key"], f"retry:{tid_23}")
+            self.assertEqual(self.state.v1_submissions[2]["client_id"], "client-studio-a")
+
+            # 2) 切换到无原 client_id 的任务 #19：键切换为 retry:#19，不伪造 X-Client-Id
+            page.fill("#pgHistIdInput", tid_19)
+            page.click("#pgHistBtnLookup")
+            page.wait_for_selector(f"#pgHistList .pg-hist-row[data-task-id='{tid_19}']")
+            page.locator(f"#pgHistList .pg-hist-row[data-task-id='{tid_19}'] .pg-hist-detail-btn").click()
+            page.wait_for_selector("#pgHistDetailView:not([hidden])")
+            page.click("#pgHistDetailRetryBtn")
+            page.wait_for_selector("#pgHistRetryOverlay.show")
+            self.assertEqual(page.text_content("#pgHistRetryIdempKey"), f"retry:{tid_19}")
+            self.assertTrue(page.locator("#pgHistRetryInterruptedBox").count() == 0)
+            page.click("#pgHistRetryConfirmBtn")
+            page.wait_for_function("() => !document.getElementById('pgHistRetryOverlay').classList.contains('show')")
+            page.wait_for_selector("#pgHistRetrySuccess:not([hidden])")
+            self.assertEqual(len(self.state.v1_submissions), 4)
+            self.assertEqual(self.state.v1_submissions[3]["idempotency_key"], f"retry:{tid_19}")
+            self.assertIsNone(self.state.v1_submissions[3]["client_id"])
+
+            # 3) 重启中断任务 #18（interrupted: true）：结果待确认，禁止重新提交
+            page.fill("#pgHistIdInput", tid_18)
+            page.click("#pgHistBtnLookup")
+            page.wait_for_selector(f"#pgHistList .pg-hist-row[data-task-id='{tid_18}']")
+            page.locator(f"#pgHistList .pg-hist-row[data-task-id='{tid_18}'] .pg-hist-detail-btn").click()
+            page.wait_for_selector("#pgHistDetailView:not([hidden])")
+            page.click("#pgHistDetailRetryBtn")
+            page.wait_for_selector("#pgHistRetryOverlay.show")
+            interrupted_text = page.locator("#pgHistRetryInterruptedBox").inner_text()
+            self.assertIn("结果待确认", interrupted_text)
+            self.assertIn("不要重新提交", interrupted_text)
+            self.assertTrue(page.locator("#pgHistRetryConfirmBtn").is_disabled())
+            self.assertIn("结果待确认，不要重新提交", page.text_content("#pgHistRetryConfirmBtn") or "")
+            self.assertEqual(page.locator("#pgHistRetryInterruptConfirm").count(), 0)
+            page.click("#pgHistRetryConfirmBtn", force=True)
+            page.wait_for_timeout(300)
+            self.assertEqual(len(self.state.v1_submissions), 4)
+            page.click("#pgHistRetryCancelBtn")
+            page.wait_for_function("() => !document.getElementById('pgHistRetryOverlay').classList.contains('show')")
+            if page.locator("#pgHistDetailView:not([hidden])").count():
+                page.click("#pgHistBackBtn")
+                page.wait_for_selector("#pgHistListView:not([hidden])")
+
+            # 4) 超限禁用任务 #17（can_retry: false）：展示超限提示并禁用提交按钮
+            page.fill("#pgHistIdInput", tid_17)
+            page.click("#pgHistBtnLookup")
+            page.wait_for_selector(f"#pgHistList .pg-hist-row[data-task-id='{tid_17}']")
+            page.locator(f"#pgHistList .pg-hist-row[data-task-id='{tid_17}'] .pg-hist-detail-btn").click()
+            page.wait_for_selector("#pgHistDetailView:not([hidden])")
+            page.click("#pgHistDetailRetryBtn")
+            page.wait_for_selector("#pgHistRetryOverlay.show")
+            blocked_text = page.locator("#pgHistRetryBlocked").inner_text()
+            self.assertIn("已达最大重试次数上限", blocked_text)
+            self.assertTrue(page.locator("#pgHistRetryConfirmBtn").is_disabled())
+            self.assertIn("已达上限", page.text_content("#pgHistRetryConfirmBtn") or "")
+        finally:
+            self.state.detail_overrides.clear()
+            self.state.v1_next_responses.clear()
+            self.state.v1_post_delay = 0.0
+            ctx.close()
+
+    def test_04_interrupted_queued_safe_vs_outcome_unknown_and_legacy(self):
+        self.state.v1_submissions.clear()
+        self.state.detail_overrides.clear()
+        self.state.v1_next_responses.clear()
+        self.state.v1_post_delay = 0.0
+
+        tid_safe = "hist-e2e-016-abcdef012345"
+        tid_unk = "hist-e2e-015-abcdef012345"
+        tid_conflict = "hist-e2e-014-abcdef012345"
+        tid_legacy = "hist-e2e-013-abcdef012345"
+
+        # 1) 明确 interrupted=True 且 outcome_unknown=False（无矛盾）
+        self.state.detail_overrides[tid_safe] = {
+            "interrupted": True,
+            "outcome_unknown": False,
+            "retry_preview": {
+                "interrupted": True,
+                "outcome_unknown": False,
+                "warnings": [
+                    "本次重试将提交新的上游任务并按模型规则计费。",
+                    "本地未能确认上游结果，请先确认原任务未生成，避免重复扣费。",
+                ],
+            },
+        }
+        # 2) 明确 interrupted=True 且 outcome_unknown=True
+        self.state.detail_overrides[tid_unk] = {
+            "interrupted": True,
+            "outcome_unknown": True,
+            "retry_preview": {"interrupted": True, "outcome_unknown": True},
+        }
+        # 3) task 与 retry_preview 存在 outcome_unknown 矛盾 -> 保守按未知处理
+        self.state.detail_overrides[tid_conflict] = {
+            "interrupted": True,
+            "outcome_unknown": True,
+            "retry_preview": {"interrupted": True, "outcome_unknown": False},
+        }
+        # 4) 旧记录：缺 outcome_unknown，即使 error 带“排队中/未提交上游”中文后缀也不得判为安全
+        self.state.detail_overrides[tid_legacy] = {
+            "status": "failed",
+            "error": "网关管理器已重启，任务中断（排队中，未提交上游）",
+            "interrupted": None,
+            "outcome_unknown": None,
+            "retry_preview": {"interrupted": None, "outcome_unknown": None},
+        }
+
+        ctx, page = self._new_page()
+        try:
+            page.click("#btnV1Gateway")
+            page.wait_for_selector("#v1Overlay.show")
+            page.click("#v1TabHistory")
+
+            def open_retry(tid: str):
+                if page.locator("#pgHistRetryOverlay.show").count():
+                    page.keyboard.press("Escape")
+                    page.wait_for_function("() => !document.getElementById('pgHistRetryOverlay').classList.contains('show')")
+                if page.locator("#pgHistDetailView:not([hidden])").count():
+                    page.click("#pgHistBackBtn")
+                    page.wait_for_selector("#pgHistListView:not([hidden])")
+                page.fill("#pgHistIdInput", tid)
+                page.click("#pgHistBtnLookup")
+                page.wait_for_selector(f"#pgHistList .pg-hist-row[data-task-id='{tid}']")
+                page.locator(f"#pgHistList .pg-hist-row[data-task-id='{tid}'] .pg-hist-detail-btn").click()
+                page.wait_for_selector("#pgHistDetailView:not([hidden])")
+                page.click("#pgHistDetailRetryBtn")
+                page.wait_for_selector("#pgHistRetryOverlay.show")
+
+            # Case 1: 排队时中断，未提交上游（不误提示重复计费，仍需手动勾选）
+            open_retry(tid_safe)
+            box = page.locator("#pgHistRetryInterruptedBox")
+            self.assertEqual(box.get_attribute("data-interrupt-kind"), "queued-safe")
+            body_text = page.locator("#pgHistRetryBody").inner_text()
+            self.assertIn("排队时中断，未提交上游", body_text)
+            self.assertNotIn("上游可能已完成", body_text)
+            self.assertNotIn("重复计费", body_text)
+            self.assertNotIn("重复扣费", body_text)
+            self.assertTrue(page.locator("#pgHistRetryConfirmBtn").is_disabled())
+            page.check("#pgHistRetryInterruptConfirm")
+            self.assertFalse(page.locator("#pgHistRetryConfirmBtn").is_disabled())
+            page.click("#pgHistRetryConfirmBtn")
+            page.wait_for_function("() => !document.getElementById('pgHistRetryOverlay').classList.contains('show')")
+            self.assertEqual(len(self.state.v1_submissions), 1)
+            self.assertEqual(self.state.v1_submissions[0]["idempotency_key"], f"retry:{tid_safe}")
+
+            # Case 2: 明确 outcome_unknown=True -> 结果待确认，禁止重新提交
+            open_retry(tid_unk)
+            self.assertEqual(page.locator("#pgHistRetryInterruptedBox").get_attribute("data-interrupt-kind"), "outcome-unknown")
+            unk_text = page.locator("#pgHistRetryInterruptedBox").inner_text()
+            self.assertIn("结果待确认", unk_text)
+            self.assertIn("不要重新提交", unk_text)
+            self.assertTrue(page.locator("#pgHistRetryConfirmBtn").is_disabled())
+            self.assertIn("结果待确认，不要重新提交", page.text_content("#pgHistRetryConfirmBtn") or "")
+            self.assertEqual(page.locator("#pgHistRetryInterruptConfirm").count(), 0)
+            page.click("#pgHistRetryConfirmBtn", force=True)
+            page.wait_for_timeout(300)
+            self.assertEqual(len(self.state.v1_submissions), 1)
+
+            # Case 3: task/preview 矛盾 -> 保守按未知处理
+            open_retry(tid_conflict)
+            self.assertEqual(page.locator("#pgHistRetryInterruptedBox").get_attribute("data-interrupt-kind"), "outcome-unknown")
+            conflict_text = page.locator("#pgHistRetryInterruptedBox").inner_text()
+            self.assertIn("结果待确认", conflict_text)
+            self.assertIn("不要重新提交", conflict_text)
+            self.assertTrue(page.locator("#pgHistRetryConfirmBtn").is_disabled())
+            self.assertEqual(page.locator("#pgHistRetryInterruptConfirm").count(), 0)
+            page.click("#pgHistRetryConfirmBtn", force=True)
+            page.wait_for_timeout(300)
+            self.assertEqual(len(self.state.v1_submissions), 1)
+
+            # Case 4: 旧记录带中文后缀但缺 outcome_unknown -> 不靠中文后缀判安全
+            open_retry(tid_legacy)
+            self.assertEqual(page.locator("#pgHistRetryInterruptedBox").get_attribute("data-interrupt-kind"), "outcome-unknown")
+            legacy_text = page.locator("#pgHistRetryInterruptedBox").inner_text()
+            self.assertIn("结果待确认", legacy_text)
+            self.assertIn("不要重新提交", legacy_text)
+            self.assertTrue(page.locator("#pgHistRetryConfirmBtn").is_disabled())
+            self.assertEqual(page.locator("#pgHistRetryInterruptConfirm").count(), 0)
+            page.click("#pgHistRetryConfirmBtn", force=True)
+            page.wait_for_timeout(300)
+            self.assertEqual(len(self.state.v1_submissions), 1)
+        finally:
+            self.state.detail_overrides.clear()
+            self.state.v1_next_responses.clear()
+            self.state.v1_post_delay = 0.0
             ctx.close()
 
 

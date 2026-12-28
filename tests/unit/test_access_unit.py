@@ -134,6 +134,7 @@ class AccountSyncPerGatewayAndRetryTests(unittest.TestCase):
         with (
             patch.object(account_sync, "find_system_chrome", return_value="chrome.exe"),
             patch.object(self.mgr, "_is_headed_alive", return_value=(True, 9222)),
+            patch.object(self.mgr, "_prepare_interactive_flowmusic_retry", return_value={"ok": True, "port": 9222, "cookies": self.fake_cookies, "focused": True, "message": ""}),
             patch.object(account_sync, "_cdp_collect_cookies", return_value=self.fake_cookies),
             patch.object(account_sync, "_cdp_find_vids_editor_url", return_value="https://docs.google.com/videos/d/demo/edit"),
             patch.object(self.mgr, "_push_to_aistudio2api", side_effect=lambda *a, **k: (touched.append("aistudio2api") or (True, "ok"))),
@@ -184,6 +185,7 @@ class AccountSyncPerGatewayAndRetryTests(unittest.TestCase):
         with (
             patch.object(account_sync, "find_system_chrome", return_value="chrome.exe"),
             patch.object(self.mgr, "_is_headed_alive", return_value=(True, 9222)),
+            patch.object(self.mgr, "_prepare_interactive_flowmusic_retry", return_value={"ok": True, "port": 9222, "cookies": self.fake_cookies, "focused": True, "message": ""}),
             patch.object(account_sync, "_cdp_collect_cookies", return_value=self.fake_cookies),
             patch.object(self.mgr, "_push_to_flowmusic2api", return_value=(True, "FlowMusic2API: 手动修复")),
         ):
@@ -712,7 +714,7 @@ async function run() {
         const body = opts && opts.body ? JSON.parse(opts.body) : {};
         if (!loggedIn && body.auto_login) loggedIn = true;
         if (!loggedIn) return { ok: false, status: 401, json: async () => ({ ok: false, error: 'unauthorized' }) };
-        return { ok: true, status: 200, json: async () => ({ ok: true, accounts, channels: ['Web'], build_enabled: false }) };
+        return { ok: true, status: 200, json: async () => ({ ok: true, accounts, channels: ['Web', 'Console'], build_enabled: false }) };
       }
       if (url === '/api/grok-accounts/enable-build') {
         return { ok: true, status: 200, json: async () => ({ ok: true, channels: ['Web', 'Build'], build_enabled: true }) };
@@ -783,6 +785,9 @@ async function run() {
     assert(!listHtml.includes(FAKE_PASSWORD), 'password must never render');
     assert(listHtml.includes('Web'), 'web channel badge shown');
     assert(listHtml.includes('Build'), 'build channel badge shown');
+    assert(!listHtml.includes('console-***'), 'console-only account must stay hidden');
+    assert(!listHtml.includes('Console'), 'pay-as-you-go Console channel must not render');
+    assert(!String(h.elements.get('grokChannelLabel').textContent || '').includes('Console'), 'channel bar must hide Console even if backend still returns it');
     assert(listHtml.includes('登录'), 'account card has login action');
     assert(listHtml.includes('刷新'), 'account card has refresh action');
     assert(!h.elements.get('grokAccountList').innerHTML.includes('手动导入'), 'sso paste UI removed');

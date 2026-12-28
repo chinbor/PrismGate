@@ -6,7 +6,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from core import model_catalog, model_health, v1_gateway
+from core import account_probe, model_catalog, model_health, v1_gateway
 
 SERVICES = [
     {"id": "aistudio2api", "port": 2048, "default_test_model": "gemini-3.5-flash-lite"},
@@ -53,12 +53,24 @@ class V1GatewayTests(unittest.TestCase):
             model_catalog._MODELS_CACHE.clear()
         # 聚合层新增了模型索引缓存，跨用例需一并清空，否则会读到上个用例的网关映射。
         v1_gateway.invalidate_model_index()
+        account_probe.invalidate_tier_capabilities_cache()
+        self.caps_patch = patch.object(account_probe, "get_gateway_tier_capabilities", return_value={})
+        self.http_patch = patch.object(
+            account_probe,
+            "_http_get_json",
+            side_effect=AssertionError("v1 gateway tests must not probe live gateways"),
+        )
+        self.caps_patch.start()
+        self.http_patch.start()
         FakeConn.body_by_port = {
             2048: {"data": [{"id": "gemini-3.5-flash-lite"}, {"id": "gemini-3.5-pro-image"}]},
             18610: {"data": [{"id": "muse-image"}, {"id": "muse-video"}, {"id": "gemini-3.5-flash-lite"}]},
         }
 
     def tearDown(self):
+        self.http_patch.stop()
+        self.caps_patch.stop()
+        account_probe.invalidate_tier_capabilities_cache()
         self.health_patch.stop()
         self.temp.cleanup()
 

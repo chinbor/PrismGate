@@ -53,17 +53,16 @@ Download `PrismGate-<version>-windows-amd64.zip` from [GitHub Releases](https://
 
 **5-Step Onboarding after Launch:**
 1. **Proxy (`⚙ Settings` → Auto-Detect)**: Configure your local HTTP proxy (Clash/v2rayN) if your network requires a proxy to reach Google services, Muse AI, Grok, and Colab; leave blank for direct connection.
-2. **Google Accounts (`🔑 Account Sync`)**: Sign in once in the isolated Chrome profile and click Sync — automatically provisions all 5 Google gateways (`AIStudio`, `Gemini`, `Flow`, `FlowMusic`, `Vids`) with low-risk auto-keepalive.
-3. **Grok Accounts (Optional)**: Open **Account Sync → Grok**. Each Grok account uses its own isolated browser profile. Click **Add account**, sign in at [grok.com](https://grok.com), then finish the same account's Build authorization in that window. Web and Build are enabled by default; Console stays off until you explicitly review cost and enable it.
-4. **Muse AI (Optional)**: Click **Admin** on the `Muse2API` row (`http://127.0.0.1:18610/`) to sign in with your Muse account.
+2. **Google Accounts (top nav `Accounts`)**: Sign in once in the isolated Chrome profile and click Sync — automatically provisions all 5 Google gateways (`AIStudio`, `Gemini`, `Flow`, `FlowMusic`, `Vids`) with low-risk auto-keepalive.
+3. **Grok Accounts (Optional)**: Open top nav **Accounts → Grok**. Each Grok account uses its own isolated browser profile. Click **Add account**, sign in at [grok.com](https://grok.com), then finish the same account's Build authorization in that window. Only Web and Build are supported; the pay-as-you-go Console channel is disabled and not available for import, refresh, or invocation.
+4. **Muse AI (Optional)**: Open top nav **Accounts → Muse** (independent account, not Google). Click **Web Login (Plugin-Free)** to sign in directly at `muse.ai` inside an isolated per-account Chrome profile — once the workspace loads, PrismGate automatically imports the session over loopback and verifies availability; when a session expires, click **Web Re-login** on the account card to re-authenticate in that account's own profile. The bundled Muse2API browser extension (**v1.0.5**) remains available as a compatible fallback (this page never accepts or echoes Cookie/password inputs). **Health checks (`Check availability`) do not equal a successful session renewal**; use **Try Renew / Renew All** for active sessions.
 5. **Connect Clients (`🔌 V1 Gateway`)**: Copy the Base URL (`http://127.0.0.1:18999/v1`) and Bearer API Key into any OpenAI-compatible app, IDE, or video studio.
 
 ### Grok multi-account hosting
 
-1. Set the shared admin username and password in **Settings → Admin password**. After Grok2API starts, open **Account Sync → Grok**. Existing shared credentials are synced to a fresh Grok admin backend automatically.
+1. Set the shared admin username and password in **Settings → Admin password**. After Grok2API starts, open top nav **Accounts → Grok**. Existing shared credentials are synced to a fresh Grok admin backend automatically.
 2. One Grok account covers both Web and Build. After Web login succeeds, the isolated browser stays open for Build authorization. Signed-in cards show the full email. If SSO expires, PrismGate reuses that account's own profile to sign in again.
-3. Account cards show Web / Build status and quota, with re-login, refresh, disable, and delete actions. Console is a pay-as-you-go channel and is not enabled by default.
-4. To enable Console later, review cost first, then set `PRISMGATE_GROK_API_KEY` and `PRISMGATE_GROK_CHANNELS`, and restart PrismGate.
+3. Account cards show Web / Build status and quota, with re-login, refresh, disable, and delete actions. The pay-as-you-go Console channel is not supported for import, refresh, or invocation.
 
 ### Option 2: Run from Source
 

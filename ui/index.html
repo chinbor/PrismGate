@@ -7,9 +7,9 @@
 <script>
 (function(){try{var t=localStorage.getItem('prismgate_theme');if(t==='light'||t==='dark'){document.documentElement.setAttribute('data-theme',t);}}catch(e){}})();
 </script>
-<link rel="stylesheet" href="/style.css?v=20261224unify" />
-<link rel="stylesheet" href="/history.css?v=20261224hist" />
-<link rel="stylesheet" href="/access.css?v=20261224unify" />
+<link rel="stylesheet" href="/style.css?v=20261226ps9" />
+<link rel="stylesheet" href="/history.css?v=20261226ps9" />
+<link rel="stylesheet" href="/access.css?v=20261226ps9" />
 <link rel="stylesheet" href="/model_details.css?v=20261224models" />
 </head>
 <body>
@@ -34,36 +34,33 @@
           <div class="issues-list" id="issuesList"></div>
         </div>
       </div>
-      <span class="tray-hint">（× 最小化到托盘）</span>
     </div>
 
+    <nav class="desktop-nav" id="desktopNav" aria-label="主导航">
+      <button class="desktop-nav-item is-active" type="button" data-view="overview" aria-current="page">概览</button>
+      <button class="desktop-nav-item" type="button" id="btnAccountSyncTop" data-view="accounts" title="统一管理 Google 五网关、Grok 多账号与 Muse 多账号托管">账号</button>
+      <button class="desktop-nav-item" type="button" data-view="tasks">任务与作品</button>
+      <button class="desktop-nav-item" type="button" data-view="models">模型</button>
+      <button class="desktop-nav-item" type="button" id="btnAlertSettings" data-view="settings" title="配置代理、开机自启、崩溃自愈、后台密码与预警阈值">设置</button>
+    </nav>
+
     <div class="top-actions">
-      <button class="btn" id="btnAccountSyncTop" type="button" onclick="openAccountSyncModal()" title="统一管理 Google 五网关账号与 Grok 多账号托管">
-        <svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="7.5" cy="15.5" r="4.5"/><path d="M21 2l-9.6 9.6"/><path d="M15.5 7.5l3 3L22 7l-3-3"/></svg>
-        <span>账号托管</span>
-      </button>
       <button class="btn btn-primary" id="btnV1Gateway" type="button" onclick="openV1Gateway()" title="查看聚合网关的接入地址、API Key、可用端点与模型清单">
         <svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22v-5"/><path d="M9 8V2"/><path d="M15 8V2"/><path d="M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z"/></svg>
         <span>聚合网关</span>
-      </button>
-      <button class="btn" id="btnAlertSettings" type="button" onclick="openAlertSettingsModal()" title="配置代理、开机自启、崩溃自愈、后台密码与预警阈值">
-        <svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
-        <span>设置</span>
-      </button>
-      <button class="btn" id="btnPreflight" type="button" onclick="openPreflightModal()" title="检查内置 Python 运行时、全部网关文件、Chrome、代理与端口状态">
-        <svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 3h6"/><path d="M10 3v6.5L4.8 18.4A2 2 0 0 0 6.5 21h11a2 2 0 0 0 1.7-2.6L14 9.5V3"/><path d="M8.5 14h7"/></svg>
-        <span id="btnPreflightText">自检</span>
       </button>
       <button class="btn btn-icon" id="btnThemeToggle" type="button" onclick="toggleTheme()" aria-label="切换暗色或浅色主题" title="切换午夜棱镜暗色 / 冰晶浅色主题">
         <svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/></svg>
       </button>
       <div class="ops-menu-wrap" id="opsMenuWrap">
-        <button class="btn" id="btnOpsMenu" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="opsDropdown" onclick="toggleOpsMenu(event)" title="启停全部、过期巡检、低速体检、清理日志与新手引导">
-          <svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/></svg>
-          <span>运维</span>
-          <svg class="ui-icon ui-icon-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"/></svg>
+        <button class="btn" id="btnOpsMenu" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="opsDropdown" onclick="toggleOpsMenu(event)" title="自检、启停全部、过期巡检、低速体检、清理日志与新手引导">
+          <svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/><circle cx="5" cy="12" r="1"/></svg>
+          <span>更多</span>
         </button>
-        <div class="ops-dropdown" id="opsDropdown" role="menu" aria-label="运维操作">
+        <div class="ops-dropdown" id="opsDropdown" role="menu" aria-label="更多操作">
+          <button class="btn btn-sm" id="btnPreflight" type="button" role="menuitem" onclick="closeOpsMenu();openPreflightModal()" title="检查内置 Python 运行时、全部网关文件、Chrome、代理与端口状态">
+            <span id="btnPreflightText">自检</span>
+          </button>
           <button class="btn btn-sm btn-danger" id="btnBatchToggle" type="button" role="menuitem" onclick="closeOpsMenu();toggleAllRunning()">全部停止</button>
           <button class="btn btn-sm" id="btnInspect" type="button" role="menuitem" onclick="closeOpsMenu();inspectAccounts()" title="主动向各网关及上游验证 Cookie/Token 是否过期或限流">过期巡检</button>
           <button class="btn btn-sm" id="btnHealthSweep" type="button" role="menuitem" onclick="closeOpsMenu();toggleHealthSweep()" title="按 6 秒间隔低速串行测试各运行中网关的代表模型，更新模型健康状态">低速体检</button>
@@ -84,6 +81,11 @@
     <button class="btn btn-sm" id="btnRetryStatus" type="button" onclick="pollStatus({ manual: true })">立即重试</button>
   </div>
 
+  <div class="main-stage" id="mainStage">
+  <div class="overview-issue-bar" id="overviewIssueBar" hidden>
+    <div class="overview-action-list" id="overviewActionList" role="list"></div>
+  </div>
+
   <!-- 新手首次 4 步快速上手引导条（检测到已有健康网关凭证后自动收起；可在「🛠 运维 -> 👋 新手引导」随时预览） -->
   <div class="onboarding-banner" id="onboardingBanner">
     <div style="display:flex;flex-direction:column;gap:6px;flex:1;min-width:280px;">
@@ -95,7 +97,7 @@
         <span class="onboarding-arrow">→</span>
         <button class="onboarding-step" onclick="openAccountSyncModal()" title="一处登录 Google 账号，自动同步 AIStudio / Gemini / Flow / FlowMusic / Vids 全部 5 个网关">② 登 Google（账号托管 · 1次同步5网关）</button>
         <span class="onboarding-arrow">→</span>
-        <button class="onboarding-step" onclick="openUrl('http://127.0.0.1:18610/')" title="Muse AI 使用独立账号（同样需科学上网）；点此打开 Muse2API 后台登录">③ 登 Muse（打开 Muse 后台 · 可选）</button>
+        <button class="onboarding-step" onclick="openAccountSyncModal({ tab: 'muse' })" title="Muse AI 使用独立账号（同样需科学上网）；点此进入 Muse 多账号托管">③ 登 Muse（账号托管 · 可选）</button>
         <span class="onboarding-arrow">→</span>
         <button class="onboarding-step" onclick="openV1Gateway()" title="复制 Base URL 与 API Key，粘贴到任意支持 OpenAI 接口的软件即可使用">④ 拿接入地址（聚合网关）</button>
       </div>
@@ -170,6 +172,7 @@
       <pre class="live-log-pre" id="embeddedLogContent">展开日志抽屉后自动加载当前服务日志。</pre>
     </div>
   </div>
+  </div>
 </div>
 
 <!-- 多模态模型在线测试弹窗 -->
@@ -235,7 +238,7 @@
       <span class="modal-title" id="v1ModalTitle" tabindex="-1">聚合网关</span>
       <div class="v1-head-actions">
         <button class="btn btn-sm" type="button" onclick="regenV1Key()">重新生成 Key</button>
-        <button class="btn btn-sm" type="button" onclick="closeV1Gateway()">✕ 关闭</button>
+        <button class="btn btn-sm pg-page-close" type="button" id="btnV1PageClose" onclick="closeV1Gateway()">关闭</button>
       </div>
     </div>
 
@@ -297,10 +300,13 @@
       <div class="v1-panel" id="v1PanelModels" role="tabpanel">
         <div class="v1-model-bar" style="flex-direction:column;align-items:stretch;gap:8px;">
           <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
-            <input class="ui-search" type="search" id="v1ModelSearch" placeholder="搜索模型名 / 用途 / 标签 / 网关…" oninput="renderV1Models()" style="flex:1;">
-            <label class="ui-check">
+            <input class="ui-search" type="search" id="v1ModelSearch" placeholder="搜索模型名" oninput="renderV1Models()" style="flex:1;">
+            <select class="ui-select ui-select-sm" id="v1ServiceFilter" aria-label="按服务筛选" onchange="window.PrismGateNavModels && window.PrismGateNavModels.applyServiceFilter()">
+              <option value="all">全部服务</option>
+            </select>
+            <label class="ui-check pg-model-rec" for="v1OnlyRecommended">
               <input type="checkbox" id="v1OnlyRecommended" checked onchange="renderV1Models()">
-              <span>✨ 仅看主力推荐 (S/A &amp; auto/*)</span>
+              <span>仅看主力推荐</span>
             </label>
           </div>
           <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
@@ -451,59 +457,65 @@
   </div>
 </div>
 
-<!-- 弹窗：账号托管中心（Google 五合一 + Grok 多账号并列） -->
+<!-- 弹窗：账号托管中心（Google 五合一 + Grok 多账号 + Muse 多账号并列） -->
 <div class="overlay" id="accountSyncModal" onclick="if(event.target===this)closeModal('accountSyncModal')">
   <div class="modal host-modal" role="dialog" aria-modal="true" aria-labelledby="accountSyncTitle">
     <div class="modal-head">
-      <span class="modal-title" id="accountSyncTitle" tabindex="-1">账号托管中心</span>
+      <span class="modal-title" id="accountSyncTitle" tabindex="-1">账号</span>
       <div class="ui-row">
-        <button class="btn btn-sm btn-primary" type="button" id="btnSyncAllAccounts" onclick="runSyncAllAccounts()">全部同步</button>
-        <button class="btn btn-sm" type="button" onclick="closeModal('accountSyncModal')">关闭</button>
+        <button class="btn pg-disclosure-btn" type="button" id="btnAccountAddJump" aria-expanded="false" aria-controls="googleAddFold">
+          <span class="pg-disclosure-arrow" aria-hidden="true">▸</span>
+          <span class="pg-disclosure-label">添加 Google 账号</span>
+        </button>
+        <button class="btn btn-sm btn-primary" type="button" id="btnSyncAllAccounts" onclick="runSyncAllAccounts()" title="仅同步已勾选且需更新的目标，已健康的目标会自动跳过">全部同步</button>
+        <button class="btn btn-sm pg-page-close" type="button" onclick="closeModal('accountSyncModal')">返回概览</button>
       </div>
     </div>
     <div class="modal-body ui-stack">
       <div class="account-host-tabs" id="accountHostTabs" role="tablist" aria-label="账号托管渠道">
         <button class="account-host-tab active" type="button" role="tab" id="accountTabGoogle" aria-selected="true" aria-controls="googleAccountPanel" data-account-tab="google">Google 五合一</button>
         <button class="account-host-tab" type="button" role="tab" id="accountTabGrok" aria-selected="false" aria-controls="grokAccountPanel" data-account-tab="grok">Grok 多账号</button>
+        <button class="account-host-tab" type="button" role="tab" id="accountTabMuse" aria-selected="false" aria-controls="museAccountPanel" data-account-tab="muse">Muse 多账号</button>
       </div>
 
       <div id="googleAccountPanel" role="tabpanel" aria-labelledby="accountTabGoogle">
-        <div class="ui-stack">
-          <details class="ui-collapse">
+        <div class="ui-stack account-page-stack">
+          <details class="ui-collapse" id="googleHelpFold">
             <summary>Google 五合一怎么用</summary>
             <div class="ui-note host-help">
-              <div><strong>1 处管理 5 个 Google 网关：</strong>① 添加邮箱 → ② 点「登录」在独立 Chrome 登一次（登完可关）→ ③ 点「同步」导入勾选的网关。</div>
-              <div>AIStudio / Gemini 优先走本机 Chrome 长期导入；Flow / FlowMusic / Vids 用独立环境同步，失效时自动续登。</div>
+              <div><strong>1 处管理 5 个 Google 网关：</strong>① 添加邮箱 → ② 点「登录」在独立 Chrome 登一次（登完可关）→ ③ 点「同步」更新已勾选且需更新的目标，已健康的目标会自动跳过。</div>
+              <div>AIStudio / Gemini 优先走本机 Chrome 长期导入；Flow / FlowMusic / Vids 用独立环境同步，失效时自动续登；「查询状态 / 核实状态」仅读取状态，不会重新提交同步。</div>
               <div class="ui-muted">多号隔离独立环境。自动续登只在 Flow / FlowMusic / Vids 失效时触发，单号 60 分钟冷却。</div>
             </div>
           </details>
 
-          <div class="ui-panel host-add">
-            <div class="host-add-head">
-              <strong>添加 Google 账号</strong>
-              <button class="btn btn-sm btn-primary" type="button" onclick="addSyncAccount()">添加账号</button>
-            </div>
-            <div class="host-add-grid">
-              <div>
-                <label class="ui-label" for="asNewEmail">账号邮箱</label>
-                <input class="ui-field" type="email" id="asNewEmail" placeholder="example@gmail.com">
-              </div>
-              <div>
-                <label class="ui-label" for="asNewProxy">单号专用代理（可选，留空走默认）</label>
-                <input class="ui-field" type="text" id="asNewProxy" placeholder="http://127.0.0.1:7897">
-              </div>
-            </div>
-            <div class="ui-row host-checks">
-              <label class="ui-check"><input type="checkbox" id="asNewAIStudio" checked> AIStudio2API</label>
-              <label class="ui-check"><input type="checkbox" id="asNewGemini" checked> Gemini2API</label>
-              <label class="ui-check"><input type="checkbox" id="asNewFlow2" checked> Flow2API</label>
-              <label class="ui-check"><input type="checkbox" id="asNewFlowMusic" checked> FlowMusic2API</label>
-              <label class="ui-check"><input type="checkbox" id="asNewVids" checked> Vids2API</label>
-              <label class="ui-check"><input type="checkbox" id="asNewAutoHeal" checked> 失效后台自动续登</label>
-            </div>
-          </div>
-
           <div id="accountSyncList" class="host-acc-list"></div>
+
+          <section class="ui-panel host-add-fold pg-disclosure-panel" id="googleAddFold" data-pg-disclosure="google" aria-label="添加 Google 账号" hidden>
+            <div class="host-add">
+              <div class="host-add-head">
+                <button class="btn btn-sm btn-primary" type="button" onclick="addSyncAccount()">确认添加</button>
+              </div>
+              <div class="host-add-grid">
+                <div>
+                  <label class="ui-label" for="asNewEmail">账号邮箱</label>
+                  <input class="ui-field" type="email" id="asNewEmail" placeholder="example@gmail.com">
+                </div>
+                <div class="host-proxy-row" id="googleProxyFold">
+                  <label class="ui-label" for="asNewProxy">单号专用代理（可选，留空走默认）</label>
+                  <input class="ui-field" type="text" id="asNewProxy" placeholder="http://127.0.0.1:7897">
+                </div>
+              </div>
+              <div class="ui-row host-checks">
+                <label class="ui-check"><input type="checkbox" id="asNewAIStudio" checked> AIStudio2API</label>
+                <label class="ui-check"><input type="checkbox" id="asNewGemini" checked> Gemini2API</label>
+                <label class="ui-check"><input type="checkbox" id="asNewFlow2" checked> Flow2API</label>
+                <label class="ui-check"><input type="checkbox" id="asNewFlowMusic" checked> FlowMusic2API</label>
+                <label class="ui-check"><input type="checkbox" id="asNewVids" checked> Vids2API</label>
+                <label class="ui-check"><input type="checkbox" id="asNewAutoHeal" checked> 失效后台自动续登</label>
+              </div>
+            </div>
+          </section>
         </div>
       </div>
 
@@ -513,6 +525,7 @@
             <summary>Grok 多账号怎么用</summary>
             <div class="ui-note host-help">
               <div><strong>一个 Grok 账号同时用于 Web 和 Build。</strong>点「添加账号」后，先在独立浏览器登录 Web，窗口会保持打开并接着出现 Build 授权页。</div>
+              <div>「刷新」对 Web 仅刷新额度（不续期），对 Build 仅刷新令牌；如凭据失效需设备授权，请点「重新登录」或「补齐 / 重新同步 Build」完成授权。</div>
               <div>已登录账号显示「重新登录」，只有会话失效时才需要再登。每个账号使用自己的独立浏览器环境。</div>
             </div>
           </details>
@@ -553,26 +566,96 @@
               <button class="btn btn-sm btn-primary" type="button" id="btnGrokEnableBuild" data-pg-grok-action="enable-build">开启 Build 目录</button>
             </div>
 
-            <div class="ui-panel host-add">
-              <div class="host-add-head">
-                <strong>添加 Grok 账号</strong>
-                <button class="btn btn-sm btn-primary" type="button" id="btnGrokWebLogin" data-pg-grok-action="web-login-start">添加账号</button>
-              </div>
-              <div class="ui-muted">每个账号一份独立浏览器环境。先完成 Web 登录，窗口会保持打开并继续 Build 授权。</div>
-              <div class="grok-device-box" id="grokWebLoginBox" hidden>
-                <div class="ui-muted" id="grokWebLoginStatus">请在该账号的独立浏览器中完成登录，完成后会自动接入。</div>
-                <button class="btn btn-sm" type="button" id="btnGrokWebLoginCancel" data-pg-grok-action="web-login-cancel">取消登录</button>
-              </div>
-              <div class="grok-device-box" id="grokDeviceBox" hidden>
-                <div class="grok-device-code-row">短码 <code id="grokDeviceCode">--------</code></div>
-                <div class="grok-device-link-row"><a id="grokDeviceLink" href="#" target="_blank" rel="noopener">打开官方验证页</a></div>
-                <div class="ui-muted" id="grokDeviceStatus">等待你在官方页面完成 Build 授权…</div>
-                <button class="btn btn-sm" type="button" id="btnGrokDeviceCancel" data-pg-grok-action="device-cancel">取消 Build 授权</button>
-              </div>
-            </div>
-
             <div id="grokAccountList" class="host-acc-list"></div>
+
+            <section class="ui-panel host-add-fold pg-disclosure-panel" id="grokAddFold" data-pg-disclosure="grok" aria-label="添加 Grok 账号" hidden>
+              <div class="host-add">
+                <div class="host-add-head">
+                  <strong>添加 Grok 账号</strong>
+                  <button class="btn btn-sm btn-primary" type="button" id="btnGrokWebLogin" data-pg-grok-action="web-login-start">启动独立浏览器登录</button>
+                </div>
+                <div class="ui-muted">每个账号一份独立浏览器环境。先完成 Web 登录，窗口会保持打开并继续 Build 授权。</div>
+                <div class="grok-device-box" id="grokWebLoginBox" hidden>
+                  <div class="ui-muted" id="grokWebLoginStatus">请在该账号的独立浏览器中完成登录，完成后会自动接入。</div>
+                  <button class="btn btn-sm" type="button" id="btnGrokWebLoginCancel" data-pg-grok-action="web-login-cancel">取消登录</button>
+                </div>
+                <div class="grok-device-box" id="grokDeviceBox" hidden>
+                  <div class="grok-device-code-row">短码 <code id="grokDeviceCode">--------</code></div>
+                  <div class="grok-device-link-row"><a id="grokDeviceLink" href="#" target="_blank" rel="noopener">打开官方验证页</a></div>
+                  <div class="ui-muted" id="grokDeviceStatus">等待你在官方页面完成 Build 授权…</div>
+                  <button class="btn btn-sm" type="button" id="btnGrokDeviceCancel" data-pg-grok-action="device-cancel">取消 Build 授权</button>
+                </div>
+              </div>
+            </section>
           </div>
+        </div>
+      </div>
+
+      <div id="museAccountPanel" role="tabpanel" aria-labelledby="accountTabMuse" hidden>
+        <div class="ui-stack">
+          <details class="ui-collapse">
+            <summary>Muse 多账号怎么用</summary>
+            <div class="ui-note host-help">
+              <div><strong>沿用 Muse2API 浏览器扩展同步本机登录态：</strong>本页不接收或展示 Cookie / 凭证，不提供直登入口，也<strong>不会在失效后自动重登</strong>。</div>
+              <div><strong>动作区分：</strong>「刷新列表」仅读取当前列表状态，不检测也不续期；「检测可用性」会真实探活（可能附带保活/刷新会话，不承诺不续期）；「尝试续期 / 全部尝试续期」用于延长仍有效会话；会话失效或过期（需重新授权）请点「更新登录」通过扩展重新导入。</div>
+              <div>新增或更新账号登录时，在已登录 <code>muse.ai</code> 的系统浏览器点击扩展图标，按引导选择「新增账号」或「更新已有账号」。<strong>扩展 1.0.5 增强本地目标确认保护，1.0.4 起可更新但无此保护，旧版扩展（1.0.4 以前）仅支持新增账号</strong>；升级后须在浏览器扩展页重新加载，且仍需手动核对当前窗口的官网登录身份。点击按钮、刷新列表或仅时间变化均不代表授权成功，请以「检测可用性」核验结果为准。</div>
+              <div class="ui-muted">每号区分当前状态、视频通道（冷却仅影响视频，不影响对话/生图）与上次动作（保活历史），并将网络错误与账号失效分开提示；高阶功能保留在「高级后台」。</div>
+            </div>
+          </details>
+
+          <div class="ui-panel host-toolbar" id="museToolbar">
+            <span class="ui-muted" id="museSessionSummary">正在准备 Muse 账号状态…</span>
+            <div class="ui-row">
+              <button class="btn btn-sm" type="button" id="btnMuseReload" data-pg-muse-action="reload" title="仅重新读取当前账号列表状态，不检测也不续期">刷新列表</button>
+              <button class="btn btn-sm" type="button" id="btnMuseKeepaliveAll" data-pg-muse-action="keepalive-all" title="对仍有效账号尝试续期保活；不会自动重登，已失效账号需通过扩展重新授权">全部尝试续期</button>
+              <button class="btn btn-sm" type="button" id="btnMuseDownloadExt" data-pg-muse-action="download-ext" title="通过系统浏览器打开 Muse2API 扩展下载地址">下载扩展</button>
+              <button class="btn btn-sm" type="button" id="btnMuseOpenAdmin" data-pg-muse-action="open-admin" title="通过系统浏览器打开 Muse2API 原始高级后台">高级后台</button>
+            </div>
+          </div>
+
+          <div class="muse-alert-box" id="museErrorBox" role="alert" aria-live="polite" hidden>
+            <div class="muse-alert-main">
+              <strong id="museErrorTitle">Muse 服务暂不可用</strong>
+              <span class="muse-alert-text" id="museErrorText">请确认 Muse2API 已启动，或检查本机管理保护配置后重试。</span>
+            </div>
+            <div class="ui-row">
+              <button class="btn btn-sm btn-primary" type="button" id="btnMuseRetry" data-pg-muse-action="reload">重试</button>
+              <button class="btn btn-sm" type="button" id="btnMuseErrorAdmin" data-pg-muse-action="open-admin">高级后台</button>
+            </div>
+          </div>
+
+          <div class="muse-summary-box" id="museKeepaliveSummaryBox" role="status" aria-live="polite" hidden>
+            <div class="muse-summary-main">
+              <strong id="museKeepaliveSummaryTitle">全部保活结果</strong>
+              <span class="muse-summary-text" id="museKeepaliveSummaryText"></span>
+            </div>
+            <button class="btn btn-sm" type="button" id="btnMuseDismissSummary" data-pg-muse-action="dismiss-keepalive-summary" aria-label="关闭保活结果提示">✕</button>
+          </div>
+
+          <div class="ui-panel" id="museLoadingBox" hidden>
+            <div class="ui-muted">正在加载 Muse 账号列表…</div>
+          </div>
+
+          <div id="museAccountList" class="host-acc-list"></div>
+
+          <section class="ui-panel host-add-fold pg-disclosure-panel" id="museAddFold" data-pg-disclosure="muse" aria-label="添加 Muse 账号或更新登录" hidden>
+            <div class="host-add" id="museAddBox">
+              <div class="host-add-head">
+                <strong id="museAddTitle">添加 Muse 账号 / 更新登录</strong>
+                <div class="ui-row">
+                  <button class="btn btn-sm btn-primary" type="button" id="btnMuseWebLoginStart" data-pg-muse-action="web-login-start" title="打开独立隔离浏览器登录 muse.ai，无需安装浏览器扩展">网页登录（免插件）</button>
+                  <button class="btn btn-sm" type="button" id="btnMuseGuideAdd" data-pg-muse-action="guide-add">打开扩展导入引导</button>
+                  <button class="btn btn-sm" type="button" id="btnMuseGuideClose" data-pg-muse-action="guide-close" hidden>收起引导</button>
+                </div>
+              </div>
+              <div class="ui-muted" id="museAddSub">推荐点「网页登录（免插件）」在独立浏览器直接登录 muse.ai（自动隔离多账号并导入验证）；也可沿用现有扩展同步（推荐 1.0.5 增强本地目标确认；1.0.4 起可更新但无此保护，点击引导或刷新列表不代表授权成功），本页不接收凭证。</div>
+              <div class="grok-device-box" id="museWebLoginBox" hidden>
+                <div class="ui-muted" id="museWebLoginStatus">请在独立浏览器中完成 Muse 登录，进入工作区后会自动导入并验证。</div>
+                <button class="btn btn-sm" type="button" id="btnMuseWebLoginCancel" data-pg-muse-action="web-login-cancel">取消登录</button>
+              </div>
+              <div class="muse-guide-box" id="museGuideBox" hidden></div>
+            </div>
+          </section>
         </div>
       </div>
     </div>
@@ -687,63 +770,112 @@ print(subprocess.check_output(["nvidia-smi", "--query-gpu=name,memory.total", "-
 
 <!-- 弹窗：系统设置（代理与预警阈值） -->
 <div class="overlay" id="alertSettingsModal" onclick="if(event.target===this)closeModal('alertSettingsModal')">
-  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="alertSettingsTitle" style="max-width:500px;">
+  <div class="modal settings-page-modal" role="dialog" aria-modal="true" aria-labelledby="alertSettingsTitle">
     <div class="modal-head">
-      <span class="modal-title" id="alertSettingsTitle" tabindex="-1">系统与预警设置</span>
-      <button class="btn btn-sm" type="button" onclick="closeModal('alertSettingsModal')">关闭</button>
+      <span class="modal-title" id="alertSettingsTitle" tabindex="-1">设置</span>
+      <button class="btn btn-sm pg-page-close" type="button" onclick="closeModal('alertSettingsModal')">返回概览</button>
     </div>
-    <div class="modal-body" style="display:flex;flex-direction:column;gap:12px;">
-      <!-- 系统守护与开机自启（原生 button role="switch" 支持完整键盘交互） -->
-      <div class="ui-panel" style="display:flex;flex-direction:column;gap:8px;">
-        <div style="display:flex;align-items:center;justify-content:space-between;font-size:12.5px;">
+    <div class="modal-body settings-page-body">
+      <section class="settings-group" aria-labelledby="settingsGroupCommon">
+        <h2 class="settings-group-title" id="settingsGroupCommon">常用设置</h2>
+        <div id="cfgProxyFieldWrap" class="settings-field">
+          <div class="settings-field-head">
+            <label for="cfgProxyUrl"><strong>代理地址</strong>（留空表示直连）</label>
+            <button class="btn btn-sm" type="button" id="btnDetectProxy" onclick="detectLocalProxy()">自动探测</button>
+          </div>
+          <div class="ui-muted">用于访问 Google 系网关、Muse AI 与 Colab。海外或已开 TUN 全局模式时可留空直连。</div>
+          <input class="ui-field" type="text" id="cfgProxyUrl" placeholder="例如 http://127.0.0.1:7897" autocomplete="off">
+          <div id="proxyDetectHint" class="ui-muted" style="display:none;"></div>
+        </div>
+      </section>
+
+      <section class="settings-group" aria-labelledby="settingsGroupBoot">
+        <h2 class="settings-group-title" id="settingsGroupBoot">服务启动</h2>
+        <div class="settings-row">
           <span id="lblSwWatchdog">崩溃自愈守护（网关意外退出 4 秒内自动拉起）</span>
           <button type="button" class="switch on" id="swWatchdog" role="switch" aria-checked="true" aria-labelledby="lblSwWatchdog" onclick="toggleWatchdog()"></button>
         </div>
-        <div style="display:flex;align-items:center;justify-content:space-between;font-size:12.5px;">
+        <div class="settings-row">
           <span id="lblSwAllAutostart">全部网关随管家自动启动</span>
           <button type="button" class="switch" id="swAllAutostart" role="switch" aria-checked="false" aria-labelledby="lblSwAllAutostart" onclick="toggleAllAutostart()"></button>
         </div>
-        <div style="display:flex;align-items:center;justify-content:space-between;font-size:12.5px;">
+        <div class="settings-row">
           <span id="lblSwMgrAutostart">管家加入 Windows 开机自启</span>
           <button type="button" class="switch" id="swMgrAutostart" role="switch" aria-checked="false" aria-labelledby="lblSwMgrAutostart" onclick="toggleManagerAutostart()"></button>
         </div>
-        <div style="display:flex;align-items:center;justify-content:space-between;border-top:1px solid var(--border);padding-top:8px;font-size:12.5px;">
-          <span>7 个网关统一后台密码与本机免密登录</span>
+        <div class="settings-row">
+          <label for="cfgColabIdleStop">Colab 空闲自动释放（分钟，0 为关闭）</label>
+          <input class="ui-field ui-field-sm" type="number" id="cfgColabIdleStop" min="0" max="360" step="5">
+        </div>
+      </section>
+
+      <section class="settings-group" aria-labelledby="settingsGroupNotify">
+        <h2 class="settings-group-title" id="settingsGroupNotify">通知</h2>
+        <div class="settings-row">
+          <span id="lblCfgNotify">开启桌面托盘预警通知</span>
+          <input type="checkbox" class="switch-input" id="cfgNotifyEnabled" checked aria-labelledby="lblCfgNotify">
+        </div>
+        <div class="settings-row">
+          <label for="cfgLowCreditWarn">Flow / Music 低积分预警阈值（0 为关闭）</label>
+          <input class="ui-field ui-field-sm" type="number" id="cfgLowCreditWarn" min="0" step="50">
+        </div>
+        <div class="settings-row">
+          <label for="cfgCookieExpireDays">Cookie 临期提醒天数（0 为关闭）</label>
+          <input class="ui-field ui-field-sm" type="number" id="cfgCookieExpireDays" min="0" max="90" step="1">
+        </div>
+      </section>
+
+      <section class="settings-group" aria-labelledby="settingsGroupAdvanced">
+        <h2 class="settings-group-title" id="settingsGroupAdvanced">高级选项</h2>
+        <div class="settings-row">
+          <span>管理后台密码默认隐藏，仅在需要时打开</span>
           <button class="btn btn-sm" type="button" onclick="openAdminAuthModal()">管理后台密码</button>
         </div>
-      </div>
+      </section>
 
-      <div id="cfgProxyFieldWrap" style="display:flex;flex-direction:column;gap:6px;font-size:12.5px;">
-        <div style="display:flex;align-items:center;justify-content:space-between;">
-          <label for="cfgProxyUrl"><strong>科学上网代理地址</strong>（留空表示直连）</label>
-          <button class="btn btn-sm" type="button" id="btnDetectProxy" onclick="detectLocalProxy()">自动探测</button>
+      <details class="settings-group settings-backup-fold" id="settingsBackupFold" ontoggle="onSettingsBackupFoldToggle(this)">
+        <summary class="settings-backup-summary" id="settingsBackupSummary">
+          <span class="settings-group-title">设置备份</span>
+          <span class="ui-muted settings-backup-summary-hint">仅本机非敏感设置</span>
+        </summary>
+        <div class="settings-backup-body">
+          <div class="ui-muted settings-backup-scope">仅备份本机的守护、通知、预警、并发等设置，不含账号凭据、代理地址、任务和作品。</div>
+          <div class="settings-backup-toolbar">
+            <button class="btn btn-sm" type="button" id="btnSettingsBackupCreate" onclick="createSettingsBackup()">创建备份</button>
+            <select class="ui-select ui-select-sm settings-backup-select" id="settingsBackupSelect" aria-label="选择设置备份" onchange="onSettingsBackupSelectChange()">
+              <option value="">暂无可用备份</option>
+            </select>
+            <button class="btn btn-sm" type="button" id="btnSettingsBackupPreview" onclick="previewSelectedSettingsBackup()" disabled>预览变更</button>
+            <button class="btn btn-sm" type="button" id="btnSettingsBackupUndo" onclick="promptSettingsBackupUndo()" disabled>撤销上次恢复</button>
+          </div>
+          <div class="settings-backup-feedback" id="settingsBackupFeedback" role="status" aria-live="polite" hidden></div>
+          <div class="settings-backup-preview" id="settingsBackupPreview" hidden>
+            <div class="settings-backup-preview-head">
+              <strong id="settingsBackupPreviewTitle">变更预览</strong>
+              <button class="btn btn-sm" type="button" id="btnSettingsBackupRePreview" onclick="previewSelectedSettingsBackup()" hidden>重新预览</button>
+            </div>
+            <div class="settings-backup-changes" id="settingsBackupChanges"></div>
+            <div class="settings-backup-confirm" id="settingsBackupRestoreConfirmBox" hidden>
+              <label class="settings-backup-check">
+                <input type="checkbox" id="chkSettingsBackupRestoreConfirm" onchange="syncSettingsBackupButtons()">
+                <span>我已核对以上变更，确认恢复所选备份</span>
+              </label>
+              <button class="btn btn-sm btn-primary" type="button" id="btnSettingsBackupRestore" onclick="confirmRestoreSettingsBackup()" disabled>确认恢复</button>
+            </div>
+          </div>
+          <div class="settings-backup-undo-confirm" id="settingsBackupUndoConfirmBox" hidden>
+            <span class="settings-backup-undo-copy">确认撤销上次恢复？将回退上次恢复前的本机非敏感设置（部分项可能跳过）。</span>
+            <div class="settings-backup-undo-actions">
+              <button class="btn btn-sm" type="button" id="btnSettingsBackupUndoCancel" onclick="cancelSettingsBackupUndo()">取消</button>
+              <button class="btn btn-sm btn-danger" type="button" id="btnSettingsBackupUndoConfirm" onclick="confirmUndoSettingsBackup()">确认撤销</button>
+            </div>
+          </div>
         </div>
-        <div class="ui-muted" style="font-size:12px;line-height:1.45;">
-          用于访问 Google 系网关（AIStudio / Gemini / Flow / Vids）、Muse AI 与 Colab；如果你在海外、或代理软件已开 TUN 全局模式，留空直连即可。
-        </div>
-        <input class="ui-field" type="text" id="cfgProxyUrl" placeholder="例如 http://127.0.0.1:7897（Clash Verge / Mihomo / v2rayN 等）" style="font-family:monospace;font-size:12px;">
-        <div id="proxyDetectHint" class="ui-muted" style="font-size:12px;display:none;"></div>
-      </div>
-      <label style="display:flex;align-items:center;justify-content:space-between;font-size:12.5px;">
-        <span>开启桌面托盘预警通知</span>
-        <input type="checkbox" id="cfgNotifyEnabled" checked>
-      </label>
-      <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;font-size:12.5px;">
-        <label for="cfgLowCreditWarn">Flow / Music 低积分预警阈值（0 为关闭）</label>
-        <input class="ui-field ui-field-sm" type="number" id="cfgLowCreditWarn" min="0" step="50" style="width:96px;">
-      </div>
-      <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;font-size:12.5px;">
-        <label for="cfgCookieExpireDays">Cookie 临期提醒天数（0 为关闭）</label>
-        <input class="ui-field ui-field-sm" type="number" id="cfgCookieExpireDays" min="0" max="90" step="1" style="width:96px;">
-      </div>
-      <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;font-size:12.5px;">
-        <label for="cfgColabIdleStop">Colab 空闲自动释放防烧 CU（分钟，0 为关闭）</label>
-        <input class="ui-field ui-field-sm" type="number" id="cfgColabIdleStop" min="0" max="360" step="5" style="width:96px;">
-      </div>
-      <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:4px;">
-        <button class="btn btn-sm" type="button" onclick="closeModal('alertSettingsModal')">取消</button>
-        <button class="btn btn-sm btn-primary" type="button" id="btnSaveAlertSettings" onclick="saveAlertSettings()">保存设置</button>
-      </div>
+      </details>
+    </div>
+    <div class="settings-actions settings-actions-bar">
+      <button class="btn btn-sm" type="button" onclick="closeModal('alertSettingsModal')">取消</button>
+      <button class="btn btn-sm btn-primary" type="button" id="btnSaveAlertSettings" onclick="saveAlertSettings()">保存设置</button>
     </div>
   </div>
 </div>
@@ -809,10 +941,25 @@ print(subprocess.check_output(["nvidia-smi", "--query-gpu=name,memory.total", "-
   </div>
 </div>
 
-<script src="/app.js?v=20261224unify"></script>
-<script src="/history.js?v=20261224unify"></script>
-<script src="/access.js?v=20261224finish"></script>
+<script src="/app.js?v=20261226ps9"></script>
+<script src="/history.js?v=20261226ps9"></script>
+<script src="/access.js?v=20261228muse1"></script>
 <script src="/model_details.js?v=20261224unify"></script>
 <script src="/ops.js?v=20261224ops"></script>
+<script src="/nav.js?v=20261226ps9"></script>
+<script>
+if (window.PrismGateNav && typeof window.PrismGateNav.init === 'function') {
+  window.PrismGateNav.init();
+} else {
+  var msg = '导航模块加载失败，请重启 PrismGate 管家后刷新页面。';
+  if (typeof window.toast === 'function') window.toast(msg, false);
+  var bar = document.getElementById('overviewIssueBar');
+  var list = document.getElementById('overviewActionList');
+  if (bar && list) {
+    bar.hidden = false;
+    list.innerHTML = '<div class="overview-empty" role="alert">' + msg + '</div>';
+  }
+}
+</script>
 </body>
 </html>

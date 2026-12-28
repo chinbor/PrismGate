@@ -10,7 +10,10 @@ import time
 import unittest
 from unittest.mock import MagicMock, patch
 
-from core import account_sync
+import sqlite3
+from datetime import UTC, datetime, timedelta
+
+from core import account_probe, account_sync
 
 
 class TestAccountSyncAutoHeal(unittest.TestCase):
@@ -69,7 +72,11 @@ class TestAccountSyncAutoHeal(unittest.TestCase):
             patch.object(self.mgr, "sync_account", side_effect=fake_sync),
             patch.object(account_sync.time, "sleep", side_effect=lambda s: sleeps.append(s)),
         ):
-            self.mgr.trigger_auto_heal_if_needed(flow2api_bad=True, flowmusic_bad=False)
+            self.mgr.trigger_auto_heal_if_needed(
+                flow2api_bad=True,
+                flowmusic_bad=False,
+                bad_emails_by_service={"flow2api": ["a@gmail.com", "b@gmail.com"]},
+            )
             self.assertTrue(done.wait(timeout=3.0), "自动急救线程应在超时前完成")
             # 等线程把 _healing 标志复位
             for _ in range(20):
@@ -85,7 +92,11 @@ class TestAccountSyncAutoHeal(unittest.TestCase):
             self.assertLessEqual(sleeps[0], 30.0)
 
             # 3) 紧接着再次触发必须被 60 分钟冷却锁拦截，绝不重复触发
-            self.mgr.trigger_auto_heal_if_needed(flow2api_bad=True, flowmusic_bad=True)
+            self.mgr.trigger_auto_heal_if_needed(
+                flow2api_bad=True,
+                flowmusic_bad=True,
+                bad_emails_by_service={"flow2api": ["a@gmail.com", "b@gmail.com"]},
+            )
             time.sleep(0.1)
             self.assertEqual(len(calls), 2)
 
@@ -424,6 +435,81 @@ class TestAccountSyncAutoHeal(unittest.TestCase):
         cks = json.loads(captured_payload["body"]["cookies"])
         self.assertFalse(cks[0]["session"])
         self.assertEqual(cks[0]["expirationDate"], 1900000000.0)
+
+
+class TestAccountSyncHealthAgreesWithProbe(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory(prefix="gm_test_sync_health_")
+        self.mgr_dir = os.path.join(self.tmp.name, "GatewayManager")
+        self.ws_dir = self.tmp.name
+        os.makedirs(self.mgr_dir, exist_ok=True)
+        self.mgr = account_sync.AccountSyncManager(
+            manager_dir=self.mgr_dir,
+            workspace_dir=self.ws_dir,
+            default_proxy_url="",
+            admin_token_getter=lambda sid: "dummy-token",
+        )
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    def _future(self) -> str:
+        return (datetime.now(UTC) + timedelta(hours=1)).isoformat()
+
+    def test_flowmusic_production_success_enum_is_healthy_for_probe_and_sync(self) -> None:
+        db = os.path.join(self.ws_dir, "gateways", "FlowMusic2API", "data", "flowmusic2api.db")
+        os.makedirs(os.path.dirname(db), exist_ok=True)
+        conn = sqlite3.connect(db)
+        try:
+            conn.execute(
+                "CREATE TABLE accounts (email TEXT, subscription_tier TEXT, credits INTEGER, is_active INTEGER, "
+                "at_expires TEXT, last_refresh_result TEXT, consecutive_error_count INTEGER)"
+            )
+            conn.execute(
+                "INSERT INTO accounts VALUES (?, 'pro', 10, 1, ?, ?, 0)",
+                ("a@gmail.com", self._future(), "supabase_jwt_refresh_success"),
+            )
+            conn.execute(
+                "INSERT INTO accounts VALUES (?, 'pro', 10, 1, ?, ?, 0)",
+                ("b@gmail.com", self._future(), "totally_fake_success"),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+        probe = account_probe._probe_flowmusic2api(self.ws_dir, time.time())
+        self.assertEqual(probe["per_account"]["a@gmail.com"]["state"], "ok")
+        self.assertTrue(probe["per_account"]["a@gmail.com"]["healthy"])
+        self.assertEqual(probe["per_account"]["b@gmail.com"]["reason"], "refresh_failed")
+        self.assertTrue(self.mgr._is_flowmusic_account_healthy("a@gmail.com"))
+        self.assertFalse(self.mgr._is_flowmusic_account_healthy("b@gmail.com"))
+
+    def test_flow2api_success_enum_is_healthy_for_probe_and_sync(self) -> None:
+        db = os.path.join(self.ws_dir, "gateways", "Flow2API", "data", "flow.db")
+        os.makedirs(os.path.dirname(db), exist_ok=True)
+        conn = sqlite3.connect(db)
+        try:
+            conn.execute(
+                "CREATE TABLE tokens (email TEXT, is_active INTEGER, credits INTEGER, at TEXT, at_expires TEXT, "
+                "last_st_refresh_result TEXT, ban_reason TEXT)"
+            )
+            conn.execute(
+                "INSERT INTO tokens VALUES (?, 1, 10, 'tok', ?, 'success', '')",
+                ("a@gmail.com", self._future()),
+            )
+            conn.execute(
+                "INSERT INTO tokens VALUES (?, 1, 10, 'tok', ?, 'unsuccessful', '')",
+                ("b@gmail.com", self._future()),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+        probe = account_probe._probe_flow2api(self.ws_dir, time.time())
+        self.assertEqual(probe["per_account"]["a@gmail.com"]["state"], "ok")
+        self.assertEqual(probe["per_account"]["b@gmail.com"]["reason"], "refresh_failed")
+        self.assertTrue(self.mgr._is_flow2api_account_healthy("a@gmail.com"))
+        self.assertFalse(self.mgr._is_flow2api_account_healthy("b@gmail.com"))
 
 
 if __name__ == "__main__":

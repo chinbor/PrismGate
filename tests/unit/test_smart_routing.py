@@ -1,7 +1,7 @@
 import unittest
 from unittest.mock import patch
 
-from core import model_catalog, model_health, v1_gateway
+from core import account_probe, model_catalog, model_health, v1_gateway
 
 
 SERVICES = [
@@ -33,8 +33,21 @@ class SmartRoutingTests(unittest.TestCase):
     def setUp(self):
         v1_gateway.reset_stats()
         v1_gateway.invalidate_model_index()
+        account_probe.invalidate_tier_capabilities_cache()
+        # 路由会探测本机网关账号池；单测只使用合成目录，账号可用性保持未知。
+        self.caps_patch = patch.object(account_probe, "get_gateway_tier_capabilities", return_value={})
+        self.http_patch = patch.object(
+            account_probe,
+            "_http_get_json",
+            side_effect=AssertionError("smart routing tests must not probe live gateways"),
+        )
+        self.caps_patch.start()
+        self.http_patch.start()
 
     def tearDown(self):
+        self.http_patch.stop()
+        self.caps_patch.stop()
+        account_probe.invalidate_tier_capabilities_cache()
         v1_gateway.reset_stats()
         v1_gateway.invalidate_model_index()
 

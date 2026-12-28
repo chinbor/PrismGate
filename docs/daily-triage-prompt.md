@@ -26,6 +26,7 @@ gh issue list --repo chinbor/PrismGate --label "radar/daily" --state open --limi
 
 - 每日任务加 `--record` 保存已见条目。默认文件位于 Git 公共目录的 `radar-history.json`，同一克隆的工作树共享，换电脑不会自动同步。仅保存条目标识、内容摘要指纹、评论时间和决定记录。按顺序运行以免并发覆盖。
 - 使用 `--all` 查看未变化的候选，`--list` 查看历史。使用 `--set prs/5 deferred` 记录暂缓。状态包括 pending、urgent、verify、deferred、ignored、done。新提交、PR 更新或新评论会重新打开条目。未变化的紧急和待验收项持续提示。
+- 独立子能力验收记录使用 `--verify <GATEWAY> <BASELINE> <CAPABILITY> <verify|verified|excluded> [--evidence "..."] [--pending "..."]`，保存在 `radar-history.json` 的独立 `verifications` 字段中，不覆盖或伪造原有 `records`、`fingerprint`、`decisions` 与 `--set` 用户决定。`verify` 项在无上游新提交时也会出现在常规 `--record`/每日输出中，与同网关 `upstream/<id>` 候选自动去重合并；标为 `verified` 后不再提醒；标为 `excluded`（如明确排除的 Console）不进入待办；基线变化后旧结论自动失效且提示告警。
 - 离线回放使用 `--snapshot radar-snapshot.json --board board.json --state history-test.json`，两个输入均为快照 JSON。省略看板时用快照自身比对。验收完成后才能单独执行 `python scripts/daily_radar.py --mark-synced <id> <sha>` 更新基线。
 
 ### 分诊提示词

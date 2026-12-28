@@ -423,6 +423,8 @@ class MuseEngine:
         self.cfg = cfg
         self.proc: subprocess.Popen | None = None
         self.browser: CDP | None = None
+        self._browser_had_session = False
+        self._browser_attach_mode: str | None = None
         self._local = threading.local()
         self._start_lock = threading.Lock()
         self._active_contexts: set[str] = set()
@@ -469,9 +471,93 @@ class MuseEngine:
     def _debug_url(self):
         return f"http://127.0.0.1:{self.cfg.cdp_port}/json/version"
 
+    def _mark_browser_session(self, mode: str):
+        self._browser_had_session = True
+        self._browser_attach_mode = mode
+
+    def _owned_proc_alive(self) -> bool:
+        """True only when this process launched Chromium and that process is still running."""
+        proc = self.proc
+        if proc is None:
+            return False
+        poll = getattr(proc, "poll", None)
+        if not callable(poll):
+            return False
+        try:
+            return poll() is None
+        except Exception:  # noqa: BLE001
+            return False
+
+    def _browser_link_alive(self) -> bool:
+        """True only when the CDP websocket is actually connected.
+
+        Object presence is not liveness: a leftover CDP handle or a closed socket
+        must not be reported as a healthy browser. This never sends CDP commands
+        and never opens the debugging port.
+        """
+        browser = self.browser
+        if browser is None:
+            return False
+        probe = getattr(browser, "is_connected", None)
+        if callable(probe):
+            try:
+                return bool(probe())
+            except Exception:  # noqa: BLE001
+                return False
+        ws = getattr(browser, "ws", None)
+        if ws is None:
+            return False
+        connected = getattr(ws, "connected", None)
+        if connected is False:
+            return False
+        sock = getattr(ws, "sock", None)
+        if connected is True:
+            if sock is None:
+                return True
+            try:
+                return sock.fileno() >= 0
+            except Exception:  # noqa: BLE001
+                return False
+        if sock is None:
+            return False
+        try:
+            return sock.fileno() >= 0
+        except Exception:  # noqa: BLE001
+            return False
+
+    def browser_status(self) -> dict:
+        """Non-blocking snapshot of browser attachment. Never starts, logs in, or renews."""
+        proc_alive = self._owned_proc_alive()
+        link_alive = self._browser_link_alive()
+        proc = self.proc
+        browser = self.browser
+        if proc_alive and (browser is None or link_alive):
+            state = "owned"
+            running = True
+        elif proc is None and link_alive:
+            state = "reused"
+            running = True
+        elif (
+            (proc is not None and not proc_alive)
+            or (browser is not None and not link_alive)
+            or self._browser_had_session
+        ):
+            state = "disconnected"
+            running = False
+        else:
+            state = "idle"
+            running = False
+        return {
+            "running": running,
+            "state": state,
+            "owned_proc_alive": proc_alive,
+            "link_alive": link_alive,
+        }
+
     def start(self):
         with self._start_lock:
             if self.proc and self.proc.poll() is None and self.browser:
+                self._mark_browser_session("owned")
                 return
             env = dict(os.environ)
             env.setdefault("HOME", self.cfg.home_dir)
@@ -494,6 +580,7 @@ class MuseEngine:
                     v = http_json(self._debug_url(), timeout=1)
                     if v and "webSocketDebuggerUrl" in v:
                         self.browser = CDP(v["webSocketDebuggerUrl"], timeout=180)
+                        self._mark_browser_session("reused")
                         return
                 except Exception:
                     pass
@@ -520,6 +607,7 @@ class MuseEngine:
                 try:
                     v = http_json(self._debug_url(), timeout=2)
                     self.browser = CDP(v["webSocketDebuggerUrl"], timeout=180)
+                    self._mark_browser_session("owned")
                     return
                 except Exception as exc:  # noqa: BLE001
                     last = exc
@@ -567,6 +655,7 @@ class MuseEngine:
                 except Exception:
                     pass
                 self.browser = None
+            self._browser_attach_mode = None
             self._reap_proc()
             with self._contexts_lock:
                 relays = list(self._proxy_relays)
@@ -2196,12 +2285,23 @@ class MuseEngine:
         re.I,
     )
 
+    _MEDIA_SEGMENT_WORK_RE = re.compile(
+        r"(?:分段|分\s*[23两三]\s*段)[^。！？!?\n]{0,32}(?:生成|渲染|制作|拼接|合并|合成)|"
+        r"第\s*[1一2二3三]\s*段[^。！？!?\n]{0,28}(?:生成|渲染|已完成|已生成)[^。！？!?\n]{0,28}(?:正在|继续|接下来|第\s*[2二3三]\s*段|下一?段|拼接|合并)|"
+        r"(?:正在|继续|准备)[^。！？!?\n]{0,24}(?:用\s*ffmpeg\s*)?(?:无缝)?(?:拼接|合并|合成)(?:视频|分段|片段)",
+        re.I,
+    )
+
     @classmethod
     def _media_progress_pending(cls, text: str) -> bool:
         clean = cls._clean_model_text(text, limit=2000)
-        if not clean or cls._MEDIA_PROGRESS_BLOCK_RE.search(clean):
+        if not clean:
             return False
-        return bool(cls._MEDIA_PROGRESS_RE.search(clean))
+        # Allow "按分镜脚本分段生成..." without triggering bare "脚本/计划" prompt-only block
+        probe = re.sub(r"按(?:照)?(?:上述|你的|分镜|分段)?(?:脚本|计划)", "按要求", clean)
+        if cls._MEDIA_PROGRESS_BLOCK_RE.search(probe):
+            return False
+        return bool(cls._MEDIA_PROGRESS_RE.search(probe) or cls._MEDIA_SEGMENT_WORK_RE.search(probe))
 
     _COMPLETION_CLAIM_GRACE_SEC = 30.0
     _MEDIA_NEGATED_RE = re.compile(
@@ -2251,6 +2351,10 @@ class MuseEngine:
         if not text or cls._media_quota_exhausted(text) or cls._media_service_busy(text):
             return False
         if cls._MEDIA_NEGATED_RE.search(text):
+            return False
+        # Mid-pipeline multi-segment status ("第1段已生成，正在继续生成第2段并拼接") is NOT final completion
+        if cls._MEDIA_SEGMENT_WORK_RE.search(text) and re.search(
+                r"(?:正在|继续|接下来|准备|待|完成后|拼接后)", text):
             return False
         stripped = cls._MEDIA_FUTURE_TENSE_RE.sub("", text)
         return bool(cls._MEDIA_COMPLETION_CLAIM_RE.search(stripped))

@@ -310,9 +310,135 @@ let stateData = null;
     return { kind: 'unknown', label: '状态未知', dot: 'dot-off', cls: 'unknown' };
   }
 
+  function isMuseVideoCooldownOnly(acc) {
+    if (!acc || typeof acc !== 'object') return false;
+    if (acc.state !== 'warn') return false;
+    if (Array.isArray(acc.bad_accounts) && acc.bad_accounts.length > 0) return false;
+    const entries = acc.per_account && typeof acc.per_account === 'object'
+      ? Object.values(acc.per_account).filter((x) => x && typeof x === 'object')
+      : [];
+    if (entries.length > 0) {
+      const hasUsable = entries.some((e) => e.usable === true);
+      const hasCooling = entries.some((e) => e.reason === 'video_cooldown' || (e.usable === true && e.video_usable === false && e.state === 'warn'));
+      const hasNonCooldownIssue = entries.some((e) => {
+        if (e.state === 'ok') return false;
+        if (e.reason === 'video_cooldown') return false;
+        return true;
+      });
+      return hasUsable && hasCooling && !hasNonCooldownIssue;
+    }
+    const active = Number(acc.active || 0);
+    const text = `${acc.summary || ''} ${acc.detail || ''}`;
+    if (active > 0 && /视频冷却/.test(text) && !/过期|失效|临期|异常|未知/.test(text)) {
+      return true;
+    }
+    return false;
+  }
+
   function extractEmailFromText(text) {
     const m = String(text || '').match(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/);
     return m ? m[0] : '';
+  }
+
+  const HOME_DISABLED_REASONS = new Set(['disabled', 'inactive']);
+  const HOME_QUOTA_REASONS = new Set(['quota', 'quota_exhausted', 'low_quota']);
+  const HOME_UNKNOWN_REASONS = new Set(['unknown', 'unknown_expiry', 'unreachable', 'starting']);
+  const HOME_CREDENTIAL_REASONS = new Set([
+    'expired', 'missing_at', 'refresh_failed', 'consecutive_errors', 'session_error',
+    'cookie_expired', 'not_ready', 'relogin', 'credential_error', 'reauth', 'unauth', 'invalid',
+  ]);
+
+  function isGrokConsoleModelId(modelId) {
+    return /^Console\//i.test(String(modelId || '').trim());
+  }
+
+  function stripGrokConsoleText(text) {
+    return String(text || '')
+      .replace(/\s*[·•|,/]\s*Console\s+\d+\s*\/\s*\d+/gi, '')
+      .replace(/Console\s+\d+\s*\/\s*\d+\s*[·•|,/]?\s*/gi, '')
+      .replace(/\bConsole\b/gi, '')
+      .replace(/\s{2,}/g, ' ')
+      .replace(/\s*[·•|,/]\s*$/g, '')
+      .trim();
+  }
+
+  function filterVisibleUiModels(models) {
+    return (Array.isArray(models) ? models : []).filter((m) => {
+      if (!m || typeof m !== 'object') return false;
+      if (isGrokConsoleModelId(m.id) || isGrokConsoleModelId(m.model)) return false;
+      return true;
+    }).map((m) => {
+      if (!Array.isArray(m.targets) || !m.targets.length) return m;
+      const targets = m.targets.filter((t) => !isGrokConsoleModelId(t));
+      return targets.length === m.targets.length ? m : Object.assign({}, m, { targets });
+    });
+  }
+
+  function listAccountPerAccountEntries(acc) {
+    if (!acc || typeof acc !== 'object' || !acc.per_account || typeof acc.per_account !== 'object') return [];
+    return Object.values(acc.per_account).filter((x) => x && typeof x === 'object');
+  }
+
+  function classifyStructuredAccountKind(entry) {
+    const reason = String((entry && entry.reason) || '').trim().toLowerCase();
+    const label = String((entry && (entry.label || entry.status_label)) || '');
+    if (reason) {
+      if (HOME_DISABLED_REASONS.has(reason)) return 'disabled';
+      if (HOME_QUOTA_REASONS.has(reason)) return 'quota';
+      if (HOME_UNKNOWN_REASONS.has(reason)) return 'unknown';
+      if (HOME_CREDENTIAL_REASONS.has(reason)) return 'credential';
+      if (reason === 'ok') return 'ok';
+      if (reason === 'expiring' || reason === 'video_cooldown' || reason === 'banned') return 'warn';
+    }
+    if (/已停用|离线\/停用|全部停用/.test(label)) return 'disabled';
+    if (/配额/.test(label)) return 'quota';
+    if (/未知|不可达|检测中/.test(label)) return 'unknown';
+    return '';
+  }
+
+  function classifyHomeAccountIssue(acc) {
+    const summary = String((acc && acc.summary) || '');
+    const detail = String((acc && acc.detail) || '');
+    const text = `${summary} ${detail}`;
+    const entries = listAccountPerAccountEntries(acc);
+    const missingFields = [];
+    if (!acc || typeof acc !== 'object' || !acc.per_account) missingFields.push('account.per_account');
+    if (entries.length) {
+      const kinds = entries.map((entry) => classifyStructuredAccountKind(entry));
+      if (entries.some((entry) => !String(entry.reason || '').trim())) missingFields.push('account.per_account.reason');
+      if (kinds.includes('credential')) {
+        return { kind: 'credential', missingFields };
+      }
+      const problemKinds = kinds.filter((k) => k && k !== 'ok');
+      if (problemKinds.length && problemKinds.every((k) => k === 'disabled')) {
+        return { kind: 'disabled', missingFields };
+      }
+      if (problemKinds.length && problemKinds.every((k) => k === 'quota' || k === 'disabled')) {
+        return { kind: 'quota', missingFields };
+      }
+      if (problemKinds.length && problemKinds.every((k) => k === 'unknown' || k === 'disabled' || k === 'quota')) {
+        return { kind: problemKinds.includes('unknown') ? 'unknown' : (problemKinds.includes('quota') ? 'quota' : 'disabled'), missingFields };
+      }
+      if (kinds.some((k) => !k) && entries.some((e) => e.state === 'err' || e.state === 'warn')) {
+        return { kind: 'unspecified', missingFields: missingFields.concat(['account.per_account.reason']) };
+      }
+    }
+    if (/已全部停用|账号已停用|0\/\d+.*停用/.test(text) && !/过期|失效|重新登录|重新认证|凭据/.test(text)) {
+      return { kind: 'disabled', missingFields };
+    }
+    if (/配额/.test(text) && !/过期|失效|重新登录|凭据/.test(text)) {
+      return { kind: 'quota', missingFields };
+    }
+    if ((acc && acc.state === 'unknown') || /状态未知|实时状态未知|过期时间未知|检测中/.test(text)) {
+      return { kind: 'unknown', missingFields };
+    }
+    if (/凭据|过期|失效|重新登录|重新认证|需重新登录/.test(text)) {
+      return { kind: 'credential', missingFields };
+    }
+    if (missingFields.length) {
+      return { kind: 'unspecified', missingFields };
+    }
+    return { kind: 'credential', missingFields };
   }
 
   function collectHomeIssues(statusData, preflightData) {
@@ -360,20 +486,251 @@ let stateData = null;
       // 人工停用或未知离线不将账号误报为凭据故障
       if (rtState.kind === 'user_stopped' || rtState.kind === 'unknown') continue;
       const acc = s.account || {};
-      if (acc.state === 'err' || acc.state === 'warn') {
+      const unifiedHome = describeHomeProductStatus(s, acc);
+      const issueState = unifiedHome ? unifiedHome.state : acc.state;
+      if (issueState === 'err' || issueState === 'warn' || issueState === 'disabled' || issueState === 'pending') {
         const isGoogle = GOOGLE_GATEWAY_IDS.includes(s.id);
+        const isMuse = s.id === 'muse2api';
+        const isGrok = s.id === 'grok2api';
+        if (isMuse && ((unifiedHome && /仅视频冷却/.test(unifiedHome.text)) || (!unifiedHome && isMuseVideoCooldownOnly(acc)))) {
+          const activeCnt = typeof acc.active === 'number' ? acc.active : 1;
+          const totalCnt = typeof acc.total === 'number' ? acc.total : activeCnt;
+          issues.push({
+            id: `cooldown:${s.id}`,
+            type: 'video_cooldown',
+            severity: 'warn',
+            serviceId: s.id,
+            serviceName: s.name || s.id,
+            email: '',
+            isGoogle: false,
+            title: `${s.name || s.id} 视频通道冷却中`,
+            detail: `对话/生图可用（${activeCnt}/${totalCnt}），当前仅视频通道处于冷却，非凭据失效`,
+            actionLabel: '查看账号',
+          });
+          continue;
+        }
+        const classified = classifyHomeAccountIssue(acc);
+        if (unifiedHome) {
+          if (unifiedHome.kind === 'empty') {
+            classified.kind = 'empty';
+          } else if (unifiedHome.state === 'disabled' || (acc.product_status && acc.product_status.manually_disabled === true)) {
+            classified.kind = 'disabled';
+          } else if (unifiedHome.state === 'pending') {
+            classified.kind = 'unspecified';
+          } else if (unifiedHome.state === 'unknown' || unifiedHome.callable === null) {
+            classified.kind = 'unknown';
+          } else if (unifiedHome.callable === true) {
+            if (isGrok && /需重登/.test(unifiedHome.text)) classified.kind = 'reauth';
+            else if (isMuse && /需插件重导/.test(unifiedHome.text)) classified.kind = 'muse_reimport';
+            else if (/续期告警|临期/.test(unifiedHome.text)) classified.kind = 'renewal';
+            else if (isMuse && /保活未确认/.test(unifiedHome.text)) classified.kind = 'keepalive_unconfirmed';
+            else if (/部分失效/.test(unifiedHome.text)) classified.kind = 'partial_fail';
+            else if (/额度/.test(unifiedHome.text)) classified.kind = 'quota';
+            else classified.kind = 'partial';
+          } else if (isGrok && /需重登/.test(unifiedHome.text)) {
+            classified.kind = 'reauth';
+          } else if (isMuse && /需插件重导/.test(unifiedHome.text)) {
+            classified.kind = 'muse_reimport';
+          }
+        }
+        if (!unifiedHome && isMuse) {
+          const reauthAccs = Array.isArray(acc.needs_reauth_accounts) ? acc.needs_reauth_accounts.filter(Boolean) : [];
+          const unconfAccs = Array.isArray(acc.keepalive_unconfirmed_accounts) ? acc.keepalive_unconfirmed_accounts.filter(Boolean) : [];
+          const badAccs = Array.isArray(acc.bad_accounts) ? acc.bad_accounts.filter(Boolean) : [];
+          if (reauthAccs.length > 0) {
+            classified.kind = 'muse_reimport';
+          } else if (unconfAccs.length > 0 && badAccs.length === 0 && issueState === 'warn') {
+            classified.kind = 'keepalive_unconfirmed';
+          }
+        }
+        if (!isGoogle && classified.kind === 'unspecified') {
+          classified.kind = 'credential';
+        }
         const email = acc.email || acc.expired_email || extractEmailFromText(`${acc.summary || ''} ${acc.detail || ''}`);
+        const rawDetail = unifiedHome ? unifiedHome.text : (acc.summary || acc.detail || '');
+        const detailText = isGrok ? stripGrokConsoleText(rawDetail) : rawDetail;
+        const effectiveSeverity = issueState === 'err' ? 'err' : 'warn';
+        if (classified.kind === 'empty') {
+          issues.push({
+            id: `empty:${s.id}`,
+            type: 'account_empty',
+            severity: 'warn',
+            serviceId: s.id,
+            serviceName: s.name || s.id,
+            email,
+            isGoogle,
+            title: `${s.name || s.id} 未添加账号`,
+            detail: isMuse
+              ? '尚未导入 Muse 账号，请在账号页通过浏览器扩展导入'
+              : (isGrok ? '尚未托管 Grok 账号，请在账号页添加 Web / Build 账号' : '尚未托管 Google 账号，请在账号页添加并同步'),
+            actionLabel: '添加账号',
+          });
+          continue;
+        }
+        if (classified.kind === 'reauth') {
+          issues.push({
+            id: `reauth:${s.id}`,
+            type: 'credential',
+            severity: effectiveSeverity,
+            serviceId: s.id,
+            serviceName: s.name || s.id,
+            email,
+            isGoogle,
+            title: `${s.name || s.id} 需重新登录`,
+            detail: `${detailText} · 请在账号页重新登录或重新同步 Build`,
+            actionLabel: '去重登',
+          });
+          continue;
+        }
+        if (classified.kind === 'muse_reimport') {
+          issues.push({
+            id: `reimport:${s.id}`,
+            type: 'credential',
+            severity: effectiveSeverity,
+            serviceId: s.id,
+            serviceName: s.name || s.id,
+            email,
+            isGoogle,
+            title: `${s.name || s.id} 需插件重新导入`,
+            detail: `${detailText} · 会话已失效，请在账号页通过浏览器扩展重新导入`,
+            actionLabel: '去重导',
+          });
+          continue;
+        }
+        if (classified.kind === 'keepalive_unconfirmed') {
+          issues.push({
+            id: `keepalive_unconfirmed:${s.id}`,
+            type: 'keepalive_unconfirmed',
+            severity: 'warn',
+            serviceId: s.id,
+            serviceName: s.name || s.id,
+            email,
+            isGoogle,
+            title: `${s.name || s.id} 保活未确认`,
+            detail: `${detailText} · 最近保活因超时或网络抖动未确认（非登录过期），可稍后重试`,
+            actionLabel: '查看账号',
+          });
+          continue;
+        }
+        if (classified.kind === 'renewal') {
+          issues.push({
+            id: `renewal:${s.id}`,
+            type: 'credential',
+            severity: 'warn',
+            serviceId: s.id,
+            serviceName: s.name || s.id,
+            email,
+            isGoogle,
+            title: `${s.name || s.id} ${isMuse ? '临期需保活' : '续期告警'}`,
+            detail: `${detailText}${isMuse ? ' · 可在账号页点「尝试续期」延长有效会话（失效需扩展重新授权，不会自动重登）' : ' · 建议在账号页同步或检查续期状态'}`,
+            actionLabel: '处理账号',
+          });
+          continue;
+        }
+        if (classified.kind === 'partial_fail') {
+          issues.push({
+            id: `partial_fail:${s.id}`,
+            type: 'credential',
+            severity: 'warn',
+            serviceId: s.id,
+            serviceName: s.name || s.id,
+            email,
+            isGoogle,
+            title: `${s.name || s.id} 部分账号失效`,
+            detail: `${detailText} · 请在账号页同步或重新登录失效账号`,
+            actionLabel: '处理账号',
+          });
+          continue;
+        }
+        if (classified.kind === 'disabled') {
+          issues.push({
+            id: `disabled:${s.id}`,
+            type: 'account_disabled',
+            severity: 'warn',
+            serviceId: s.id,
+            serviceName: s.name || s.id,
+            email,
+            isGoogle,
+            title: `${s.name || s.id} 账号已停用`,
+            detail: detailText || '当前账号已停用，不参与调度',
+            actionLabel: (isGoogle || isMuse || isGrok) ? '查看账号' : '打开后台',
+          });
+          continue;
+        }
+        if (classified.kind === 'quota') {
+          issues.push({
+            id: `quota:${s.id}`,
+            type: 'quota',
+            severity: 'warn',
+            serviceId: s.id,
+            serviceName: s.name || s.id,
+            email,
+            isGoogle,
+            title: `${s.name || s.id} 配额不足`,
+            detail: detailText || '当前配额不足，不是凭据失效',
+            actionLabel: (isGoogle || isMuse || isGrok) ? '查看账号' : '打开后台',
+          });
+          continue;
+        }
+        if (classified.kind === 'unknown') {
+          issues.push({
+            id: `unknown:${s.id}`,
+            type: 'account_unknown',
+            severity: 'warn',
+            serviceId: s.id,
+            serviceName: s.name || s.id,
+            email,
+            isGoogle,
+            title: `${s.name || s.id} 状态未知`,
+            detail: detailText || '当前账号状态未知，暂不判定为凭据失效',
+            actionLabel: (isGoogle || isMuse || isGrok) ? '查看账号' : '打开后台',
+          });
+          continue;
+        }
+        if (classified.kind === 'partial') {
+          issues.push({
+            id: `partial:${s.id}`,
+            type: 'account_unknown',
+            severity: 'warn',
+            serviceId: s.id,
+            serviceName: s.name || s.id,
+            email,
+            isGoogle,
+            title: `${s.name || s.id} 部分可用`,
+            detail: detailText || '当前部分渠道或能力可用，但仍有告警',
+            actionLabel: (isGoogle || isMuse || isGrok) ? '查看账号' : '打开后台',
+          });
+          continue;
+        }
+        if (classified.kind === 'unspecified') {
+          const need = (classified.missingFields || []).join('、') || 'account.per_account.reason';
+          issues.push({
+            id: `unspecified:${s.id}`,
+            type: 'account_unspecified',
+            severity: effectiveSeverity,
+            serviceId: s.id,
+            serviceName: s.name || s.id,
+            email,
+            isGoogle,
+            title: `${s.name || s.id} 账号状态待确认`,
+            detail: unifiedHome
+              ? (detailText || '当前状态待确认，暂不判定为凭据失效')
+              : `${detailText || '当前缺少结构化原因，暂不判定为凭据失效'}（需要后端字段：${need}）`,
+            actionLabel: (isGoogle || isMuse || isGrok) ? '查看账号' : '打开后台',
+          });
+          continue;
+        }
         issues.push({
           id: `cred:${s.id}`,
           type: 'credential',
-          severity: acc.state === 'err' ? 'err' : 'warn',
+          severity: effectiveSeverity,
           serviceId: s.id,
           serviceName: s.name || s.id,
           email,
           isGoogle,
           title: `${s.name || s.id} 凭据异常`,
-          detail: acc.summary || acc.detail || '凭据已过期或需要重新认证',
-          actionLabel: isGoogle ? '处理账号' : '打开后台',
+          detail: detailText || '凭据已过期或需要重新认证',
+          actionLabel: (isGoogle || isMuse || isGrok) ? '处理账号' : '打开后台',
         });
       }
     }
@@ -513,10 +870,20 @@ let stateData = null;
       focusServiceRow(issue.serviceId, 'start');
       return;
     }
-    if (issue.type === 'credential') {
+    if (issue.type === 'video_cooldown' || issue.type === 'keepalive_unconfirmed') {
       highlightServiceRow(issue.serviceId);
+      openAccountSyncModal({ tab: 'muse', focusServiceId: issue.serviceId });
+      return;
+    }
+    if (issue.type === 'credential' || issue.type === 'account_empty' || issue.type === 'account_disabled' || issue.type === 'quota' || issue.type === 'account_unknown' || issue.type === 'account_unspecified') {
+      highlightServiceRow(issue.serviceId);
+      const wantOpenAdd = issue.type === 'account_empty';
       if (issue.isGoogle) {
-        openAccountSyncModal({ focusServiceId: issue.serviceId, focusEmail: issue.email || '' });
+        openAccountSyncModal({ focusServiceId: issue.serviceId, focusEmail: issue.email || '', openAdd: wantOpenAdd });
+      } else if (issue.serviceId === 'muse2api') {
+        openAccountSyncModal({ tab: 'muse', focusServiceId: issue.serviceId, openAdd: wantOpenAdd });
+      } else if (issue.serviceId === 'grok2api') {
+        openAccountSyncModal({ tab: 'grok', focusServiceId: issue.serviceId, openAdd: wantOpenAdd });
       } else {
         focusServiceRow(issue.serviceId, 'admin');
       }
@@ -577,14 +944,225 @@ let stateData = null;
     return `<span class="status-inline ${rt.cls}" data-runtime-kind="${rt.kind}"><span class="dot ${rt.dot}"></span>${escapeHtml(rt.label)}${escapeHtml(wdTag)}</span>`;
   }
 
+  function hasOwnField(obj, key) {
+    return !!obj && Object.prototype.hasOwnProperty.call(obj, key);
+  }
+
+  function unifiedField(src, key, fallback) {
+    return hasOwnField(src, key) ? src[key] : fallback;
+  }
+
+  function readHomeProductStatus(acc) {
+    const ps = acc && acc.product_status;
+    return (ps && typeof ps === 'object') ? ps : null;
+  }
+
+  function collectUnifiedProductAlerts(ps) {
+    const out = [];
+    const seen = new Set();
+    const push = (val) => {
+      const s = String(val || '').trim().toLowerCase();
+      if (!s || seen.has(s)) return;
+      seen.add(s);
+      out.push(s);
+    };
+    if (!ps || typeof ps !== 'object') return out;
+    if (Array.isArray(ps.alerts)) ps.alerts.forEach(push);
+    if (ps.reason && ps.reason !== 'ok' && ps.reason !== 'partial') push(ps.reason);
+    if (Array.isArray(ps.accounts)) {
+      ps.accounts.forEach((item) => {
+        if (!item || typeof item !== 'object') return;
+        if (Array.isArray(item.alerts)) item.alerts.forEach(push);
+        if (item.reason && item.reason !== 'ok') push(item.reason);
+      });
+    }
+    return out;
+  }
+
+  function isUnifiedEmptyProduct(ps) {
+    if (!ps || typeof ps !== 'object') return false;
+    const alerts = collectUnifiedProductAlerts(ps);
+    const cnt = unifiedField(ps, 'account_count', null);
+    return ps.reason === 'empty' || alerts.includes('empty') || (cnt === 0 && ps.callable === false && ps.state !== 'unknown' && ps.state !== 'offline');
+  }
+
+  function hasUnifiedRenewalAlert(alerts) {
+    return alerts.some((a) => a === 'expiring' || a === 'renewal_due' || a === 'refresh_failed' || a === 'consecutive_errors');
+  }
+
+  function hasUnifiedAuthAlert(alerts, ps) {
+    if (alerts.some((a) => (
+      a === 'reauth_required' || a === 'needs_reauth' || a === 'reauth' || a === 'expired' || a === 'cookie_expired' ||
+      a === 'missing_at' || a === 'session_error' || a === 'not_ready' || a === 'invalid' ||
+      a === 'unauth' || a === 'missing_cookies' || a === 'banned' || a === 'failed'
+    ))) {
+      return true;
+    }
+    if (ps && ps.authorized === false && !isUnifiedEmptyProduct(ps) && ps.manually_disabled !== true) {
+      return true;
+    }
+    return false;
+  }
+
+  function grokChannelLabel(channelStatus) {
+    if (!channelStatus || typeof channelStatus !== 'object') return '未知';
+    if (channelStatus.manually_disabled === true || channelStatus.state === 'disabled') return '已停用';
+    if (channelStatus.pending_confirmation === true || channelStatus.state === 'pending') return '待确认';
+    if (channelStatus.state === 'offline') return '离线';
+    if (isUnifiedEmptyProduct(channelStatus)) return '未添加';
+    const alerts = collectUnifiedProductAlerts(channelStatus);
+    if (channelStatus.callable === true) {
+      const n = channelStatus.callable_count;
+      const total = channelStatus.account_count;
+      const base = typeof n === 'number' ? `${n} 可用` : '可用';
+      const hasIssue = channelStatus.state === 'warn'
+        || (typeof n === 'number' && typeof total === 'number' && n < total)
+        || alerts.length > 0;
+      if (!hasIssue) return base;
+      if (hasUnifiedAuthAlert(alerts, null)) return `${base}(含需重登)`;
+      if (alerts.some((a) => /cooldown/.test(a))) return `${base}(含冷却)`;
+      if (alerts.some((a) => /quota/.test(a))) return `${base}(含额度不足)`;
+      if (typeof n === 'number' && typeof total === 'number' && n < total) return `${n}/${total} 可用`;
+      return `${base}(有告警)`;
+    }
+    if (channelStatus.callable === false) {
+      if (alerts.some((a) => /cooldown/.test(a))) return '冷却';
+      if (alerts.some((a) => /quota/.test(a))) return '额度不足';
+      if (channelStatus.state === 'unknown' || channelStatus.authorized === null) return '未知';
+      if (hasUnifiedAuthAlert(alerts, channelStatus)) return '需重登';
+      return '不可用';
+    }
+    if (channelStatus.callable === null || channelStatus.state === 'unknown' || channelStatus.authorized === null) return '未知';
+    return String(channelStatus.state || '未知');
+  }
+
+  function describeHomeProductStatus(s, acc) {
+    const ps = readHomeProductStatus(acc);
+    if (!ps) return null;
+    if (s && s.id === 'grok2api' && ps.products && typeof ps.products === 'object') {
+      const web = ps.products.grok_web || null;
+      const build = ps.products.grok_build || null;
+      const webText = grokChannelLabel(web);
+      const buildText = grokChannelLabel(build);
+      const webCallable = !!(web && web.callable === true);
+      const buildCallable = !!(build && build.callable === true);
+      const webAlerts = collectUnifiedProductAlerts(web);
+      const buildAlerts = collectUnifiedProductAlerts(build);
+      const webHealthy = webCallable && web.state === 'ok' && webAlerts.length === 0;
+      const buildHealthy = buildCallable && build.state === 'ok' && buildAlerts.length === 0;
+      const webEmpty = isUnifiedEmptyProduct(web);
+      const buildEmpty = isUnifiedEmptyProduct(build);
+      let state = 'unknown';
+      let kind = '';
+      if (webHealthy && buildHealthy) {
+        state = 'ok';
+      } else if (webEmpty && buildEmpty) {
+        state = 'warn';
+        kind = 'empty';
+      } else if (webCallable || buildCallable) {
+        state = 'warn';
+      } else if ((web && web.state === 'unknown') || (build && build.state === 'unknown')) {
+        state = 'unknown';
+      } else if ((web && web.state === 'disabled') && (build && build.state === 'disabled')) {
+        state = 'disabled';
+      } else if ((web && web.state === 'pending') || (build && build.state === 'pending')) {
+        state = 'pending';
+      } else {
+        state = 'err';
+      }
+      const text = (webEmpty && buildEmpty) ? '未添加账号' : `Web ${webText} · Build ${buildText}`;
+      return {
+        state,
+        kind,
+        text,
+        title: text,
+        callable: webCallable || buildCallable,
+      };
+    }
+    const isMuse = !!(s && s.id === 'muse2api');
+    const state = String(unifiedField(ps, 'state', 'unknown') || 'unknown');
+    const callable = unifiedField(ps, 'callable', null);
+    const callableCount = unifiedField(ps, 'callable_count', null);
+    const accountCount = unifiedField(ps, 'account_count', null);
+    const alerts = collectUnifiedProductAlerts(ps);
+    const caps = ps.capabilities && typeof ps.capabilities === 'object' ? ps.capabilities : {};
+    if (isUnifiedEmptyProduct(ps)) {
+      const emptyText = isMuse ? '未添加账号（需扩展导入）' : '未添加账号';
+      return { state: 'warn', kind: 'empty', text: emptyText, title: emptyText, callable: false };
+    }
+    const parts = [];
+    if (state === 'unknown' || callable === null || (ps.authorized === null && callable !== true)) {
+      parts.push('状态未知');
+    } else if (typeof callableCount === 'number' && typeof accountCount === 'number') {
+      parts.push(`${callableCount}/${accountCount} 可用`);
+    } else if (callable === true) {
+      parts.push('可用');
+    } else if (callable === false) {
+      parts.push('不可用');
+    }
+    if (ps.manually_disabled === true) parts.push('已停用');
+    if (ps.pending_confirmation === true) parts.push('待确认');
+    if (alerts.some((a) => /video_cooldown/.test(a)) || (caps.video && caps.video.cooldown === true)) {
+      parts.push('仅视频冷却');
+    } else if (alerts.some((a) => /cooldown/.test(a))) {
+      parts.push('冷却告警');
+    }
+    if (alerts.some((a) => /quota/.test(a))) {
+      parts.push(callable === false ? '额度不足' : '部分额度不足');
+    }
+    if (hasUnifiedRenewalAlert(alerts)) {
+      if (isMuse) {
+        parts.push('临期需保活');
+      } else if (alerts.includes('refresh_failed') || alerts.includes('consecutive_errors')) {
+        parts.push('续期告警');
+      } else {
+        parts.push('临期告警');
+      }
+    }
+    if (isMuse && (alerts.includes('keepalive_unconfirmed') || ps.reason === 'keepalive_unconfirmed') && !hasUnifiedAuthAlert(alerts, ps)) {
+      parts.push('保活未确认');
+    }
+    if (ps.manually_disabled !== true && ps.pending_confirmation !== true && hasUnifiedAuthAlert(alerts, ps)) {
+      if (isMuse) {
+        parts.push(callable === true ? '含失效需插件重导' : '需插件重导');
+      } else {
+        parts.push(callable === true ? '部分失效' : '凭据失效');
+      }
+    }
+    const text = parts.filter(Boolean).join(' · ') || (state === 'unknown' ? '未知' : state);
+    return { state, kind: '', text, title: text, callable };
+  }
+
   function buildServiceAccountCellHtml(s) {
     const acc = s.account || {};
-    const st = acc.state || 'unknown';
+    const unified = describeHomeProductStatus(s, acc);
+    const st = unified ? unified.state : (acc.state || 'unknown');
     const accDot = st === 'ok' ? 'dot-on' : (st === 'warn' ? 'dot-warn' : (st === 'err' ? 'dot-err' : 'dot-off'));
     const accCls = st === 'warn' ? 'warn' : (st === 'err' ? 'err' : (st === 'unknown' ? 'unknown' : ''));
-    const accTitle = escapeHtml([acc.summary || '', acc.detail || ''].filter(Boolean).join('\n'));
-    const accText = acc.summary || (st === 'unknown' ? '未知' : '-');
-    return `<span class="acc-text ${accCls}" title="${accTitle}"><span class="dot ${accDot}"></span>${escapeHtml(accText)}</span>`;
+    const rawTitleParts = [acc.summary || '', acc.detail || ''].filter(Boolean);
+    const titleParts = (s && s.id === 'grok2api') ? rawTitleParts.map((part) => stripGrokConsoleText(part) || part) : rawTitleParts;
+    const accTitle = escapeHtml(titleParts.join('\n'));
+    let accText = unified ? unified.text : (acc.summary || (st === 'unknown' ? '未知' : '-'));
+    if (!unified && s && s.id === 'muse2api' && isMuseVideoCooldownOnly(acc) && /含临期\/冷却告警/.test(accText)) {
+      const activeCnt = typeof acc.active === 'number' ? acc.active : 1;
+      const totalCnt = typeof acc.total === 'number' ? acc.total : activeCnt;
+      accText = `${activeCnt}/${totalCnt} 就绪 · 仅视频冷却`;
+    }
+    if (!unified && s && s.id === 'grok2api') {
+      accText = stripGrokConsoleText(accText) || accText;
+    }
+    if (!unified && (st === 'err' || st === 'warn') && s && GOOGLE_GATEWAY_IDS.includes(s.id)) {
+      const classified = classifyHomeAccountIssue(acc);
+      if (classified.kind === 'disabled' && !/停用/.test(accText)) accText = `${accText} · 已停用`;
+      else if (classified.kind === 'quota' && !/配额/.test(accText)) accText = `${accText} · 配额不足`;
+      else if (classified.kind === 'unknown' && !/未知/.test(accText)) accText = `${accText} · 状态未知`;
+      else if (classified.kind === 'unspecified' && !/待确认/.test(accText)) accText = `${accText} · 状态待确认`;
+    } else if (!unified && (st === 'err' || st === 'warn') && s && s.id === 'muse2api') {
+      const classified = classifyHomeAccountIssue(acc);
+      if (classified.kind === 'disabled' && !/停用/.test(accText)) accText = `${accText} · 已停用`;
+    }
+    const title = unified ? escapeHtml(unified.title) : accTitle;
+    return `<span class="acc-text ${accCls}" title="${title}"><span class="dot ${accDot}"></span>${escapeHtml(accText)}</span>`;
   }
 
   function buildServicePowerButtonsHtml(s) {
@@ -734,7 +1312,7 @@ let stateData = null;
           const rt = classifyServiceRuntimeState(s);
           const svcCellSig = `${s.name}|${s.port}|${s.pid || ''}|${GW_CAP_DESC[s.id] || s.desc || ''}`;
           const statusCellSig = `${rt.kind}|${rt.label}|${s.mem_mb ?? 0}|${s.watchdog_restarts || 0}`;
-          const accountCellSig = `${acc.state || 'unknown'}|${acc.summary || ''}|${acc.detail || ''}`;
+          const accountCellSig = `${acc.state || 'unknown'}|${acc.summary || ''}|${acc.detail || ''}|${JSON.stringify(acc.product_status || null)}`;
           const autostartCellSig = s.autostart ? '1' : '0';
           const powerCellSig = s.running ? '1' : '0';
           const rowKey = `svc:${s.id}`;
@@ -900,7 +1478,17 @@ let stateData = null;
 
     const svcs = d.services || [];
     const totalMem = svcs.reduce((acc, s) => acc + (s.running ? (s.mem_mb || 0) : 0), 0).toFixed(1);
-    const okServices = svcs.filter((s) => (s.account || {}).state === 'ok').length;
+    const okServices = svcs.filter((s) => {
+      const a = (s && s.account) || {};
+      const unified = describeHomeProductStatus(s, a);
+      if (unified) return unified.callable === true;
+      if (a.state === 'ok') return true;
+      if (s && s.id === 'muse2api') {
+        if (typeof a.active === 'number' && a.active > 0) return true;
+        if (isMuseVideoCooldownOnly(a)) return true;
+      }
+      return false;
+    }).length;
 
     const statPill = document.getElementById('statPill');
     if (statPill) statPill.textContent = `${d.running_count} / ${d.total_count} 运行中`;
@@ -971,6 +1559,14 @@ let stateData = null;
     renderServicesTable(d, forceRender);
     renderIssuesUi();
     updateConnectionUi();
+    if (typeof window !== 'undefined' && window.PrismGateAccess && typeof window.PrismGateAccess.onStatusUpdate === 'function') {
+      window.PrismGateAccess.onStatusUpdate(d);
+    }
+  }
+  applyState.__pgNotifiesAccess = true;
+
+  function getLatestStatus() {
+    return stateData;
   }
 
   async function pollStatus(opts = {}) {
@@ -1436,7 +2032,7 @@ let stateData = null;
   }
 
   function openUrl(url) {
-    postJson('/api/open', { kind: 'url', target: url });
+    return postJson('/api/open', { kind: 'url', target: url });
   }
 
   /* ==================== 多模态模型在线测试台 ==================== */
@@ -2045,6 +2641,11 @@ let stateData = null;
     if (idleEl) idleEl.value = d.colab_idle_stop_minutes ?? 30;
 
     alertSettingsSnapshot = getAlertSettingsFormState();
+    resetSettingsBackupPanelState();
+    const backupFold = document.getElementById('settingsBackupFold');
+    if (backupFold && backupFold.open) {
+      loadSettingsBackups();
+    }
 
     const focusProxy = !!(opts && opts.focusProxy);
     openModalDialog('alertSettingsModal', {
@@ -2115,6 +2716,456 @@ let stateData = null;
     toast(r.message || '设置已保存');
     closeModal('alertSettingsModal', { force: true });
     refreshPreflight(true);
+  }
+
+  // ======================== 设置备份（仅本机非敏感设置） ========================
+  const SETTINGS_BACKUP_KEY_LABELS = {
+    watchdog_enabled: '崩溃自愈守护',
+    notify_enabled: '桌面托盘预警通知',
+    log_max_mb: '单日志最大体积（MB）',
+    low_credit_warn: '低积分预警阈值',
+    cookie_expire_warn_days: 'Cookie 临期提醒天数',
+    colab_idle_stop_minutes: 'Colab 空闲自动释放（分钟）',
+    v1_max_concurrent: '聚合网关最大并发',
+    v1_disabled_models: '聚合网关禁用模型',
+    v1_pinned_models: '聚合网关置顶模型',
+    grok_channels: 'Grok 渠道开关（仅 Web / Build）',
+    user_stopped_services: '人工停用服务',
+  };
+
+  let settingsBackupState = {
+    backups: [],
+    canUndo: false,
+    selectedId: '',
+    previewId: '',
+    previewToken: '',
+    previewChanges: [],
+    needsRePreview: false,
+    undoConfirmOpen: false,
+    busy: false,
+    loaded: false,
+  };
+
+  function _settingsBackupKeyLabel(key) {
+    const k = String(key || '').trim();
+    return SETTINGS_BACKUP_KEY_LABELS[k] || k || '未知设置项';
+  }
+
+  function _formatSettingsBackupValue(val, key = '') {
+    if (val === null || val === undefined || val === '') return '（空）';
+    if (typeof val === 'boolean') return val ? '开启' : '关闭';
+    if (Array.isArray(val)) {
+      return val.length ? val.map((item) => _formatSettingsBackupValue(item)).join('、') : '（无）';
+    }
+    if (typeof val === 'object') {
+      if (key === 'grok_channels') {
+        const parts = [];
+        if (Object.prototype.hasOwnProperty.call(val, 'web')) parts.push(`Web ${val.web ? '开启' : '关闭'}`);
+        if (Object.prototype.hasOwnProperty.call(val, 'build')) parts.push(`Build ${val.build ? '开启' : '关闭'}`);
+        if (parts.length) return parts.join('、');
+      }
+      try { return JSON.stringify(val); } catch (_) { return String(val); }
+    }
+    return String(val);
+  }
+
+  function _setSettingsBackupFeedback(message, kind = 'info') {
+    const el = document.getElementById('settingsBackupFeedback');
+    if (!el) return;
+    const text = String(message || '').trim();
+    if (!text) {
+      el.hidden = true;
+      el.textContent = '';
+      if (el.classList) el.classList.remove('is-error', 'is-ok');
+      return;
+    }
+    el.hidden = false;
+    el.textContent = text;
+    if (el.classList) {
+      el.classList.toggle('is-error', kind === 'error');
+      el.classList.toggle('is-ok', kind === 'ok');
+    }
+  }
+
+  function _clearSettingsBackupPreview(opts = {}) {
+    settingsBackupState.previewId = '';
+    settingsBackupState.previewToken = '';
+    settingsBackupState.previewChanges = [];
+    settingsBackupState.needsRePreview = !!opts.needsRePreview;
+    const chk = document.getElementById('chkSettingsBackupRestoreConfirm');
+    if (chk) chk.checked = false;
+    const previewBox = document.getElementById('settingsBackupPreview');
+    const changesEl = document.getElementById('settingsBackupChanges');
+    const confirmBox = document.getElementById('settingsBackupRestoreConfirmBox');
+    const reBtn = document.getElementById('btnSettingsBackupRePreview');
+    if (changesEl && !opts.keepChanges) changesEl.textContent = '';
+    if (confirmBox) confirmBox.hidden = true;
+    if (reBtn) reBtn.hidden = !settingsBackupState.needsRePreview;
+    if (previewBox) previewBox.hidden = !(opts.keepVisible || settingsBackupState.needsRePreview);
+    syncSettingsBackupButtons();
+  }
+
+  function resetSettingsBackupPanelState() {
+    settingsBackupState.previewId = '';
+    settingsBackupState.previewToken = '';
+    settingsBackupState.previewChanges = [];
+    settingsBackupState.needsRePreview = false;
+    settingsBackupState.undoConfirmOpen = false;
+    const chk = document.getElementById('chkSettingsBackupRestoreConfirm');
+    if (chk) chk.checked = false;
+    const previewBox = document.getElementById('settingsBackupPreview');
+    if (previewBox) previewBox.hidden = true;
+    const changesEl = document.getElementById('settingsBackupChanges');
+    if (changesEl) changesEl.textContent = '';
+    const confirmBox = document.getElementById('settingsBackupRestoreConfirmBox');
+    if (confirmBox) confirmBox.hidden = true;
+    const reBtn = document.getElementById('btnSettingsBackupRePreview');
+    if (reBtn) reBtn.hidden = true;
+    const undoBox = document.getElementById('settingsBackupUndoConfirmBox');
+    if (undoBox) undoBox.hidden = true;
+    _setSettingsBackupFeedback('');
+    syncSettingsBackupButtons();
+  }
+
+  function syncSettingsBackupButtons() {
+    const busy = !!settingsBackupState.busy;
+    const hasSelected = !!settingsBackupState.selectedId;
+    const hasValidPreview = !!(
+      settingsBackupState.previewToken
+      && settingsBackupState.previewId
+      && settingsBackupState.previewId === settingsBackupState.selectedId
+      && settingsBackupState.previewChanges.length > 0
+      && !settingsBackupState.needsRePreview
+    );
+    const chk = document.getElementById('chkSettingsBackupRestoreConfirm');
+    const confirmed = !!(chk && chk.checked);
+
+    const createBtn = document.getElementById('btnSettingsBackupCreate');
+    if (createBtn) createBtn.disabled = busy;
+    const selectEl = document.getElementById('settingsBackupSelect');
+    if (selectEl) selectEl.disabled = busy || settingsBackupState.backups.length === 0;
+    const previewBtn = document.getElementById('btnSettingsBackupPreview');
+    if (previewBtn) previewBtn.disabled = busy || !hasSelected;
+    const rePreviewBtn = document.getElementById('btnSettingsBackupRePreview');
+    if (rePreviewBtn) {
+      rePreviewBtn.disabled = busy || !hasSelected;
+      rePreviewBtn.hidden = !settingsBackupState.needsRePreview;
+    }
+    if (chk) chk.disabled = busy || !hasValidPreview;
+    const restoreBtn = document.getElementById('btnSettingsBackupRestore');
+    if (restoreBtn) restoreBtn.disabled = busy || !hasValidPreview || !confirmed;
+    const undoBtn = document.getElementById('btnSettingsBackupUndo');
+    if (undoBtn) undoBtn.disabled = busy || !settingsBackupState.canUndo;
+    const undoConfirmBtn = document.getElementById('btnSettingsBackupUndoConfirm');
+    if (undoConfirmBtn) undoConfirmBtn.disabled = busy || !settingsBackupState.canUndo;
+    const undoCancelBtn = document.getElementById('btnSettingsBackupUndoCancel');
+    if (undoCancelBtn) undoCancelBtn.disabled = busy;
+    const undoBox = document.getElementById('settingsBackupUndoConfirmBox');
+    if (undoBox) undoBox.hidden = !settingsBackupState.undoConfirmOpen || !settingsBackupState.canUndo;
+  }
+
+  async function _requestSettingsBackupJson(url, method = 'GET', payload = null) {
+    const opts = method === 'POST'
+      ? {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload || {}),
+        }
+      : { method: 'GET' };
+    const res = await fetch(url, opts);
+    let data = null;
+    try {
+      data = await res.json();
+    } catch (_) {
+      data = null;
+    }
+    if (!res || !res.ok || (data && data.ok === false) || (data && typeof data.error === 'string' && data.error.trim())) {
+      const msg = (data && (data.error || data.message)) || `请求失败（HTTP ${res ? res.status : '网络异常'}）`;
+      const err = new Error(String(msg));
+      err.status = res ? res.status : 0;
+      err.payload = data;
+      throw err;
+    }
+    return data || {};
+  }
+
+  function _renderSettingsBackupSelect() {
+    const selectEl = document.getElementById('settingsBackupSelect');
+    if (!selectEl) return;
+    const list = Array.isArray(settingsBackupState.backups) ? settingsBackupState.backups : [];
+    const prev = settingsBackupState.selectedId;
+    selectEl.textContent = '';
+    if (!list.length) {
+      const opt = document.createElement('option');
+      opt.value = '';
+      opt.textContent = '暂无可用备份';
+      selectEl.appendChild(opt);
+      settingsBackupState.selectedId = '';
+      selectEl.value = '';
+      return;
+    }
+    let matched = false;
+    list.forEach((item) => {
+      const id = String(item && item.id || '').trim();
+      if (!id) return;
+      const createdAt = String(item && item.created_at || '').trim();
+      const opt = document.createElement('option');
+      opt.value = id;
+      opt.textContent = createdAt ? `${createdAt}（${id}）` : id;
+      selectEl.appendChild(opt);
+      if (id === prev) matched = true;
+    });
+    if (!selectEl.options || selectEl.options.length === 0) {
+      const opt = document.createElement('option');
+      opt.value = '';
+      opt.textContent = '暂无可用备份';
+      selectEl.appendChild(opt);
+      settingsBackupState.selectedId = '';
+      selectEl.value = '';
+      return;
+    }
+    const nextId = matched ? prev : selectEl.options[0].value;
+    settingsBackupState.selectedId = nextId;
+    selectEl.value = nextId;
+  }
+
+  function _renderSettingsBackupChanges(changes) {
+    const previewBox = document.getElementById('settingsBackupPreview');
+    const titleEl = document.getElementById('settingsBackupPreviewTitle');
+    const changesEl = document.getElementById('settingsBackupChanges');
+    const confirmBox = document.getElementById('settingsBackupRestoreConfirmBox');
+    if (!previewBox || !changesEl) return;
+    previewBox.hidden = false;
+    changesEl.textContent = '';
+    const list = Array.isArray(changes) ? changes : [];
+    if (!list.length) {
+      if (titleEl) titleEl.textContent = '变更预览（无变化）';
+      const empty = document.createElement('div');
+      empty.className = 'ui-muted';
+      empty.textContent = '当前设置与所选备份完全一致，无需恢复。';
+      changesEl.appendChild(empty);
+      if (confirmBox) confirmBox.hidden = true;
+      return;
+    }
+    if (titleEl) titleEl.textContent = `变更预览（共 ${list.length} 项）`;
+    list.forEach((item) => {
+      const row = document.createElement('div');
+      row.className = 'settings-backup-change-row';
+
+      const rawKey = String((item && item.key) || '').trim();
+      const keyEl = document.createElement('span');
+      keyEl.className = 'settings-backup-change-key';
+      keyEl.textContent = _settingsBackupKeyLabel(rawKey);
+
+      const beforeEl = document.createElement('span');
+      beforeEl.className = 'settings-backup-change-val';
+      beforeEl.textContent = `当前：${_formatSettingsBackupValue(item && item.before, rawKey)}`;
+
+      const arrowEl = document.createElement('span');
+      arrowEl.className = 'ui-muted';
+      arrowEl.textContent = '→';
+
+      const afterEl = document.createElement('span');
+      afterEl.className = 'settings-backup-change-val';
+      afterEl.textContent = `恢复为：${_formatSettingsBackupValue(item && item.after, rawKey)}`;
+
+      row.appendChild(keyEl);
+      row.appendChild(beforeEl);
+      row.appendChild(arrowEl);
+      row.appendChild(afterEl);
+      changesEl.appendChild(row);
+    });
+    if (confirmBox) confirmBox.hidden = false;
+  }
+
+  function onSettingsBackupFoldToggle(detailsEl) {
+    if (detailsEl && detailsEl.open) {
+      loadSettingsBackups();
+    }
+  }
+
+  async function loadSettingsBackups(opts = {}) {
+    if (settingsBackupState.busy && !opts.allowDuringBusy) return;
+    try {
+      const data = await _requestSettingsBackupJson('/api/settings/backups', 'GET');
+      settingsBackupState.backups = Array.isArray(data.backups) ? data.backups : [];
+      settingsBackupState.canUndo = !!data.can_undo;
+      settingsBackupState.loaded = true;
+      if (!settingsBackupState.canUndo) settingsBackupState.undoConfirmOpen = false;
+      _renderSettingsBackupSelect();
+      if (settingsBackupState.previewId && settingsBackupState.previewId !== settingsBackupState.selectedId) {
+        _clearSettingsBackupPreview();
+      }
+      if (!opts.keepFeedback) _setSettingsBackupFeedback('');
+    } catch (err) {
+      _setSettingsBackupFeedback(err && err.message ? err.message : '读取设置备份列表失败', 'error');
+    } finally {
+      syncSettingsBackupButtons();
+    }
+  }
+
+  function onSettingsBackupSelectChange() {
+    const selectEl = document.getElementById('settingsBackupSelect');
+    settingsBackupState.selectedId = selectEl ? String(selectEl.value || '').trim() : '';
+    settingsBackupState.undoConfirmOpen = false;
+    _clearSettingsBackupPreview();
+    _setSettingsBackupFeedback('');
+    syncSettingsBackupButtons();
+  }
+
+  async function createSettingsBackup() {
+    if (settingsBackupState.busy) return;
+    settingsBackupState.busy = true;
+    settingsBackupState.undoConfirmOpen = false;
+    syncSettingsBackupButtons();
+    try {
+      await _requestSettingsBackupJson('/api/settings/backups/create', 'POST', {});
+      _clearSettingsBackupPreview();
+      await loadSettingsBackups({ allowDuringBusy: true, keepFeedback: true });
+      _setSettingsBackupFeedback('已创建当前本机非敏感设置备份。', 'ok');
+      toast('已创建设置备份');
+    } catch (err) {
+      _setSettingsBackupFeedback(err && err.message ? err.message : '创建设置备份失败', 'error');
+    } finally {
+      settingsBackupState.busy = false;
+      syncSettingsBackupButtons();
+    }
+  }
+
+  async function previewSelectedSettingsBackup() {
+    if (settingsBackupState.busy) return;
+    const id = settingsBackupState.selectedId;
+    if (!id) {
+      _setSettingsBackupFeedback('请先选择一个设置备份。', 'error');
+      return;
+    }
+    settingsBackupState.busy = true;
+    settingsBackupState.undoConfirmOpen = false;
+    settingsBackupState.needsRePreview = false;
+    const chk = document.getElementById('chkSettingsBackupRestoreConfirm');
+    if (chk) chk.checked = false;
+    syncSettingsBackupButtons();
+    try {
+      const data = await _requestSettingsBackupJson('/api/settings/backups/preview', 'POST', { id });
+      const changes = Array.isArray(data.changes) ? data.changes : [];
+      const token = typeof data.token === 'string' ? data.token.trim() : '';
+      settingsBackupState.previewId = id;
+      settingsBackupState.previewChanges = changes;
+      settingsBackupState.previewToken = changes.length > 0 ? token : '';
+      settingsBackupState.needsRePreview = false;
+      _renderSettingsBackupChanges(changes);
+      if (!changes.length) {
+        _setSettingsBackupFeedback('当前设置与所选备份一致，无变化可恢复。', 'info');
+      } else if (!token) {
+        settingsBackupState.needsRePreview = true;
+        _setSettingsBackupFeedback('预览凭证缺失，请点击「重新预览」后再确认恢复。', 'error');
+      } else {
+        _setSettingsBackupFeedback('已生成变更预览，请核对后勾选确认并恢复。', 'info');
+      }
+    } catch (err) {
+      _clearSettingsBackupPreview({ needsRePreview: true, keepVisible: true });
+      _setSettingsBackupFeedback(err && err.message ? err.message : '预览备份变更失败，请重新预览。', 'error');
+    } finally {
+      settingsBackupState.busy = false;
+      syncSettingsBackupButtons();
+    }
+  }
+
+  function _syncAlertSettingsFormFromState(d) {
+    if (!d || typeof d !== 'object') return;
+    const notifyEl = document.getElementById('cfgNotifyEnabled');
+    if (notifyEl && Object.prototype.hasOwnProperty.call(d, 'notify_enabled')) notifyEl.checked = d.notify_enabled !== false;
+    const lowEl = document.getElementById('cfgLowCreditWarn');
+    if (lowEl && Object.prototype.hasOwnProperty.call(d, 'low_credit_warn')) lowEl.value = d.low_credit_warn ?? 200;
+    const cookieEl = document.getElementById('cfgCookieExpireDays');
+    if (cookieEl && Object.prototype.hasOwnProperty.call(d, 'cookie_expire_warn_days')) cookieEl.value = d.cookie_expire_warn_days ?? 7;
+    const idleEl = document.getElementById('cfgColabIdleStop');
+    if (idleEl && Object.prototype.hasOwnProperty.call(d, 'colab_idle_stop_minutes')) idleEl.value = d.colab_idle_stop_minutes ?? 30;
+    alertSettingsSnapshot = getAlertSettingsFormState();
+  }
+
+  async function _refreshAfterSettingsBackupMutation(baseMessage) {
+    const formDirty = isAlertSettingsDirty();
+    if (typeof pollStatus === 'function') {
+      try { await pollStatus({ manual: true }); } catch (_) {}
+    }
+    if (typeof refreshPreflight === 'function') {
+      try { refreshPreflight(true); } catch (_) {}
+    }
+    if (!formDirty && stateData) {
+      _syncAlertSettingsFormFromState(stateData);
+    }
+    const suffix = formDirty
+      ? '（检测到未保存的表单修改，已保留当前输入框内容未覆盖）'
+      : '';
+    _setSettingsBackupFeedback(`${baseMessage}${suffix}`, 'ok');
+    toast(baseMessage);
+  }
+
+  async function confirmRestoreSettingsBackup() {
+    if (settingsBackupState.busy) return;
+    const id = settingsBackupState.selectedId;
+    const token = settingsBackupState.previewToken;
+    const chk = document.getElementById('chkSettingsBackupRestoreConfirm');
+    if (!id || !token || !settingsBackupState.previewChanges.length || !(chk && chk.checked)) {
+      _setSettingsBackupFeedback('请先预览变更并勾选确认后再恢复。', 'error');
+      syncSettingsBackupButtons();
+      return;
+    }
+    settingsBackupState.busy = true;
+    syncSettingsBackupButtons();
+    try {
+      await _requestSettingsBackupJson('/api/settings/backups/restore', 'POST', {
+        id,
+        token,
+        confirm: true,
+      });
+      _clearSettingsBackupPreview();
+      await loadSettingsBackups({ allowDuringBusy: true, keepFeedback: true });
+      await _refreshAfterSettingsBackupMutation('已恢复所选设置备份。');
+    } catch (err) {
+      _clearSettingsBackupPreview({ needsRePreview: true, keepVisible: true, keepChanges: true });
+      const msg = err && err.message ? err.message : '恢复失败，请重新预览后再试。';
+      _setSettingsBackupFeedback(`${msg}（请点击「重新预览」获取最新变更）`, 'error');
+    } finally {
+      settingsBackupState.busy = false;
+      syncSettingsBackupButtons();
+    }
+  }
+
+  function promptSettingsBackupUndo() {
+    if (settingsBackupState.busy || !settingsBackupState.canUndo) return;
+    settingsBackupState.undoConfirmOpen = true;
+    syncSettingsBackupButtons();
+  }
+
+  function cancelSettingsBackupUndo() {
+    settingsBackupState.undoConfirmOpen = false;
+    syncSettingsBackupButtons();
+  }
+
+  async function confirmUndoSettingsBackup() {
+    if (settingsBackupState.busy || !settingsBackupState.canUndo) return;
+    settingsBackupState.busy = true;
+    syncSettingsBackupButtons();
+    try {
+      const data = await _requestSettingsBackupJson('/api/settings/backups/undo', 'POST', { confirm: true });
+      settingsBackupState.undoConfirmOpen = false;
+      _clearSettingsBackupPreview();
+      await loadSettingsBackups({ allowDuringBusy: true, keepFeedback: true });
+      const skipped = Array.isArray(data.skipped) ? data.skipped.filter(Boolean) : [];
+      const msg = skipped.length
+        ? `已撤销上次恢复；以下项已跳过：${skipped.map(_settingsBackupKeyLabel).join('、')}。`
+        : '已撤销上次恢复。';
+      await _refreshAfterSettingsBackupMutation(msg);
+    } catch (err) {
+      settingsBackupState.undoConfirmOpen = false;
+      _setSettingsBackupFeedback(err && err.message ? err.message : '撤销上次恢复失败', 'error');
+      await loadSettingsBackups({ allowDuringBusy: true, keepFeedback: true });
+    } finally {
+      settingsBackupState.busy = false;
+      syncSettingsBackupButtons();
+    }
   }
 
   const COLAB_PRESETS = {
@@ -2578,7 +3629,7 @@ curl ${base}/images/tasks/<任务id> \\
         headers: token ? { Authorization: `Bearer ${token}` } : {},
       });
       const d = await r.json();
-      v1Models = d.data || [];
+      v1Models = filterVisibleUiModels(d.data || []);
     } catch (e) {
       v1Models = [];
     }
@@ -2780,8 +3831,9 @@ curl ${base}/images/tasks/<任务id> \\
 
     const r = await fetch(`/api/models?id=${encodeURIComponent(id)}`);
     const d = await r.json();
-    allModels = d.models || [];
+    allModels = filterVisibleUiModels(d.models || []);
     modelCounts = d.counts || { all: allModels.length, text: 0, image: 0, video: 0, music: 0, audio: 0 };
+    modelCounts.all = allModels.length;
 
     if (id === 'flow2api' && modelCounts.image > 0) currentCategory = 'image';
     else if (id === 'flowmusic2api' && modelCounts.music > 0) currentCategory = 'music';
@@ -3055,8 +4107,13 @@ curl ${base}/images/tasks/<任务id> \\
     if (!st) return;
     const allBtn = document.getElementById('btnSyncAllAccounts');
     if (allBtn) {
-      allBtn.disabled = !!st.healing;
-      allBtn.textContent = st.healing ? '批量同步中...' : '全部同步';
+      if (accountSyncBusy.syncAll) {
+        allBtn.disabled = true;
+        allBtn.textContent = '启动同步中...';
+      } else {
+        allBtn.disabled = !!st.healing;
+        allBtn.textContent = st.healing ? '批量同步中...' : '全部同步';
+      }
     }
     if (!st.chrome_available) {
       box.innerHTML = '<div style="color:#b91c1c;font-size:12px;">未检测到本机 Chrome 或 Edge 浏览器，无法启动独立登录窗口。</div>';
@@ -3069,6 +4126,12 @@ curl ${base}/images/tasks/<任务id> \\
     }
     box.innerHTML = list.map(a => {
       const em = escapeHtml(a.email);
+      const emailKey = normalizeAccountSyncEmailKey(a.email);
+      const loginBusy = accountSyncBusy.login.has(emailKey);
+      const syncBusy = accountSyncBusy.sync.has(emailKey);
+      const delBusy = accountSyncBusy.del.has(emailKey);
+      const retryBusy = isAccountSyncRetryBusy(emailKey);
+      const writeBusy = syncBusy || delBusy || retryBusy;
       const jsEm = JSON.stringify(a.email).replace(/"/g, '&quot;');
       const syncTime = a.last_sync_at ? new Date(a.last_sync_at * 1000).toLocaleString() : '从未同步';
       const cdTag = a.cooldown_left_min > 0 ? `<span class="pg-badge pg-badge-muted">防风控冷却 ${a.cooldown_left_min}m</span>` : '';
@@ -3096,8 +4159,9 @@ curl ${base}/images/tasks/<任务id> \\
         warn: { text: '● 含续期告警', style: 'color:#b45309;background:#fffbeb;border:1px solid #fde68a;' },
         err: { text: '● 含离线/过期', style: 'color:#b91c1c;background:#fef2f2;border:1px solid #fecaca;' },
         offline: { text: '● 网关未运行', style: 'color:#64748b;background:#f8fafc;border:1px solid #e2e8f0;' },
+        unknown: { text: '● 状态未知', style: 'color:#64748b;background:#f8fafc;border:1px solid #e2e8f0;' },
       };
-      const lm = liveMeta[a.live_status] || liveMeta.offline;
+      const lm = liveMeta[a.live_status] || liveMeta.unknown;
       const liveTag = `<span style="font-size:11px;font-weight:600;padding:1px 7px;border-radius:999px;${lm.style}">${lm.text}</span>`;
 
       const gwPillStyle = (st) => {
@@ -3131,21 +4195,21 @@ curl ${base}/images/tasks/<任务id> \\
               ${tierTag}${liveTag}${profTag}${openTag}${cdTag}${pausedTag}
             </div>
             <div style="display:flex;align-items:center;gap:6px;">
-              <button class="btn btn-sm btn-account-login" type="button" onclick="openSyncLogin(${jsEm})">登录</button>
-              <button class="btn btn-sm btn-primary" type="button" onclick="runSyncAccount(${jsEm}, this)">同步</button>
-              <button class="btn btn-sm btn-danger" type="button" onclick="deleteSyncAccount(${jsEm})">删除</button>
+              <button class="btn btn-sm btn-account-login" type="button" onclick="openSyncLogin(${jsEm}, this)" ${loginBusy || delBusy ? 'disabled' : ''}>${loginBusy ? '打开中...' : '登录'}</button>
+              <button class="btn btn-sm btn-primary" type="button" onclick="runSyncAccount(${jsEm}, this)" ${writeBusy ? 'disabled' : ''}>${syncBusy ? '⏳ 同步中...' : '同步'}</button>
+              <button class="btn btn-sm btn-danger" type="button" onclick="deleteSyncAccount(${jsEm}, this)" ${writeBusy || loginBusy ? 'disabled' : ''}>${delBusy ? '删除中...' : '删除'}</button>
             </div>
           </div>
           <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
             ${gwPillsHtml}
           </div>
           <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;font-size:12px;color:#334155;">
-            <label style="display:flex;align-items:center;gap:4px;cursor:pointer;"><input type="checkbox" ${a.sync_aistudio2api ? 'checked' : ''} onchange="updateSyncFlag(${jsEm}, 'sync_aistudio2api', this.checked)"> AIStudio2API</label>
-            <label style="display:flex;align-items:center;gap:4px;cursor:pointer;"><input type="checkbox" ${a.sync_gemini2api ? 'checked' : ''} onchange="updateSyncFlag(${jsEm}, 'sync_gemini2api', this.checked)"> Gemini2API</label>
-            <label style="display:flex;align-items:center;gap:4px;cursor:pointer;"><input type="checkbox" ${a.sync_flow2api ? 'checked' : ''} onchange="updateSyncFlag(${jsEm}, 'sync_flow2api', this.checked)"> Flow2API</label>
-            <label style="display:flex;align-items:center;gap:4px;cursor:pointer;"><input type="checkbox" ${a.sync_flowmusic2api ? 'checked' : ''} onchange="updateSyncFlag(${jsEm}, 'sync_flowmusic2api', this.checked)"> FlowMusic2API</label>
-            <label style="display:flex;align-items:center;gap:4px;cursor:pointer;"><input type="checkbox" ${a.sync_vids2api !== false ? 'checked' : ''} onchange="updateSyncFlag(${jsEm}, 'sync_vids2api', this.checked)"> Vids2API</label>
-            <label style="display:flex;align-items:center;gap:4px;cursor:pointer;color:#0f766e;"><input type="checkbox" ${a.auto_heal ? 'checked' : ''} onchange="updateSyncFlag(${jsEm}, 'auto_heal', this.checked)"> 失效后台自动续登</label>
+            <label style="display:flex;align-items:center;gap:4px;cursor:pointer;"><input type="checkbox" ${a.sync_aistudio2api ? 'checked' : ''} ${accountSyncBusy.flag.has(`${emailKey}|sync_aistudio2api`) ? 'disabled' : ''} onchange="updateSyncFlag(${jsEm}, 'sync_aistudio2api', this.checked, this)"> AIStudio2API</label>
+            <label style="display:flex;align-items:center;gap:4px;cursor:pointer;"><input type="checkbox" ${a.sync_gemini2api ? 'checked' : ''} ${accountSyncBusy.flag.has(`${emailKey}|sync_gemini2api`) ? 'disabled' : ''} onchange="updateSyncFlag(${jsEm}, 'sync_gemini2api', this.checked, this)"> Gemini2API</label>
+            <label style="display:flex;align-items:center;gap:4px;cursor:pointer;"><input type="checkbox" ${a.sync_flow2api ? 'checked' : ''} ${accountSyncBusy.flag.has(`${emailKey}|sync_flow2api`) ? 'disabled' : ''} onchange="updateSyncFlag(${jsEm}, 'sync_flow2api', this.checked, this)"> Flow2API</label>
+            <label style="display:flex;align-items:center;gap:4px;cursor:pointer;"><input type="checkbox" ${a.sync_flowmusic2api ? 'checked' : ''} ${accountSyncBusy.flag.has(`${emailKey}|sync_flowmusic2api`) ? 'disabled' : ''} onchange="updateSyncFlag(${jsEm}, 'sync_flowmusic2api', this.checked, this)"> FlowMusic2API</label>
+            <label style="display:flex;align-items:center;gap:4px;cursor:pointer;"><input type="checkbox" ${a.sync_vids2api !== false ? 'checked' : ''} ${accountSyncBusy.flag.has(`${emailKey}|sync_vids2api`) ? 'disabled' : ''} onchange="updateSyncFlag(${jsEm}, 'sync_vids2api', this.checked, this)"> Vids2API</label>
+            <label style="display:flex;align-items:center;gap:4px;cursor:pointer;color:#0f766e;"><input type="checkbox" ${a.auto_heal ? 'checked' : ''} ${accountSyncBusy.flag.has(`${emailKey}|auto_heal`) ? 'disabled' : ''} onchange="updateSyncFlag(${jsEm}, 'auto_heal', this.checked, this)"> 失效后台自动续登</label>
             ${a.proxy_url ? `<span style="color:#64748b;">代理: ${escapeHtml(a.proxy_url)}</span>` : ''}
           </div>
           <div style="font-size:12px;color:${msgColor};line-height:1.5;word-break:break-word;overflow-wrap:anywhere;">
@@ -3190,120 +4254,598 @@ curl ${base}/images/tasks/<任务id> \\
     }
   }
 
-  async function refreshAccountSyncStateQuiet() {
-    if (!document.getElementById('accountSyncModal').classList.contains('show')) {
-      clearInterval(window._accountSyncLiveTimer);
+  let accountSyncListSeq = 0;
+  let accountSyncModalEpoch = 0;
+  let accountSyncLoaded = false;
+  let accountSyncLoadError = '';
+  let accountSyncHealingActive = false;
+  let accountSyncSnapshot = null;
+  const accountSyncBusy = {
+    add: false,
+    syncAll: false,
+    login: new Set(),
+    sync: new Set(),
+    del: new Set(),
+    flag: new Set(),
+  };
+
+  function rerenderAccountSyncSnapshot() {
+    if (accountSyncSnapshot) {
+      renderAccountSyncState(accountSyncSnapshot);
+    }
+  }
+
+  function isAccountSyncRetryBusy(email) {
+    const api = window.PrismGateAccess;
+    if (!api || typeof api.isAccountSyncRetryBusy !== 'function') return false;
+    return !!api.isAccountSyncRetryBusy(email);
+  }
+
+  function normalizeAccountSyncEmailKey(email) {
+    return String(email || '').trim().toLowerCase();
+  }
+
+  function sanitizeAccountSyncError(raw, fallback) {
+    const fb = String(fallback || '操作失败，请稍后重试');
+    let text = String(raw == null ? '' : raw).trim();
+    if (!text) return fb;
+    if (/^\s*<!doctype|^\s*<html|<\/[a-z][^>]*>/i.test(text)) return fb;
+    if (/unexpected token|not valid json|json\.parse|syntaxerror/i.test(text)) return fb;
+    if (/failed to fetch|networkerror|load failed/i.test(text)) {
+      return `${fb}（无法连接本机管理服务，请确认服务运行后重试）`;
+    }
+    text = text
+      .replace(/[\r\n\t]+/g, ' ')
+      .replace(/\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]+/gi, '$1 ***')
+      .replace(/\b(Set-Cookie|Cookie|Authorization)["']?\s*:\s*[^,\r\n]+/gi, '$1: ***')
+      .replace(/\b(api[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|session[_-]?token|password|passwd|secret|token|cookie|sid|psid|hsid|ssid|apisid|sapisid|lsid|sidcc|__secure-[a-z0-9_-]+|__host-[a-z0-9_-]+)["']?\s*[:=]\s*["']?[^\s&;,"']+/gi, '$1=***')
+      .replace(/\b(sk-[A-Za-z0-9_-]{12,}|AIza[0-9A-Za-z_-]{16,}|ya29\.[0-9A-Za-z._-]{16,})/g, '***')
+      .replace(/\s{2,}/g, ' ')
+      .trim();
+    if (!text) return fb;
+    return text.length > 160 ? `${text.slice(0, 157)}...` : text;
+  }
+
+  function bumpAccountSyncSeq() {
+    accountSyncListSeq += 1;
+    return accountSyncListSeq;
+  }
+
+  function hasAccountSyncLoadError() {
+    return !!accountSyncLoadError;
+  }
+
+  function getAccountSyncBusyState() {
+    return {
+      add: !!accountSyncBusy.add,
+      syncAll: !!accountSyncBusy.syncAll,
+      healing: !!accountSyncHealingActive,
+      login: Array.from(accountSyncBusy.login),
+      sync: Array.from(accountSyncBusy.sync),
+      del: Array.from(accountSyncBusy.del),
+      flag: Array.from(accountSyncBusy.flag),
+    };
+  }
+
+  function isAccountSyncWriteBusy(email) {
+    const key = normalizeAccountSyncEmailKey(email);
+    if (!key) return false;
+    return accountSyncBusy.sync.has(key) || accountSyncBusy.del.has(key) || accountSyncBusy.login.has(key);
+  }
+
+  function hasAnyAccountSyncWriteInFlight() {
+    return !!(
+      accountSyncBusy.add ||
+      accountSyncBusy.syncAll ||
+      accountSyncBusy.login.size > 0 ||
+      accountSyncBusy.sync.size > 0 ||
+      accountSyncBusy.del.size > 0 ||
+      accountSyncBusy.flag.size > 0 ||
+      isAccountSyncRetryBusy('')
+    );
+  }
+
+  function ensureAccountSyncErrorBanner() {
+    const listEl = document.getElementById('accountSyncList');
+    if (!listEl || !listEl.parentNode || typeof document.createElement !== 'function') return null;
+    let banner = document.getElementById('accountSyncErrorBanner');
+    if (!banner) {
+      banner = document.createElement('div');
+      banner.id = 'accountSyncErrorBanner';
+      banner.className = 'ui-note';
+      banner.setAttribute('role', 'alert');
+      banner.style.display = 'none';
+      banner.style.alignItems = 'center';
+      banner.style.justifyContent = 'space-between';
+      banner.style.gap = '8px';
+      banner.style.flexWrap = 'wrap';
+      banner.style.borderColor = 'var(--pg-err-border, #fecaca)';
+      banner.style.background = 'var(--pg-err-bg, #fef2f2)';
+      banner.style.color = 'var(--pg-err-text, #b91c1c)';
+      if (typeof listEl.parentNode.insertBefore === 'function') {
+        listEl.parentNode.insertBefore(banner, listEl);
+      } else if (typeof listEl.parentNode.appendChild === 'function') {
+        listEl.parentNode.appendChild(banner);
+      }
+    }
+    return banner;
+  }
+
+  function clearAccountSyncLoadError() {
+    accountSyncLoadError = '';
+    const banner = document.getElementById('accountSyncErrorBanner');
+    if (banner) {
+      banner.hidden = true;
+      banner.style.display = 'none';
+      banner.innerHTML = '';
+    }
+  }
+
+  function renderAccountSyncLoadError(message, preserveList) {
+    const safeMsg = sanitizeAccountSyncError(message, '加载账号列表失败，请重试');
+    accountSyncLoadError = safeMsg;
+    const listEl = document.getElementById('accountSyncList');
+    if (preserveList && listEl) {
+      const banner = ensureAccountSyncErrorBanner();
+      if (banner) {
+        banner.hidden = false;
+        banner.style.display = 'flex';
+        banner.innerHTML = `<span style="font-size:12px;">${escapeHtml(safeMsg)}（当前显示上次缓存）</span><button class="btn btn-sm" type="button" onclick="refreshAccountSyncState({ manual: true })">重试刷新</button>`;
+        return;
+      }
+    }
+    if (listEl) {
+      listEl.innerHTML = `<div class="ui-panel" role="alert" style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;border-color:var(--pg-err-border,#fecaca);background:var(--pg-err-bg,#fef2f2);color:var(--pg-err-text,#b91c1c);font-size:12px;"><span>${escapeHtml(safeMsg)}</span><button class="btn btn-sm btn-primary" type="button" onclick="refreshAccountSyncState({ manual: true })">重试加载</button></div>`;
+    }
+  }
+
+  function syncAddAccountButtonState(busy) {
+    const panel = document.getElementById('googleAccountPanel');
+    if (!panel || typeof panel.querySelector !== 'function') return;
+    const btn = panel.querySelector('.host-add-head button');
+    if (!btn) return;
+    btn.disabled = !!busy;
+    btn.textContent = busy ? '添加中...' : '添加账号';
+  }
+
+  function syncAllAccountsButtonState(healing, busy) {
+    const allBtn = document.getElementById('btnSyncAllAccounts');
+    if (!allBtn) return;
+    if (busy) {
+      allBtn.disabled = true;
+      allBtn.textContent = '启动同步中...';
       return;
     }
+    allBtn.disabled = !!healing;
+    allBtn.textContent = healing ? '批量同步中...' : '全部同步';
+  }
+
+  function applyAccountSyncSnapshot(st) {
+    if (!st || typeof st !== 'object') return;
+    accountSyncSnapshot = st;
+    accountSyncLoaded = true;
+    accountSyncHealingActive = !!st.healing;
+    clearAccountSyncLoadError();
+    renderAccountSyncState(st);
+  }
+
+  async function requestAccountSyncJson(url, opts, fallbackMsg) {
+    const fb = String(fallbackMsg || '请求失败');
     try {
-      const r = await fetch('/api/account-sync');
-      const d = await r.json();
-      if (d.ok && d.state) renderAccountSyncState(d.state);
-    } catch (e) {}
+      const reqOpts = Object.assign({ cache: 'no-store' }, opts || {});
+      const resp = await fetch(url, reqOpts);
+      let rawText = '';
+      try {
+        rawText = typeof resp.text === 'function' ? await resp.text() : '';
+      } catch (_) {
+        rawText = '';
+      }
+      let data = null;
+      if (rawText) {
+        try {
+          data = JSON.parse(rawText);
+        } catch (_) {
+          data = null;
+        }
+      } else if (typeof resp.json === 'function' && typeof resp.text !== 'function') {
+        try {
+          data = await resp.json();
+        } catch (_) {
+          data = null;
+        }
+      }
+      const isObj = !!(data && typeof data === 'object' && !Array.isArray(data));
+      const payload = isObj ? data : null;
+      const serverMsg = payload ? (payload.message || payload.error || '') : '';
+      if (!resp.ok) {
+        const httpFb = `${fb}（HTTP ${resp.status}）`;
+        return {
+          ok: false,
+          status: resp.status,
+          data: payload,
+          error: sanitizeAccountSyncError(serverMsg, httpFb),
+        };
+      }
+      if (!payload) {
+        return {
+          ok: false,
+          status: resp.status,
+          data: null,
+          error: `${fb}（响应格式异常，请稍后重试）`,
+        };
+      }
+      if (payload.ok !== true) {
+        return {
+          ok: false,
+          status: resp.status,
+          data: payload,
+          error: sanitizeAccountSyncError(serverMsg, fb),
+        };
+      }
+      return {
+        ok: true,
+        status: resp.status,
+        data: payload,
+        error: '',
+      };
+    } catch (e) {
+      return {
+        ok: false,
+        status: 0,
+        data: null,
+        error: sanitizeAccountSyncError(e && e.message ? e.message : String(e), fb),
+      };
+    }
+  }
+
+  async function refreshAccountSyncState(opts = {}) {
+    const manual = !!opts.manual;
+    const quiet = !!opts.quiet;
+    const reason = String(opts.reason || '');
+    const modal = document.getElementById('accountSyncModal');
+    if (!modal || !modal.classList.contains('show')) {
+      clearInterval(window._accountSyncLiveTimer);
+      return null;
+    }
+    const googlePanel = document.getElementById('googleAccountPanel');
+    if (quiet && googlePanel && googlePanel.hidden && reason === 'poll') {
+      return null;
+    }
+    if (quiet && reason === 'poll' && hasAnyAccountSyncWriteInFlight()) {
+      return null;
+    }
+
+    const seq = bumpAccountSyncSeq();
+    const listEl = document.getElementById('accountSyncList');
+    if (listEl && !accountSyncLoaded && (manual || !quiet)) {
+      listEl.innerHTML = '<div style="color:#64748b;font-size:12px;">正在加载账号列表...</div>';
+    }
+
+    const res = await requestAccountSyncJson('/api/account-sync', { method: 'GET' }, '加载账号列表失败');
+    if (seq !== accountSyncListSeq) return null;
+    if (!modal.classList.contains('show')) return null;
+
+    if (res.ok && res.data && res.data.state) {
+      applyAccountSyncSnapshot(res.data.state);
+      return res;
+    }
+
+    const errMsg = res.error || '加载账号列表失败，请重试';
+    renderAccountSyncLoadError(errMsg, accountSyncLoaded);
+    if (manual || reason === 'tab-switch' || (!quiet && reason === 'open')) {
+      toast(errMsg, false);
+    }
+    return res;
+  }
+
+  async function refreshAccountSyncStateQuiet() {
+    return refreshAccountSyncState({ quiet: true, reason: 'poll' });
   }
 
   async function openAccountSyncModal(opts = {}) {
-    pendingAccountFocus = (opts && (opts.focusServiceId || opts.focusEmail))
+    const requestedTab = (opts && (opts.tab === 'muse' || opts.tab === 'grok' || opts.tab === 'google'))
+      ? opts.tab
+      : (opts && opts.focusServiceId === 'muse2api'
+        ? 'muse'
+        : (opts && opts.focusServiceId === 'grok2api' ? 'grok' : 'google'));
+    pendingAccountFocus = (requestedTab === 'google' && opts && (opts.focusServiceId || opts.focusEmail))
       ? { serviceId: opts.focusServiceId || '', email: opts.focusEmail || '' }
       : null;
-    openModalDialog('accountSyncModal', { focusFirstField: !pendingAccountFocus });
-    document.getElementById('accountSyncList').innerHTML = '<div style="color:#64748b;font-size:12px;">正在加载账号列表...</div>';
-    try {
-      const r = await fetch('/api/account-sync');
-      const d = await r.json();
-      if (d.ok) renderAccountSyncState(d.state);
-      else toast('加载账号列表失败', false);
-    } catch (e) {
-      toast('加载账号列表异常: ' + e, false);
+    accountSyncModalEpoch += 1;
+    accountSyncSnapshot = null;
+    accountSyncLoaded = false;
+    accountSyncHealingActive = false;
+    clearAccountSyncLoadError();
+    syncAllAccountsButtonState(false, !!accountSyncBusy.syncAll);
+    openModalDialog('accountSyncModal', { focusFirstField: requestedTab === 'google' && !pendingAccountFocus });
+    const listEl = document.getElementById('accountSyncList');
+    if (listEl) {
+      listEl.innerHTML = '<div style="color:#64748b;font-size:12px;">正在加载账号列表...</div>';
     }
     clearInterval(window._accountSyncLiveTimer);
     window._accountSyncLiveTimer = setInterval(refreshAccountSyncStateQuiet, 5000);
+    await refreshAccountSyncState({ quiet: requestedTab !== 'google', reason: 'open' });
   }
 
   async function addSyncAccount() {
-    const email = document.getElementById('asNewEmail').value.trim();
-    if (!email || !email.includes('@')) { toast('请输入有效的 Google 邮箱', false); return; }
-    const d = await postJson('/api/account-sync/save', {
-      email,
-      proxy_url: document.getElementById('asNewProxy').value.trim(),
-      sync_aistudio2api: document.getElementById('asNewAIStudio').checked,
-      sync_gemini2api: document.getElementById('asNewGemini').checked,
-      sync_flow2api: document.getElementById('asNewFlow2').checked,
-      sync_flowmusic2api: document.getElementById('asNewFlowMusic').checked,
-      sync_vids2api: document.getElementById('asNewVids') ? document.getElementById('asNewVids').checked : true,
-      auto_heal: document.getElementById('asNewAutoHeal').checked,
-    });
-    toast(d.message || (d.ok ? '已添加' : '添加失败'), d.ok);
-    if (d.ok) {
-      document.getElementById('asNewEmail').value = '';
-      document.getElementById('asNewProxy').value = '';
+    if (accountSyncBusy.add) return null;
+    const emailEl = document.getElementById('asNewEmail');
+    const proxyEl = document.getElementById('asNewProxy');
+    const email = emailEl ? emailEl.value.trim() : '';
+    if (!email || !email.includes('@')) { toast('请输入有效的 Google 邮箱', false); return null; }
+
+    accountSyncBusy.add = true;
+    bumpAccountSyncSeq();
+    syncAddAccountButtonState(true);
+    try {
+      const res = await requestAccountSyncJson('/api/account-sync/save', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          email,
+          proxy_url: proxyEl ? proxyEl.value.trim() : '',
+          sync_aistudio2api: document.getElementById('asNewAIStudio').checked,
+          sync_gemini2api: document.getElementById('asNewGemini').checked,
+          sync_flow2api: document.getElementById('asNewFlow2').checked,
+          sync_flowmusic2api: document.getElementById('asNewFlowMusic').checked,
+          sync_vids2api: document.getElementById('asNewVids') ? document.getElementById('asNewVids').checked : true,
+          auto_heal: document.getElementById('asNewAutoHeal').checked,
+        }),
+      }, '添加账号失败');
+      bumpAccountSyncSeq();
+      if (res.ok) {
+        toast(sanitizeAccountSyncError(res.data && res.data.message, '已添加'), true);
+        if (emailEl) emailEl.value = '';
+        if (proxyEl) proxyEl.value = '';
+      } else {
+        toast(res.error || '添加账号失败，请重试', false);
+      }
+      if (res.data && res.data.state) {
+        applyAccountSyncSnapshot(res.data.state);
+      }
+      return res;
+    } finally {
+      accountSyncBusy.add = false;
+      syncAddAccountButtonState(false);
     }
-    if (d.state) renderAccountSyncState(d.state);
   }
 
-  async function updateSyncFlag(email, field, val) {
-    const payload = { email };
-    payload[field] = val;
-    const d = await postJson('/api/account-sync/save', payload);
-    if (!d.ok) toast(d.message || '更新失败', false);
-    if (d.state) renderAccountSyncState(d.state);
+  async function updateSyncFlag(email, field, val, inputEl) {
+    const emailKey = normalizeAccountSyncEmailKey(email);
+    const flagKey = `${emailKey}|${String(field || '')}`;
+    if (!emailKey || !field) return null;
+    if (accountSyncBusy.flag.has(flagKey)) {
+      if (inputEl) inputEl.checked = !val;
+      return null;
+    }
+    accountSyncBusy.flag.add(flagKey);
+    if (inputEl) inputEl.disabled = true;
+    rerenderAccountSyncSnapshot();
+    bumpAccountSyncSeq();
+    let appliedNewState = false;
+    try {
+      const payload = { email };
+      payload[field] = val;
+      const res = await requestAccountSyncJson('/api/account-sync/save', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      }, '更新同步选项失败');
+      bumpAccountSyncSeq();
+      if (!res.ok) {
+        toast(res.error || '更新同步选项失败，请重试', false);
+        if (inputEl && !(res.data && res.data.state)) {
+          inputEl.checked = !val;
+        }
+      } else if (!(res.data && res.data.state) && accountSyncSnapshot && Array.isArray(accountSyncSnapshot.accounts)) {
+        const hit = accountSyncSnapshot.accounts.find((a) => normalizeAccountSyncEmailKey(a && a.email) === emailKey);
+        if (hit) hit[field] = val;
+      }
+      accountSyncBusy.flag.delete(flagKey);
+      if (res.data && res.data.state) {
+        appliedNewState = true;
+        applyAccountSyncSnapshot(res.data.state);
+      }
+      return res;
+    } finally {
+      accountSyncBusy.flag.delete(flagKey);
+      if (inputEl) inputEl.disabled = false;
+      if (!appliedNewState) rerenderAccountSyncSnapshot();
+    }
   }
 
-  async function openSyncLogin(email) {
-    const d = await postJson('/api/account-sync/login', { email });
-    toast(d.message || (d.ok ? '已打开浏览器' : '启动失败'), d.ok);
-    if (d.state) renderAccountSyncState(d.state);
+  async function openSyncLogin(email, btn) {
+    const emailKey = normalizeAccountSyncEmailKey(email);
+    if (!emailKey) {
+      toast('账号邮箱无效，无法启动登录窗口', false);
+      return null;
+    }
+    if (accountSyncBusy.login.has(emailKey) || accountSyncBusy.del.has(emailKey)) return null;
+    accountSyncBusy.login.add(emailKey);
+    const oldText = btn ? btn.textContent : '';
+    if (btn) { btn.disabled = true; btn.textContent = '打开中...'; }
+    rerenderAccountSyncSnapshot();
+    bumpAccountSyncSeq();
+    let appliedNewState = false;
+    try {
+      const res = await requestAccountSyncJson('/api/account-sync/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email }),
+      }, '启动登录窗口失败');
+      bumpAccountSyncSeq();
+      if (res.ok) {
+        toast(sanitizeAccountSyncError(res.data && res.data.message, '已打开浏览器'), true);
+      } else {
+        toast(res.error || '启动登录窗口失败，请检查本机服务后重试', false);
+      }
+      accountSyncBusy.login.delete(emailKey);
+      if (res.data && res.data.state) {
+        appliedNewState = true;
+        applyAccountSyncSnapshot(res.data.state);
+      }
+      return res;
+    } finally {
+      accountSyncBusy.login.delete(emailKey);
+      if (btn) { btn.disabled = false; btn.textContent = oldText || '登录'; }
+      if (!appliedNewState) rerenderAccountSyncSnapshot();
+    }
   }
 
   async function runSyncAccount(email, btn) {
+    const emailKey = normalizeAccountSyncEmailKey(email);
+    if (!emailKey) return null;
+    if (accountSyncBusy.sync.has(emailKey) || accountSyncBusy.del.has(emailKey) || isAccountSyncRetryBusy(emailKey)) return null;
+    accountSyncBusy.sync.add(emailKey);
     const oldText = btn ? btn.textContent : '';
     if (btn) { btn.disabled = true; btn.textContent = '⏳ 同步中...'; }
+    rerenderAccountSyncSnapshot();
     mutatingCount++;
+    bumpAccountSyncSeq();
+    let appliedNewState = false;
     try {
-      const d = await postJson('/api/account-sync/sync', { email });
-      toast(d.message || (d.ok ? '同步完成' : '同步失败'), d.ok);
-      if (d.state) renderAccountSyncState(d.state);
-      if (d.status) applyState(d.status);
-    } catch (e) {
-      toast('同步异常: ' + e, false);
+      const res = await requestAccountSyncJson('/api/account-sync/sync', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email }),
+      }, '同步失败');
+      bumpAccountSyncSeq();
+      if (res.ok) {
+        toast(sanitizeAccountSyncError(res.data && res.data.message, '同步完成'), true);
+      } else {
+        toast(res.error || '同步失败，请稍后重试', false);
+      }
+      accountSyncBusy.sync.delete(emailKey);
+      if (res.data && res.data.state) {
+        appliedNewState = true;
+        applyAccountSyncSnapshot(res.data.state);
+      }
+      if (res.data && res.data.status) {
+        applyState(res.data.status);
+      }
+      return res;
     } finally {
       mutatingCount = Math.max(0, mutatingCount - 1);
-      if (btn) { btn.disabled = false; btn.textContent = oldText; }
+      accountSyncBusy.sync.delete(emailKey);
+      if (btn) { btn.disabled = false; btn.textContent = oldText || '同步'; }
+      if (!appliedNewState) rerenderAccountSyncSnapshot();
     }
   }
 
   async function runSyncAllAccounts() {
-    const d = await postJson('/api/account-sync/sync-all', {});
-    toast(d.message || (d.ok ? '已启动批量同步' : '启动失败'), d.ok);
-    if (d.state) renderAccountSyncState(d.state);
-    if (d.ok) {
+    if (accountSyncBusy.syncAll || accountSyncHealingActive) return null;
+    const startModal = document.getElementById('accountSyncModal');
+    if (!startModal || !startModal.classList.contains('show')) return null;
+    const opEpoch = accountSyncModalEpoch;
+    accountSyncBusy.syncAll = true;
+    syncAllAccountsButtonState(accountSyncHealingActive, true);
+    bumpAccountSyncSeq();
+    try {
+      const res = await requestAccountSyncJson('/api/account-sync/sync-all', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({}),
+      }, '启动批量同步失败');
+      const modal = document.getElementById('accountSyncModal');
+      const sessionAlive = !!(modal && modal.classList.contains('show') && opEpoch === accountSyncModalEpoch);
+      if (!sessionAlive) {
+        accountSyncBusy.syncAll = false;
+        if (modal && modal.classList.contains('show')) {
+          await refreshAccountSyncState({ quiet: true, reason: 'sync-all-stale' });
+        }
+        return res;
+      }
+      bumpAccountSyncSeq();
+      accountSyncBusy.syncAll = false;
+      if (res.data && res.data.state) {
+        accountSyncHealingActive = !!res.data.state.healing;
+        applyAccountSyncSnapshot(res.data.state);
+      }
+      if (!res.ok) {
+        toast(res.error || '启动批量同步失败，请重试', false);
+        return res;
+      }
+      toast(sanitizeAccountSyncError(res.data && res.data.message, '已启动批量同步'), true);
       clearInterval(window._syncAllTimer);
+      let failStreak = 0;
       window._syncAllTimer = setInterval(async () => {
-        if (!document.getElementById('accountSyncModal').classList.contains('show')) {
+        const modal = document.getElementById('accountSyncModal');
+        if (!modal || !modal.classList.contains('show')) {
           clearInterval(window._syncAllTimer);
           return;
         }
-        try {
-          const r = await fetch('/api/account-sync');
-          const res = await r.json();
-          if (res.ok && res.state) {
-            renderAccountSyncState(res.state);
-            if (!res.state.healing) {
-              clearInterval(window._syncAllTimer);
-              pollStatus();
-              toast('全部账号串行同步已完成', true);
-            }
+        const pollSeq = bumpAccountSyncSeq();
+        const pollRes = await requestAccountSyncJson('/api/account-sync', { method: 'GET' }, '刷新批量同步进度失败');
+        if (pollSeq !== accountSyncListSeq) return;
+        if (!modal.classList.contains('show')) {
+          clearInterval(window._syncAllTimer);
+          return;
+        }
+        if (pollRes.ok && pollRes.data && pollRes.data.state) {
+          failStreak = 0;
+          applyAccountSyncSnapshot(pollRes.data.state);
+          if (!pollRes.data.state.healing) {
+            clearInterval(window._syncAllTimer);
+            pollStatus();
+            toast('全部账号串行同步已完成', true);
           }
-        } catch (e) {}
+          return;
+        }
+        failStreak += 1;
+        renderAccountSyncLoadError(pollRes.error || '刷新批量同步进度失败', accountSyncLoaded);
+        if (failStreak >= 3) {
+          clearInterval(window._syncAllTimer);
+          accountSyncHealingActive = false;
+          syncAllAccountsButtonState(false, false);
+          toast(pollRes.error || '批量同步进度轮询失败，请点「重试刷新」确认结果', false);
+        }
       }, 2500);
+      return res;
+    } finally {
+      accountSyncBusy.syncAll = false;
+      syncAllAccountsButtonState(accountSyncHealingActive, false);
     }
   }
 
-  async function deleteSyncAccount(email) {
-    if (!confirm(`确定移除账号 ${email} 的同步管理吗？（不会删除上游网关里已有的账号）`)) return;
-    const d = await postJson('/api/account-sync/delete', { email, remove_profile: false });
-    toast(d.message || '已移除', d.ok);
-    if (d.state) renderAccountSyncState(d.state);
+  async function deleteSyncAccount(email, btn) {
+    const emailKey = normalizeAccountSyncEmailKey(email);
+    if (!emailKey) return null;
+    if (
+      accountSyncBusy.del.has(emailKey) ||
+      accountSyncBusy.sync.has(emailKey) ||
+      accountSyncBusy.login.has(emailKey) ||
+      isAccountSyncRetryBusy(emailKey)
+    ) return null;
+    if (!confirm(`确定移除账号 ${email} 的同步管理吗？（不会删除上游网关里已有的账号）`)) return null;
+    accountSyncBusy.del.add(emailKey);
+    const oldText = btn ? btn.textContent : '';
+    if (btn) { btn.disabled = true; btn.textContent = '删除中...'; }
+    rerenderAccountSyncSnapshot();
+    bumpAccountSyncSeq();
+    let appliedNewState = false;
+    try {
+      const res = await requestAccountSyncJson('/api/account-sync/delete', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email, remove_profile: false }),
+      }, '移除账号失败');
+      bumpAccountSyncSeq();
+      if (res.ok) {
+        toast(sanitizeAccountSyncError(res.data && res.data.message, '已移除'), true);
+      } else {
+        toast(res.error || '移除账号失败，请重试', false);
+      }
+      accountSyncBusy.del.delete(emailKey);
+      if (res.data && res.data.state) {
+        appliedNewState = true;
+        applyAccountSyncSnapshot(res.data.state);
+      }
+      return res;
+    } finally {
+      accountSyncBusy.del.delete(emailKey);
+      if (btn) { btn.disabled = false; btn.textContent = oldText || '删除'; }
+      if (!appliedNewState) rerenderAccountSyncSnapshot();
+    }
   }
 
   let currentColabEmail = '';
@@ -3546,6 +5088,12 @@ curl ${base}/images/tasks/<任务id> \\
     }
     if (id === 'alertSettingsModal') alertSettingsSnapshot = null;
     if (id === 'adminAuthModal') adminAuthSnapshot = null;
+    if (id === 'accountSyncModal') {
+      accountSyncModalEpoch += 1;
+      clearInterval(window._accountSyncLiveTimer);
+      clearInterval(window._syncAllTimer);
+      bumpAccountSyncSeq();
+    }
     removeModalFromStack(id, opts);
     return true;
   }

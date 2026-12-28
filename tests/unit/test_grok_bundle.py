@@ -32,7 +32,12 @@ class GrokBundleTests(unittest.TestCase):
     def test_release_checks_zip_before_upload(self):
         workflow = (Path(__file__).resolve().parents[2] / ".github/workflows/release-windows.yml").read_text(
             encoding="utf-8")
-        stages = ["Grok2API/build.ps1", "Grok2API/package.ps1", "Compress-Archive",
-                  "tests.integration.grok_package_check", "actions/upload-artifact"]
+        stages = ["Grok2API/build.ps1", "Grok2API/package.ps1",
+                  "scripts/windows_portable_bundle.py check-stage",
+                  "scripts/windows_portable_bundle.py pack-zip",
+                  "scripts/windows_portable_bundle.py check-zip",
+                  "tests.integration.grok_package_check",
+                  "tests.integration.portable_firstboot_check",
+                  "actions/upload-artifact"]
         positions = [workflow.index(stage) for stage in stages]
         self.assertEqual(positions, sorted(positions))

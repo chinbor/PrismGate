@@ -1,4 +1,5 @@
-param([Parameter(Mandatory)][ValidatePattern('^mcp:[0-9a-f-]{36}$')][string]$Thread)
+param([Parameter(Mandatory)][ValidatePattern('^mcp:[0-9a-f-]{36}$')][string]$Thread,
+      [ValidatePattern('^(mcp:)?[0-9a-f]{8}-([0-9a-f]{4}-){3}[0-9a-f]{12}$')][string]$Dispatcher)
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $python = (Get-Command python.exe -CommandType Application | Select-Object -First 1).Source
@@ -31,4 +32,5 @@ $action.Path = (Join-Path (Split-Path $python) 'pythonw.exe')
 if (!(Test-Path $action.Path)) { throw 'Missing pythonw.exe' }
 $action.WorkingDirectory = $root
 $action.Arguments = "-m scripts.radar_windows $Thread"
+if ($Dispatcher) { $action.Arguments += " --dispatcher $Dispatcher" }
 $folder.RegisterTaskDefinition($name, $task, 2, $account, $null, 3) | Select-Object Name,NextRunTime

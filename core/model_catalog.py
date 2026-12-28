@@ -23,6 +23,19 @@ def invalidate_models_cache(service_id: str | None = None) -> None:
             _MODELS_CACHE.clear()
 
 
+def _flow_declares_first_last_frame(model_id: str) -> bool:
+    """仅声明 Flow 源码已按首帧/尾帧处理的模型。
+
+    `veo-3.1-lite-i2v-*` 与 `veo-3.1-interpolation-lite-*` 在 Flow2API
+    `generation_handler` 中按 images[0] 首帧、images[1] 尾帧上传。
+    裸名 `veo-3.1-interpolation` 只命中目录 interpolation 分支，源码无对应模型，不声明。
+    """
+    mid = str(model_id or "").lower().replace("_", "-")
+    if "interpolation-lite" in mid:
+        return True
+    return "-i2v" in mid
+
+
 def _classify_model_meta(service_id: str, model_id: str, desc: str = "") -> dict[str, Any]:
     """
     为每个模型返回精确的模态分类与支持的参数配置：
@@ -128,6 +141,7 @@ def _classify_model_meta(service_id: str, model_id: str, desc: str = "") -> dict
                 "durations": [],
                 "requires_video_id": False,
                 "protocols": ["chat_completions"],
+                "supports_first_last_frame": _flow_declares_first_last_frame(model_id),
                 "default_prompt": "gentle camera push in, raindrops rippling on the wet cobblestones, cinematic motion",
             }
         if "extend" in mid:
@@ -188,7 +202,7 @@ def _classify_model_meta(service_id: str, model_id: str, desc: str = "") -> dict
             "default_prompt": "cinematic wide shot of a double-decker red bus driving through rainy London at dusk",
         }
 
-    # 1b. Grok2API（独立账号，模型名固定 Web/ Build/ Console/ 前缀）
+    # 1b. Grok2API（独立账号；当前目录只开放 Web/ Build/ 前缀，Console/ 仅保留历史解析注释）
     if service_id == "grok2api":
         from core.grok_adapter import split_model
 
@@ -740,8 +754,14 @@ def _enrich_capability_profile(service_id: str, model_id: str, meta: dict[str, A
         "max_images": int(meta.get("max_images", 0)),
         "requires_video_id": bool(meta.get("requires_video_id", False)),
         "supports_source_video": bool(service_id == "flow2api" and cat == "video" and "omni" in mid and "extend" not in mid),
-        "supports_first_last_frame": bool(cat == "video" and int(meta.get("max_images", 0)) >= 2),
+        "supports_first_last_frame": bool(
+            service_id == "flow2api"
+            and cat == "video"
+            and meta.get("supports_first_last_frame")
+            and _flow_declares_first_last_frame(model_id)
+        ),
         "supports_audio": bool(cat in ("audio", "music") or (cat == "video" and ("veo-3" in mid or "omni" in mid))),
+        "supports_reference_audio": False,
         "supports_n": cat in ("image", "audio", "music"),
         "supports_negative_prompt": cat in ("image", "video"),
         "supports_resolution": cat in ("image", "video"),

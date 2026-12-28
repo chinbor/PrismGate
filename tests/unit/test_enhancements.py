@@ -89,7 +89,12 @@ class EnhancementTests(unittest.TestCase):
 
         with patch.object(account_probe, "_get_google_tier_map", return_value={}), \
              patch.object(account_probe, "_probe_flow2api", return_value={"state": "ok", "summary": "ok", "detail": "", "credits": 120}), \
-             patch.object(account_probe, "_probe_gemini2api", return_value={"state": "ok", "summary": "ok", "detail": "", "min_days": 3.5}):
+             patch.object(account_probe, "_probe_gemini2api", return_value={"state": "ok", "summary": "ok", "detail": "", "min_days": 3.5}), \
+             patch.object(
+                 account_probe,
+                 "_http_get_json",
+                 side_effect=AssertionError("enhancement alert tests must not probe live gateways"),
+             ):
             account_probe.refresh_accounts_once(
                 svcs, self.temp.name, rt, acc_cache, last_alert, lambda _: "", lambda t, m: alerts.append((t, m)),
                 low_credit_warn=200, cookie_expire_warn_days=7,

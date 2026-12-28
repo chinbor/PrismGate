@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import base64
+import copy
 import hashlib
 import json
 import os
@@ -21,6 +22,7 @@ import socket
 import sqlite3
 import struct
 import subprocess
+import tempfile
 import threading
 import time
 import urllib.error
@@ -29,11 +31,178 @@ import urllib.request
 from collections.abc import Callable
 from typing import Any
 
+from core import account_probe
 from core.config import gateway_path
+from core.diagnostics import redact_secrets
 
 AUTO_HEAL_COOLDOWN_SEC = 3600  # 单账号自动急救基础冷却 60 分钟
+_ACCOUNT_CACHE_SKIP_MAX_AGE_SEC = 30.0  # 超过该时长的缓存不再用于“健康跳过”判定
 AUTO_HEAL_BACKOFF_SECS = (3600, 21600, 86400)  # 连续失败指数退避：1h -> 6h -> 24h
 AUTO_HEAL_MAX_CONSECUTIVE_FAILURES = 3  # 同一目标连续自动急救失败达上限后熔断暂停，需人工重登恢复
+GO_IMPORT_UNCONFIRMED_MARK = "结果未确认"
+GO_IMPORT_FOLLOWUP_TIMEOUT_SEC = 3.0
+GO_IMPORT_FOLLOWUP_MAX_PER_TICK = 8
+GO_IMPORT_FOLLOWUP_MISS_LIMIT = 5
+GO_IMPORT_MISSING_TASK_HINT = "缺少原导入任务编号，无法查询原任务。请点「核实状态」读取网关当前账号，系统不会自动重新提交。"
+GO_IMPORT_TASK_GONE_HINT = "原导入任务长时间查不到。请点「核实状态」先复查原任务，再读取网关当前账号，系统不会自动重新提交。"
+GO_IMPORT_BLOCK_RESUBMIT_HINT = "导入结果尚未确认，已拒绝重新提交。请先查询原任务或点「核实状态」。"
+GO_IMPORT_VERIFY_LIVE_OK = "已按网关实时账号核实为可用。原导入任务无法继续作为成功依据，未重新提交。"
+GO_IMPORT_VERIFY_LIVE_FAIL = "已按网关实时账号核实为不可用。请确认后局部重试，系统不会自动重新提交。"
+GO_IMPORT_VERIFY_UNREACHABLE = "核实未完成：网关暂不可达，结果仍未确认。请稍后再次核实，系统不会重新提交。"
+GO_IMPORT_VERIFY_AMBIGUOUS = "核实未完成：实时结果不足以确认，结果仍未确认。请稍后再次核实，系统不会重新提交。"
+GO_IMPORT_VERIFY_DISABLED = "核实未完成：该网关账号已停用，同步不会重新启用，结果仍未确认。"
+GO_IMPORT_VERIFY_PENDING = "原导入任务仍在执行，结果仍未确认。请稍后再核实，系统不会重新提交。"
+GO_IMPORT_VERIFY_QUERYABLE = "原导入任务仍可查询，请先点「查询状态」，系统不会重新提交。"
+GO_IMPORT_VERIFY_STATE_CHANGED = "核实目标状态已变化，请刷新账号列表。系统不会重新提交。"
+_GO_IMPORT_FOLLOWUP_PORTS: dict[str, tuple[str, int]] = {
+    "aistudio2api": ("AIStudio2API", 2048),
+    "gemini2api": ("Gemini2API", 8007),
+}
+_GATEWAY_REASON_WHITELIST = frozenset({
+    "ok",
+    "expiring",
+    "expired",
+    "missing_at",
+    "refresh_failed",
+    "unknown_expiry",
+    "inactive",
+    "banned",
+    "consecutive_errors",
+    "disabled",
+    "not_ready",
+    "cookie_expired",
+    "unreachable",
+    "unknown",
+    "quota",
+    "quota_exhausted",
+    "low_quota",
+    "starting",
+    "session_error",
+    "relogin",
+    "credential_error",
+})
+_DISABLED_REASONS = frozenset({"disabled", "inactive"})
+_TASK_ID_RE = re.compile(r"^[A-Za-z0-9._:-]{1,80}$")
+
+
+def is_go_import_unconfirmed(ok: bool, message: str) -> bool:
+    """Go 导入轮询超时只表示结果尚未确认，不能当成成功或真正失败。"""
+    return (not ok) and (GO_IMPORT_UNCONFIRMED_MARK in str(message or ""))
+
+
+def _sync_target_outcome(ok: bool, message: str) -> str:
+    if ok:
+        return "synced"
+    if is_go_import_unconfirmed(ok, message):
+        return "unconfirmed"
+    return "failed"
+
+
+def _whitelist_reason(raw: Any) -> str | None:
+    """只接受首页探测已给出的 reason 白名单，未知字符串不回传、不改写。"""
+    if not isinstance(raw, str):
+        return None
+    reason = raw.strip().lower()
+    if reason in _GATEWAY_REASON_WHITELIST:
+        return reason
+    return None
+
+
+def _whitelist_usable(raw: Any) -> bool | None:
+    if isinstance(raw, bool):
+        return raw
+    return None
+
+
+def _whitelist_quota(raw: Any) -> int | None:
+    """额度只接受整数；缺失保持 None，0 保持 0，禁止把未知写成零。"""
+    if isinstance(raw, bool) or raw is None:
+        return None
+    if isinstance(raw, int):
+        return raw
+    return None
+
+
+def _sanitize_task_id(raw: Any) -> str:
+    tid = str(raw or "").strip()
+    if _TASK_ID_RE.fullmatch(tid):
+        return tid
+    return ""
+
+
+def _sanitize_followup_hint(raw: Any) -> str:
+    text = str(raw or "").strip()
+    if not text:
+        return ""
+    text = redact_secrets(text, max_len=None)
+    text = re.sub(r"[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}", "***", text)
+    return text[:180]
+
+
+def _safe_sync_message(raw: Any, max_len: int = 260) -> str:
+    text = redact_secrets(str(raw or ""), max_len=None)
+    if max_len and len(text) > max_len:
+        return text[:max_len]
+    return text
+
+
+def _cached_product_account(svc_info: dict[str, Any], sid: str, email: str) -> dict[str, Any] | None:
+    """只读取首页缓存里同轮白名单判定，不用 per_account 摘要重算。"""
+    ps = svc_info.get("product_status") if isinstance(svc_info, dict) else None
+    if not isinstance(ps, dict):
+        return None
+    try:
+        from core.product_status import identity_token, whitelist_account_status
+    except Exception:
+        return None
+    token = identity_token({"email": email})
+    accounts = ps.get("accounts") if isinstance(ps.get("accounts"), list) else []
+    for item in accounts:
+        if isinstance(item, dict) and str(item.get("account_key") or "") == token:
+            return whitelist_account_status(item)
+    return None
+
+
+def _homepage_account_fields(src: dict[str, Any] | None) -> dict[str, Any]:
+    """从首页同一份 per_account 记录拷贝白名单字段；缺字段保持未知，停用优先。"""
+    fields: dict[str, Any] = {
+        "reason": None,
+        "usable": None,
+        "quota_image": None,
+        "quota_video": None,
+        "quota_speech": None,
+    }
+    if not isinstance(src, dict):
+        return fields
+    reason = _whitelist_reason(src.get("reason"))
+    usable = _whitelist_usable(src.get("usable"))
+    if reason in _DISABLED_REASONS:
+        usable = False
+    fields["reason"] = reason
+    fields["usable"] = usable
+    fields["quota_image"] = _whitelist_quota(src.get("quota_image"))
+    fields["quota_video"] = _whitelist_quota(src.get("quota_video"))
+    fields["quota_speech"] = _whitelist_quota(src.get("quota_speech"))
+    return fields
+
+
+def _inspect_go_import_task(task: dict[str, Any]) -> tuple[str, str]:
+    """解析原导入任务：ok / failed / pending。不根据缺失字段推断完成。"""
+    items = task.get("items") or []
+    if items and isinstance(items[0], dict):
+        st = str(items[0].get("state") or items[0].get("status") or "").lower()
+        if st in ("done", "completed", "success", "succeeded"):
+            return "ok", "导入成功"
+        if st in ("failed", "error"):
+            return "failed", str(items[0].get("error") or items[0].get("message") or "导入失败")[:160]
+    t_state = str(task.get("state") or task.get("status") or "").lower()
+    if t_state in ("done", "completed"):
+        return "ok", "导入成功"
+    if t_state in ("failed", "error"):
+        return "failed", str(task.get("error") or "导入失败")[:160]
+    return "pending", "导入任务仍在执行"
+
+
 GATEWAY_TARGETS: tuple[str, ...] = (
     "aistudio2api",
     "gemini2api",
@@ -50,7 +219,12 @@ _GATEWAY_SYNC_FLAGS: dict[str, str] = {
 }
 FLOW_URL = "https://flow.google.com/projects"
 FLOWMUSIC_URL = "https://www.flowmusic.app/"
-VIDS_URL = "https://docs.google.com/videos/u/0/"
+VIDS_URL = "https://docs.google.com/videos/"
+FLOWMUSIC_RETRY_LOGIN_HINT = "如果页面显示「登录」，请点击一次，PrismGate 会自动检查同步结果。"
+FLOWMUSIC_RETRY_FOCUS_FAIL_HINT = "未能把对应账号浏览器前置，请手动切换到该窗口。"
+FLOWMUSIC_RETRY_SETTLE_SEC = 4.0
+FLOWMUSIC_RETRY_WAIT_SEC = 45.0
+FLOWMUSIC_RETRY_POLL_SEC = 1.0
 
 CHROME_CANDIDATES = (
     r"C:\Program Files\Google\Chrome\Application\chrome.exe",
@@ -460,6 +634,28 @@ def _collect_flowmusic_cookies_headed_offscreen(chrome: str, profile_dir: str, p
                     pass
 
 
+def _atomic_write_accounts(path: str, accounts: list[dict[str, Any]]) -> None:
+    """同目录临时文件刷盘后原子替换。失败保留旧文件并清理临时文件。"""
+    directory = os.path.dirname(os.path.abspath(path)) or "."
+    os.makedirs(directory, exist_ok=True)
+    fd, tmp_path = tempfile.mkstemp(prefix=".account-profiles-", suffix=".tmp", dir=directory)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            json.dump(accounts, handle, ensure_ascii=False, indent=2)
+            handle.write("\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp_path, path)
+        tmp_path = ""
+    except Exception:
+        if tmp_path:
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
+        raise
+
+
 def _wait_flowmusic_session_cookies(port: int, timeout: float = 18.0) -> list[dict[str, Any]]:
     """无头打开 flowmusic.app 后轮询，直到采到 sb-sb-auth-token 或超时。"""
     deadline = time.time() + max(1.0, timeout)
@@ -478,6 +674,375 @@ def _filter_flowmusic_cookies(cookies: list[dict[str, Any]]) -> list[dict[str, A
         if dom == "flowmusic.app" or dom.endswith(".flowmusic.app"):
             kept.append(c)
     return kept
+
+
+def _is_official_flowmusic_url(url: str) -> bool:
+    host = (urllib.parse.urlparse(str(url or "")).hostname or "").lower()
+    return host == "flowmusic.app" or host.endswith(".flowmusic.app")
+
+
+def _cdp_list_pages(port: int) -> list[dict[str, Any]]:
+    if port <= 0:
+        return []
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    with opener.open(f"http://127.0.0.1:{port}/json/list", timeout=3) as resp:
+        tabs = json.loads(resp.read().decode("utf-8", errors="replace"))
+    pages: list[dict[str, Any]] = []
+    for tab in tabs or []:
+        if isinstance(tab, dict) and tab.get("type") == "page":
+            pages.append(tab)
+    return pages
+
+
+def _cdp_browser_ws_url(port: int) -> str:
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    with opener.open(f"http://127.0.0.1:{port}/json/version", timeout=3) as resp:
+        data = json.loads(resp.read().decode("utf-8", errors="replace"))
+    ws_url = str((data or {}).get("webSocketDebuggerUrl") or "")
+    if not ws_url:
+        raise RuntimeError("Chrome 未返回浏览器调试地址")
+    return ws_url
+
+
+def find_profile_browser_pid(profile_dir: str, command_lines: list[str] | None = None) -> int:
+    """返回占用该独立 Profile 的浏览器主进程 PID；找不到时为 0。"""
+    want = _normalize_profile_path(profile_dir)
+    if not want:
+        return 0
+    lines = command_lines if command_lines is not None else _chrome_command_lines()
+    # 命令行本身不含 PID。Windows 下再读一次带 PID 的进程表，仅匹配该 Profile。
+    if command_lines is not None:
+        return 0
+    if os.name != "nt":
+        return 0
+    try:
+        raw = subprocess.check_output(
+            [
+                "powershell",
+                "-NoProfile",
+                "-Command",
+                "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; Get-CimInstance Win32_Process -Filter \"Name='chrome.exe' OR Name='msedge.exe'\" | ForEach-Object { '{0}`t{1}' -f $_.ProcessId, $_.CommandLine }",
+            ],
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=8,
+        )
+    except Exception:
+        return 0
+    for line in raw.splitlines():
+        if "\t" not in line:
+            continue
+        pid_txt, cmd = line.split("\t", 1)
+        if "--type=" in cmd:
+            continue
+        raw_dir = _command_flag_value(cmd, "--user-data-dir")
+        if not raw_dir or _normalize_profile_path(raw_dir) != want:
+            continue
+        try:
+            return int(pid_txt.strip())
+        except ValueError:
+            return 0
+    return 0
+
+
+def _normalize_work_areas(areas: list[Any] | None) -> list[tuple[int, int, int, int]]:
+    out: list[tuple[int, int, int, int]] = []
+    for item in areas or []:
+        if not isinstance(item, (list, tuple)) or len(item) < 4:
+            continue
+        try:
+            left, top, right, bottom = (int(item[0]), int(item[1]), int(item[2]), int(item[3]))
+        except (TypeError, ValueError):
+            continue
+        if right > left and bottom > top:
+            out.append((left, top, right, bottom))
+    return out
+
+
+def _window_intersects_work_areas(
+    left: int,
+    top: int,
+    width: int,
+    height: int,
+    work_areas: list[tuple[int, int, int, int]] | None,
+) -> bool:
+    """窗口矩形是否与任一显示器工作区相交。支持多屏负坐标。"""
+    if width <= 0 or height <= 0:
+        return False
+    right = int(left) + int(width)
+    bottom = int(top) + int(height)
+    for area_left, area_top, area_right, area_bottom in _normalize_work_areas(work_areas):
+        if int(left) < area_right and right > area_left and int(top) < area_bottom and bottom > area_top:
+            return True
+    return False
+
+
+def _bounds_after_offscreen_recover(
+    left: int,
+    top: int,
+    width: int,
+    height: int,
+    work_areas: list[tuple[int, int, int, int]] | None,
+) -> tuple[int, int, int, int, bool]:
+    """仅当窗口完全落在所有工作区之外时，移回第一块工作区。已在屏上的窗口不挪动。"""
+    areas = _normalize_work_areas(work_areas)
+    width = max(1, int(width or 1))
+    height = max(1, int(height or 1))
+    left = int(left)
+    top = int(top)
+    if _window_intersects_work_areas(left, top, width, height, areas) or not areas:
+        return left, top, width, height, False
+    area_left, area_top, area_right, area_bottom = areas[0]
+    new_width = min(width, max(1, area_right - area_left))
+    new_height = min(height, max(1, area_bottom - area_top))
+    new_left = area_left + 40
+    new_top = area_top + 40
+    if new_left + new_width > area_right:
+        new_left = area_right - new_width
+    if new_top + new_height > area_bottom:
+        new_top = area_bottom - new_height
+    return new_left, new_top, new_width, new_height, True
+
+
+def _list_monitor_work_areas() -> list[tuple[int, int, int, int]]:
+    """读取当前显示器工作区，保留负坐标多屏布局。"""
+    if os.name != "nt":
+        return [(0, 0, 1920, 1080)]
+    try:
+        import ctypes
+        from ctypes import wintypes
+    except Exception:
+        return []
+    user32 = ctypes.windll.user32
+    areas: list[tuple[int, int, int, int]] = []
+
+    class _RECT(ctypes.Structure):
+        _fields_ = [("left", wintypes.LONG), ("top", wintypes.LONG), ("right", wintypes.LONG), ("bottom", wintypes.LONG)]
+
+    class _MONITORINFO(ctypes.Structure):
+        _fields_ = [("cbSize", wintypes.DWORD), ("rcMonitor", _RECT), ("rcWork", _RECT), ("dwFlags", wintypes.DWORD)]
+
+    @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HMONITOR, wintypes.HDC, ctypes.POINTER(_RECT), wintypes.LPARAM)
+    def _enum(monitor: int, _hdc: int, _rect: Any, _lparam: int) -> bool:
+        info = _MONITORINFO()
+        info.cbSize = ctypes.sizeof(_MONITORINFO)
+        if user32.GetMonitorInfoW(monitor, ctypes.byref(info)):
+            work = info.rcWork
+            areas.append((int(work.left), int(work.top), int(work.right), int(work.bottom)))
+        return True
+
+    try:
+        user32.EnumDisplayMonitors(0, 0, _enum, 0)
+    except Exception:
+        return []
+    return _normalize_work_areas(areas)
+
+
+def _win32_find_pid_hwnd(pid: int) -> int:
+    if os.name != "nt" or pid <= 0:
+        return 0
+    try:
+        import ctypes
+        from ctypes import wintypes
+    except Exception:
+        return 0
+    user32 = ctypes.windll.user32
+    found: list[int] = []
+
+    @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    def _enum(hwnd: int, _lparam: int) -> bool:
+        proc_id = wintypes.DWORD()
+        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(proc_id))
+        if int(proc_id.value) == int(pid) and user32.IsWindowVisible(hwnd) and not user32.GetWindow(hwnd, 4):
+            found.append(int(hwnd))
+        return True
+
+    try:
+        user32.EnumWindows(_enum, 0)
+    except Exception:
+        return 0
+    return found[0] if found else 0
+
+
+def _win32_window_bounds(hwnd: int) -> tuple[int, int, int, int] | None:
+    if os.name != "nt" or hwnd <= 0:
+        return None
+    try:
+        import ctypes
+        from ctypes import wintypes
+    except Exception:
+        return None
+
+    class _RECT(ctypes.Structure):
+        _fields_ = [("left", wintypes.LONG), ("top", wintypes.LONG), ("right", wintypes.LONG), ("bottom", wintypes.LONG)]
+
+    rect = _RECT()
+    if not ctypes.windll.user32.GetWindowRect(hwnd, ctypes.byref(rect)):
+        return None
+    return int(rect.left), int(rect.top), int(rect.right - rect.left), int(rect.bottom - rect.top)
+
+
+def _win32_restore_and_foreground(pid: int, work_areas: list[tuple[int, int, int, int]] | None = None) -> dict[str, bool]:
+    """恢复指定进程窗口；仅屏外才移回。foreground 只表示真实前置成功。"""
+    result = {"restored": False, "moved": False, "onscreen": False, "foreground": False}
+    hwnd = _win32_find_pid_hwnd(pid)
+    if hwnd <= 0:
+        return result
+    try:
+        import ctypes
+    except Exception:
+        return result
+    user32 = ctypes.windll.user32
+    areas = _normalize_work_areas(work_areas if work_areas is not None else _list_monitor_work_areas())
+    try:
+        if user32.IsIconic(hwnd):
+            user32.ShowWindow(hwnd, 9)  # SW_RESTORE
+            result["restored"] = True
+        bounds = _win32_window_bounds(hwnd)
+        if bounds is not None:
+            left, top, width, height, moved = _bounds_after_offscreen_recover(*bounds, areas)
+            if moved:
+                user32.MoveWindow(hwnd, left, top, width, height, True)
+                result["moved"] = True
+                result["restored"] = True
+                bounds = (left, top, width, height)
+            result["onscreen"] = _window_intersects_work_areas(*bounds, areas)
+        user32.ShowWindow(hwnd, 5)  # SW_SHOW
+        user32.SetForegroundWindow(hwnd)
+        result["foreground"] = bool(user32.GetForegroundWindow() == hwnd)
+    except Exception:
+        result["foreground"] = False
+    return result
+
+
+def _restore_flowmusic_retry_window(port: int, profile_dir: str, pid: int = 0) -> dict[str, bool]:
+    """恢复该账号目标窗口。CDP 成功不等于真实前置。只尝试一次，不循环抢焦点。"""
+    result = {"restored": False, "moved": False, "onscreen": False, "foreground": False}
+    work_areas = _list_monitor_work_areas()
+    try:
+        pages = _cdp_list_pages(port)
+        target_id = ""
+        for page in pages:
+            if _is_official_flowmusic_url(str(page.get("url") or "")):
+                target_id = str(page.get("id") or "")
+                break
+        if not target_id and pages:
+            target_id = str(pages[0].get("id") or "")
+        if target_id:
+            browser = _SimpleCDPClient(_cdp_browser_ws_url(port), timeout=8.0)
+            try:
+                win = browser.call("Browser.getWindowForTarget", {"targetId": target_id}, timeout=5.0)
+                window_id = win.get("windowId")
+                bounds = win.get("bounds") if isinstance(win.get("bounds"), dict) else {}
+                state = str(bounds.get("windowState") or "")
+                left = int(bounds.get("left") or 0)
+                top = int(bounds.get("top") or 0)
+                width = int(bounds.get("width") or 0)
+                height = int(bounds.get("height") or 0)
+                if window_id is not None and state in ("minimized", "fullscreen"):
+                    browser.call(
+                        "Browser.setWindowBounds",
+                        {"windowId": window_id, "bounds": {"windowState": "normal"}},
+                        timeout=5.0,
+                    )
+                    result["restored"] = True
+                    win = browser.call("Browser.getWindowForTarget", {"targetId": target_id}, timeout=5.0)
+                    bounds = win.get("bounds") if isinstance(win.get("bounds"), dict) else bounds
+                    left = int(bounds.get("left") or left)
+                    top = int(bounds.get("top") or top)
+                    width = int(bounds.get("width") or width)
+                    height = int(bounds.get("height") or height)
+                new_left, new_top, new_width, new_height, moved = _bounds_after_offscreen_recover(
+                    left, top, width or 1200, height or 900, work_areas
+                )
+                if window_id is not None and moved:
+                    browser.call(
+                        "Browser.setWindowBounds",
+                        {
+                            "windowId": window_id,
+                            "bounds": {
+                                "left": new_left,
+                                "top": new_top,
+                                "width": new_width,
+                                "height": new_height,
+                                "windowState": "normal",
+                            },
+                        },
+                        timeout=5.0,
+                    )
+                    result["moved"] = True
+                    result["restored"] = True
+                    left, top, width, height = new_left, new_top, new_width, new_height
+                result["onscreen"] = _window_intersects_work_areas(left, top, width or 1, height or 1, work_areas)
+            finally:
+                browser.close()
+    except Exception:
+        pass
+    use_pid = int(pid or 0) or find_profile_browser_pid(profile_dir)
+    win32 = _win32_restore_and_foreground(use_pid, work_areas) if use_pid else {
+        "restored": False, "moved": False, "onscreen": False, "foreground": False
+    }
+    result["restored"] = bool(result["restored"] or win32.get("restored"))
+    result["moved"] = bool(result["moved"] or win32.get("moved"))
+    result["onscreen"] = bool(result["onscreen"] or win32.get("onscreen"))
+    result["foreground"] = bool(win32.get("foreground"))
+    return result
+
+
+def _ensure_flowmusic_retry_page(port: int) -> str:
+    """定位已有 FlowMusic 页，没有则在该浏览器新开官方地址。不点击页面按钮。"""
+    pages = []
+    try:
+        pages = _cdp_list_pages(port)
+    except Exception:
+        pages = []
+    target_id = ""
+    page_url = ""
+    for page in pages:
+        url = str(page.get("url") or "")
+        if _is_official_flowmusic_url(url):
+            target_id = str(page.get("id") or "")
+            page_url = url
+            break
+    browser = _SimpleCDPClient(_cdp_browser_ws_url(port), timeout=8.0)
+    try:
+        if target_id:
+            try:
+                browser.call("Target.activateTarget", {"targetId": target_id}, timeout=5.0)
+            except Exception:
+                pass
+            return page_url or FLOWMUSIC_URL
+        created = browser.call("Target.createTarget", {"url": FLOWMUSIC_URL}, timeout=8.0)
+        new_id = str(created.get("targetId") or "")
+        if new_id:
+            try:
+                browser.call("Target.activateTarget", {"targetId": new_id}, timeout=5.0)
+            except Exception:
+                pass
+        return FLOWMUSIC_URL
+    finally:
+        browser.close()
+
+
+def _wait_flowmusic_retry_session_cookies(port: int, timeout: float | None = None) -> list[dict[str, Any]]:
+    """等待已有 Google 登录态带回 FlowMusic 会话 Cookie；不识别或点击登录按钮。"""
+    wait_sec = FLOWMUSIC_RETRY_WAIT_SEC if timeout is None else max(0.2, float(timeout))
+    deadline = time.time() + wait_sec
+    settle_until = time.time() + min(FLOWMUSIC_RETRY_SETTLE_SEC, wait_sec)
+    latest: list[dict[str, Any]] = []
+    while True:
+        try:
+            latest = _normalize_chrome_cookies(_cdp_collect_cookies(port))
+        except Exception:
+            latest = latest or []
+        if _has_flowmusic_session_cookie(latest):
+            return latest
+        now = time.time()
+        if now >= deadline:
+            return latest
+        # 先给页面异步恢复会话的时间，再继续等到用户自行点击登录。
+        time.sleep(FLOWMUSIC_RETRY_POLL_SEC if now >= settle_until else min(FLOWMUSIC_RETRY_POLL_SEC, 0.5))
 
 
 # ==================== 账号中心管理器 ====================
@@ -508,7 +1073,27 @@ class AccountSyncManager:
         self._accounts: list[dict[str, Any]] = []
         self._headed: dict[str, dict[str, Any]] = {}  # email -> {proc, port, started_at}
         self._healing = False
+        self._heal_scheduled = False
+        self._manual_ops = 0
+        self._pending_go_imports: dict[tuple[str, str], str] = {}
+        self._pending_followup_lock = threading.Lock()
+        self._pending_followup_running = False
+        self._pending_followup_cursor = 0
+        self._pending_followup_epoch: dict[tuple[str, str], int] = {}
+        self._persist_lock = threading.Lock()
+        self._persist_begin: Callable[[], Any] | None = None
+        self._persist_end: Callable[[], Any] | None = None
         self._load()
+        self._restore_pending_go_imports()
+
+    def set_persist_guard(
+        self,
+        begin: Callable[[], Any] | None,
+        end: Callable[[], Any] | None,
+    ) -> None:
+        """登记落盘守卫。begin 返回 False 时跳过新写入，避免退出封印后的竞态。"""
+        self._persist_begin = begin
+        self._persist_end = end
 
     def _emit_event(self, message: str, level: str = "INFO") -> None:
         if self.on_event:
@@ -552,6 +1137,25 @@ class AccountSyncManager:
                 pass
         self._accounts = []
         self._seed_existing_emails()
+
+    def _restore_pending_go_imports(self) -> None:
+        """进程重启后从已落盘的 unconfirmed 记录恢复原 task_id，供后台续询。"""
+        restored: dict[tuple[str, str], str] = {}
+        for acc in self._accounts:
+            email = str(acc.get("email") or "").strip().lower()
+            if not email:
+                continue
+            gw_sync = acc.get("gateway_sync") if isinstance(acc.get("gateway_sync"), dict) else {}
+            for sid in _GO_IMPORT_FOLLOWUP_PORTS:
+                rec = gw_sync.get(sid) if isinstance(gw_sync.get(sid), dict) else {}
+                status = str(rec.get("status") or "")
+                outcome = str(rec.get("outcome") or "")
+                if status != "unconfirmed" and outcome != "unconfirmed":
+                    continue
+                task_id = _sanitize_task_id(rec.get("task_id"))
+                if task_id:
+                    restored[self._pending_go_import_key(sid, email)] = task_id
+        self._pending_go_imports.update(restored)
 
     def _seed_existing_emails(self) -> None:
         """首次启动时自动发现已有网关数据库中的邮箱（不读取任何密码/Cookie）。"""
@@ -601,11 +1205,26 @@ class AccountSyncManager:
             self._save()
 
     def _save(self) -> None:
+        begin = self._persist_begin
+        end = self._persist_end
+        tracked = False
+        if callable(begin):
+            allowed = begin()
+            if allowed is False:
+                return
+            tracked = True
         try:
-            with open(self.store_path, "w", encoding="utf-8") as f:
-                json.dump(self._accounts, f, ensure_ascii=False, indent=2)
+            with self._persist_lock:
+                snapshot = copy.deepcopy(self._accounts)
+                _atomic_write_accounts(self.store_path, snapshot)
         except OSError:
             pass
+        finally:
+            if tracked and callable(end):
+                try:
+                    end()
+                except Exception:
+                    pass
 
     def _find(self, email: str) -> dict[str, Any] | None:
         key = email.strip().lower()
@@ -630,6 +1249,114 @@ class AccountSyncManager:
                 pass
         self._headed.pop(email.lower(), None)
         return False, 0
+
+    def _launch_visible_flowmusic_retry_browser(
+        self,
+        key: str,
+        chrome: str,
+        profile_dir: str,
+        proxy: str,
+    ) -> tuple[int, int]:
+        """为显式 FlowMusic 重试打开该账号可见浏览器，返回 (port, pid)。"""
+        os.makedirs(profile_dir, exist_ok=True)
+        port = _pick_free_port()
+        cmd = [
+            chrome,
+            f"--user-data-dir={profile_dir}",
+            f"--remote-debugging-port={port}",
+            "--no-first-run",
+            "--no-default-browser-check",
+            "--disable-background-mode",
+            FLOWMUSIC_URL,
+        ]
+        if proxy:
+            cmd.insert(-1, f"--proxy-server={proxy}")
+        proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self._headed[key] = {"proc": proc, "port": port, "started_at": time.time()}
+        _wait_cdp_ws_url(port, timeout=15.0, proc=proc)
+        pid = int(getattr(proc, "pid", 0) or 0)
+        return port, pid
+
+    def _prepare_interactive_flowmusic_retry(
+        self,
+        key: str,
+        chrome: str,
+        profile_dir: str,
+        proxy: str,
+        alive: bool,
+        headed_port: int,
+    ) -> dict[str, Any]:
+        """显式重试：复用该账号已有 Google 登录态，前置正确浏览器和 FlowMusic 页，等待会话 Cookie。"""
+        port = int(headed_port or 0)
+        pid = 0
+        info = self._headed.get(key) or {}
+        proc = info.get("proc")
+        if proc is not None:
+            pid = int(getattr(proc, "pid", 0) or 0)
+        if not alive:
+            running, profile_port = find_profile_browser(profile_dir)
+            if running and profile_port > 0 and _is_cdp_port_ready(profile_port):
+                port = profile_port
+            elif running:
+                return {
+                    "ok": False,
+                    "port": 0,
+                    "cookies": [],
+                    "focused": False,
+                    "message": "独立浏览器仍在运行且无法接入调试端口，已跳过以免打开错误窗口",
+                }
+            else:
+                if not (os.path.isdir(profile_dir) and os.listdir(profile_dir)):
+                    return {
+                        "ok": False,
+                        "port": 0,
+                        "cookies": [],
+                        "focused": False,
+                        "message": f"{key} 尚未建立独立环境，请先点「登录」完成首次人工登录",
+                    }
+                port, pid = self._launch_visible_flowmusic_retry_browser(key, chrome, profile_dir, proxy)
+        focus_info = _restore_flowmusic_retry_window(port, profile_dir, pid)
+        if isinstance(focus_info, dict):
+            focused = bool(focus_info.get("foreground"))
+        else:
+            focused = bool(focus_info)
+        page_url = ""
+        try:
+            page_url = _ensure_flowmusic_retry_page(port)
+        except Exception as e:
+            return {
+                "ok": False,
+                "port": port,
+                "cookies": [],
+                "focused": focused,
+                "message": f"无法打开该账号的 FlowMusic 页面: {e}",
+            }
+        if page_url and not _is_official_flowmusic_url(page_url) and "accounts.google.com" not in page_url:
+            # 已有页若尚未落到官方域，再确认一次官方地址，仍不点击。
+            try:
+                page_url = _ensure_flowmusic_retry_page(port)
+            except Exception:
+                pass
+        cookies = _wait_flowmusic_retry_session_cookies(port)
+        hint = FLOWMUSIC_RETRY_LOGIN_HINT
+        if not focused:
+            hint = f"{FLOWMUSIC_RETRY_FOCUS_FAIL_HINT}{FLOWMUSIC_RETRY_LOGIN_HINT}"
+        if not _has_flowmusic_session_cookie(cookies):
+            self._emit_event(f"{key} FlowMusic 重试等待登录: {hint}", "WARN")
+            return {
+                "ok": False,
+                "port": port,
+                "cookies": cookies,
+                "focused": focused,
+                "message": hint,
+            }
+        return {
+            "ok": True,
+            "port": port,
+            "cookies": cookies,
+            "focused": focused,
+            "message": "",
+        }
 
     def _fetch_real_tiers(self) -> dict[str, str]:
         """从 AIStudio2API / Gemini2API 实时读取各 Google 账号的真实订阅等级。"""
@@ -689,40 +1416,117 @@ class AccountSyncManager:
         for sid in GATEWAY_TARGETS:
             flag_key = _GATEWAY_SYNC_FLAGS[sid]
             enabled = bool(acc.get(flag_key, True))
-            svc_info = acc_cache.get(sid) or {}
-            svc_state = str(svc_info.get("state") or "offline")
+            svc_info = acc_cache.get(sid) if isinstance(acc_cache, dict) else None
+            svc_info = svc_info if isinstance(svc_info, dict) else {}
+            svc_state = str(svc_info.get("state") or "").strip().lower()
             per_acc = svc_info.get("per_account") if isinstance(svc_info.get("per_account"), dict) else {}
-            if svc_state == "offline":
-                entry: dict[str, Any] = {"state": "offline", "label": "网关未运行"}
-            elif el in per_acc and isinstance(per_acc[el], dict):
-                entry = {
-                    "state": str(per_acc[el].get("state") or "ok"),
-                    "label": str(per_acc[el].get("label") or "正常"),
+            authoritative = svc_info.get("authoritative")
+
+            if not svc_info:
+                entry: dict[str, Any] = {
+                    "state": "unknown",
+                    "label": "检测中",
+                    "health_source": "cache_empty",
                 }
+            elif svc_state == "offline":
+                entry = {
+                    "state": "offline",
+                    "label": "网关未运行",
+                    "health_source": "runtime_offline",
+                }
+                if isinstance(svc_info.get("product_status"), dict):
+                    entry["product_status"] = svc_info.get("product_status")
+            elif el in per_acc and isinstance(per_acc[el], dict):
+                raw_acc_state = str(per_acc[el].get("state") or "unknown").strip().lower()
+                raw_acc_label = str(per_acc[el].get("label") or ("正常" if raw_acc_state == "ok" else "未知"))
+                homepage_fields = _homepage_account_fields(per_acc[el])
+                if homepage_fields.get("reason") in _DISABLED_REASONS:
+                    raw_acc_state = "err" if raw_acc_state not in ("err", "offline") else raw_acc_state
+                    if "停用" not in raw_acc_label:
+                        raw_acc_label = "已停用"
+                elif authoritative is False and raw_acc_state == "ok":
+                    raw_acc_state = "unknown"
+                    raw_acc_label = "实时状态未知"
+                entry = {
+                    "state": raw_acc_state,
+                    "label": raw_acc_label,
+                    "health_source": "live_per_account",
+                }
+                entry.update(homepage_fields)
+                judged = _cached_product_account(svc_info, sid, el)
+                if judged:
+                    entry["product_status"] = judged
+                    if judged.get("manually_disabled"):
+                        entry["reason"] = entry.get("reason") or "disabled"
+                        entry["usable"] = False
             elif per_acc:
-                entry = {"state": "missing", "label": "未导入"}
+                entry = {
+                    "state": "missing",
+                    "label": "未导入",
+                    "health_source": "live_per_account",
+                }
+            elif authoritative is True and svc_info.get("total") == 0:
+                entry = {
+                    "state": "missing",
+                    "label": "未导入",
+                    "health_source": "live_empty_pool",
+                }
             else:
-                entry = {"state": svc_state, "label": str(svc_info.get("summary") or "未知")}
+                # 严禁在 per_account 为空时将网关整体 state（ok/warn/err）直接赋给单个账号
+                entry = {
+                    "state": "unknown",
+                    "label": "单账号状态未知",
+                    "health_source": "aggregate_only",
+                }
 
             rec = gw_sync_map.get(sid) if isinstance(gw_sync_map.get(sid), dict) else {}
             cd_until = self._get_target_cooldown_until(acc, sid)
             retry_left_sec = max(0, int(cd_until - now_ts))
             next_retry_at = int(cd_until) if retry_left_sec > 0 else 0
+            cur_state = str(entry["state"])
+            sync_status = str(rec.get("status") or "idle")
+            sync_outcome = str(rec.get("outcome") or "idle")
+            sync_message = _safe_sync_message(rec.get("message") or "", 200)
+            last_sync_at = int(rec.get("last_sync_at") or 0)
+            followup_fields = self._followup_public_fields(sid, el, rec, enabled)
+            healthy_flag: bool | None = (
+                True
+                if cur_state == "ok"
+                else (False if cur_state in ("warn", "err", "missing") else None)
+            )
+            last_action_stale = bool(
+                sync_status == "ok" and cur_state in ("warn", "err", "missing", "unknown")
+            )
+            if "reason" not in entry:
+                entry.update(_homepage_account_fields(None))
+            disabled_now = str(entry.get("reason") or "") in _DISABLED_REASONS or bool(
+                isinstance(entry.get("product_status"), dict) and entry["product_status"].get("manually_disabled")
+            )
             entry.update({
                 "enabled": enabled,
-                "sync_status": str(rec.get("status") or "idle"),
-                "sync_outcome": str(rec.get("outcome") or "idle"),
-                "sync_message": str(rec.get("message") or ""),
-                "last_sync_at": int(rec.get("last_sync_at") or 0),
+                "health_state": cur_state,
+                "health_label": str(entry["label"]),
+                "healthy": healthy_flag,
+                "needs_action": bool(enabled and (not disabled_now) and cur_state in ("warn", "err", "missing")),
+                "sync_status": sync_status,
+                "sync_outcome": sync_outcome,
+                "sync_message": sync_message,
+                "last_sync_at": last_sync_at,
+                "last_action_status": sync_status,
+                "last_action_outcome": sync_outcome,
+                "last_action_message": sync_message,
+                "last_action_at": last_sync_at,
+                "last_action_stale": last_action_stale,
                 "last_success_at": int(rec.get("last_success_at") or 0),
                 "next_retry_at": next_retry_at,
                 "retry_left_sec": retry_left_sec,
                 "heal_failures": int(fail_map.get(sid) or 0),
                 "heal_paused": sid in paused_set,
             })
+            entry.update(followup_fields)
             gateways[sid] = entry
             if enabled:
-                checked_states.append(str(entry["state"]))
+                checked_states.append(cur_state)
 
         if not checked_states or all(s == "offline" for s in checked_states):
             live_status = "offline"
@@ -730,6 +1534,8 @@ class AccountSyncManager:
             live_status = "err"
         elif any(s in ("warn", "missing") for s in checked_states):
             live_status = "warn"
+        elif any(s == "unknown" for s in checked_states):
+            live_status = "unknown"
         else:
             live_status = "ok"
         return gateways, live_status
@@ -755,7 +1561,17 @@ class AccountSyncManager:
                 gateways, live_status = self._build_live_gateways(em, acc, acc_cache, now=now)
                 failed_targets = [
                     sid for sid in GATEWAY_TARGETS
-                    if gateways[sid]["enabled"] and gateways[sid]["sync_status"] == "err"
+                    if gateways[sid]["enabled"]
+                    and gateways[sid]["sync_status"] == "err"
+                    and str(gateways[sid].get("reason") or "") not in _DISABLED_REASONS
+                ]
+                unhealthy_targets = [
+                    sid for sid in GATEWAY_TARGETS
+                    if gateways[sid]["enabled"] and gateways[sid]["state"] in ("err", "warn", "missing")
+                ]
+                unknown_targets = [
+                    sid for sid in GATEWAY_TARGETS
+                    if gateways[sid]["enabled"] and gateways[sid]["state"] == "unknown"
                 ]
                 gw_success_times = [int(gateways[sid].get("last_success_at") or 0) for sid in GATEWAY_TARGETS]
                 last_success_at = max(gw_success_times) if gw_success_times else 0
@@ -776,11 +1592,13 @@ class AccountSyncManager:
                     "last_sync_at": int(acc.get("last_sync_at") or 0),
                     "last_success_at": last_success_at,
                     "last_status": str(acc.get("last_status") or "idle"),
-                    "last_message": str(acc.get("last_message") or ""),
+                    "last_message": _safe_sync_message(acc.get("last_message") or "", 260),
                     "cooldown_left_min": (cd_left + 59) // 60 if cd_left > 0 else 0,
                     "next_retry_at": int(max_cd) if cd_left > 0 else 0,
                     "heal_paused_targets": list(acc.get("heal_paused_targets") or []),
                     "failed_targets": failed_targets,
+                    "unhealthy_targets": unhealthy_targets,
+                    "unknown_targets": unknown_targets,
                     "gateways": gateways,
                     "live_status": live_status,
                 })
@@ -788,7 +1606,7 @@ class AccountSyncManager:
             "chrome_available": bool(chrome_path),
             "chrome_path": chrome_path,
             "default_proxy": self.default_proxy_url,
-            "healing": self._healing,
+            "healing": bool(self._healing or self._heal_scheduled),
             "accounts": items,
         }
 
@@ -815,21 +1633,21 @@ class AccountSyncManager:
             if not acc:
                 return []
             gw_sync_map = acc.get("gateway_sync") if isinstance(acc.get("gateway_sync"), dict) else {}
-            failed: list[str] = []
+            candidates: list[str] = []
             for sid in GATEWAY_TARGETS:
                 if not bool(acc.get(_GATEWAY_SYNC_FLAGS[sid], True)):
                     continue
                 rec = gw_sync_map.get(sid)
                 if isinstance(rec, dict) and str(rec.get("status") or "") == "err":
-                    failed.append(sid)
-            return failed
+                    candidates.append(sid)
+        return [sid for sid in candidates if not self._gateway_account_disabled(sid, key)]
 
     def retry_failed_targets(
         self,
         email: str,
         targets: list[str] | set[str] | tuple[str, ...] | str | None = None,
     ) -> tuple[bool, str]:
-        """局部重试：仅重试失败项（或调用方指定的失败网关子集），绝不触碰已成功的网关。"""
+        """局部重试：仅重试已确认失败项，绝不核实，也绝不触碰已成功或待确认网关。"""
         key = email.strip().lower()
         with self._lock:
             acc = self._find(key)
@@ -838,7 +1656,12 @@ class AccountSyncManager:
             enabled_set = {sid for sid in GATEWAY_TARGETS if bool(acc.get(_GATEWAY_SYNC_FLAGS[sid], True))}
         if targets is not None:
             requested = self.normalize_targets(targets) or set()
-            chosen = requested & enabled_set & set(self.get_failed_targets(key))
+            enabled_requested = requested & enabled_set
+            if any(self._gateway_sync_unconfirmed(sid, key) for sid in enabled_requested):
+                if any(self._needs_manual_verify(sid, key) for sid in enabled_requested):
+                    return False, GO_IMPORT_VERIFY_STATE_CHANGED
+                return False, GO_IMPORT_VERIFY_QUERYABLE
+            chosen = enabled_requested & set(self.get_failed_targets(key))
             if not chosen:
                 return False, f"{key} 未指定有效的已启用失败网关"
         else:
@@ -846,7 +1669,130 @@ class AccountSyncManager:
             chosen = set(failed) & enabled_set
             if not chosen:
                 return False, f"{key} 当前没有待重试的失败网关"
-        return self.sync_account(key, is_auto_heal=False, only_targets=chosen)
+        return self.sync_account(
+            key,
+            is_auto_heal=False,
+            only_targets=chosen,
+            interactive_flowmusic_retry=("flowmusic2api" in chosen),
+        )
+
+    def verify_only_targets(
+        self,
+        email: str,
+        targets: list[str] | set[str] | tuple[str, ...] | str | None = None,
+    ) -> tuple[bool, str, bool]:
+        """只核实待确认导入。返回 (ok, message, state_changed)；绝不回退到同步或导入。"""
+        key = str(email or "").strip().lower()
+        requested = self.normalize_targets(targets) if targets is not None else None
+        with self._lock:
+            acc = self._find(key)
+            if not acc:
+                return False, f"未找到账号 {key}", False
+            enabled_set = {sid for sid in GATEWAY_TARGETS if bool(acc.get(_GATEWAY_SYNC_FLAGS[sid], True))}
+        if requested is None:
+            chosen = [sid for sid in _GO_IMPORT_FOLLOWUP_PORTS if sid in enabled_set and self._needs_manual_verify(sid, key)]
+        else:
+            chosen = sorted(sid for sid in requested if sid in enabled_set)
+        if not chosen:
+            return False, GO_IMPORT_VERIFY_STATE_CHANGED, True
+        for sid in chosen:
+            if sid not in _GO_IMPORT_FOLLOWUP_PORTS:
+                return False, f"{key} 该网关无需人工核实导入任务", False
+            if self._needs_manual_verify(sid, key):
+                continue
+            if self._gateway_sync_unconfirmed(sid, key):
+                return False, GO_IMPORT_VERIFY_QUERYABLE, False
+            return False, GO_IMPORT_VERIFY_STATE_CHANGED, True
+        ok, msg = self.verify_unconfirmed_targets(key, chosen)
+        return ok, msg, False
+
+    def verify_unconfirmed_targets(
+        self,
+        email: str,
+        targets: list[str] | set[str] | tuple[str, ...] | str | None = None,
+    ) -> tuple[bool, str]:
+        """人工核实无法继续跟进的待确认导入：只取可信新证据，绝不重新提交。"""
+        key = str(email or "").strip().lower()
+        requested = self.normalize_targets(targets) if targets is not None else None
+        with self._lock:
+            acc = self._find(key)
+            if not acc:
+                return False, f"未找到账号 {key}"
+            enabled_set = {sid for sid in GATEWAY_TARGETS if bool(acc.get(_GATEWAY_SYNC_FLAGS[sid], True))}
+        if requested is None:
+            chosen = [sid for sid in _GO_IMPORT_FOLLOWUP_PORTS if sid in enabled_set and self._needs_manual_verify(sid, key)]
+        else:
+            chosen = sorted(sid for sid in requested if sid in enabled_set)
+        if not chosen:
+            return False, f"{key} 当前没有待人工核实的网关"
+        messages: list[str] = []
+        all_resolved_ok = True
+        any_failed = False
+        for sid in chosen:
+            if sid not in _GO_IMPORT_FOLLOWUP_PORTS:
+                return False, f"{key} 该网关无需人工核实导入任务"
+            if not self._needs_manual_verify(sid, key):
+                if self._gateway_sync_unconfirmed(sid, key):
+                    return False, GO_IMPORT_VERIFY_QUERYABLE
+                return False, f"{key} 当前没有待人工核实的网关"
+            ok, msg = self.verify_unconfirmed_gateway(key, sid)
+            messages.append(msg)
+            if not ok:
+                all_resolved_ok = False
+            rec = self._gateway_sync_record(sid, key)
+            if str(rec.get("status") or "") == "err":
+                any_failed = True
+        summary = "；".join(messages) if messages else f"{key} 核实完成"
+        if any_failed:
+            return False, summary
+        return all_resolved_ok, summary
+
+    def verify_unconfirmed_gateway(self, email: str, service_id: str) -> tuple[bool, str]:
+        """对单个待人工核实目标取证：原任务终态优先，其次网关实时账号；不用缓存、不重提。"""
+        key = str(email or "").strip().lower()
+        sid = str(service_id or "").strip().lower()
+        folder_port = _GO_IMPORT_FOLLOWUP_PORTS.get(sid)
+        if not folder_port:
+            return False, "该网关无需人工核实导入任务"
+        with self._sync_lock:
+            if not self._needs_manual_verify(sid, key):
+                if self._gateway_sync_unconfirmed(sid, key):
+                    return False, GO_IMPORT_VERIFY_QUERYABLE
+                return False, "当前没有待人工核实的导入结果"
+            snap = self._manual_verify_snapshot(sid, key)
+            if snap is None:
+                return False, "当前没有待人工核实的导入结果"
+            folder, port = folder_port
+            headers: dict[str, str] = {}
+            try:
+                ck = self._go_gateway_auth_cookie(folder, port)
+                if ck:
+                    headers["Cookie"] = ck
+            except Exception:
+                headers = {}
+            task_id = str(snap.get("task_id") or "")
+            if task_id:
+                verdict, detail = self._query_go_import_task_once(port, task_id, headers)
+                if verdict in ("ok", "failed"):
+                    if not self._manual_verify_still_current(sid, key, snap):
+                        return False, "核实结果已过期，未改写当前记录"
+                    self._apply_go_import_followup_result(
+                        sid, key, verdict, detail, task_id=task_id, epoch=int(snap.get("epoch") or 0)
+                    )
+                    rec = self._gateway_sync_record(sid, key)
+                    resolved_ok = str(rec.get("status") or "") == "ok"
+                    prefix = "AIStudio2API" if sid == "aistudio2api" else "Gemini2API"
+                    if resolved_ok:
+                        return True, f"{prefix}: 先前导入任务已确认成功"
+                    return False, f"{prefix}: {_sanitize_followup_hint(detail) or '导入失败'}"
+                if verdict == "pending":
+                    if self._manual_verify_still_current(sid, key, snap):
+                        self._set_unconfirmed_verify_message(sid, key, GO_IMPORT_VERIFY_PENDING)
+                    return False, GO_IMPORT_VERIFY_PENDING
+            live_verdict, live_detail = self._probe_go_gateway_account_live(sid, key, headers)
+            if not self._manual_verify_still_current(sid, key, snap):
+                return False, "核实结果已过期，未改写当前记录"
+            return self._apply_manual_verify_live_result(sid, key, live_verdict, live_detail)
 
     def upsert_account(self, payload: dict[str, Any]) -> tuple[bool, str]:
         email = str(payload.get("email") or "").strip().lower()
@@ -889,6 +1835,10 @@ class AccountSyncManager:
                     acc["proxy_url"] = str(payload["proxy_url"] or "").strip()
                 msg = f"已更新账号 {email} 配置"
             self._save()
+        if acc is not None:
+            for sid, flag_key in _GATEWAY_SYNC_FLAGS.items():
+                if flag_key in payload and not bool(payload.get(flag_key)):
+                    self._invalidate_pending_go_import(sid, email)
         return True, msg
 
     def delete_account(self, email: str, remove_profile: bool = False) -> tuple[bool, str]:
@@ -899,6 +1849,8 @@ class AccountSyncManager:
                 return False, "账号不存在"
             self._accounts = [a for a in self._accounts if a["email"].lower() != key]
             self._save()
+        for sid in GATEWAY_TARGETS:
+            self._invalidate_pending_go_import(sid, key)
         info = self._headed.pop(key, None)
         if info and info.get("proc") and info["proc"].poll() is None:
             try:
@@ -1000,27 +1952,103 @@ class AccountSyncManager:
             return True, f"Flow2API: {data.get('message') or '已同步'}"
         except urllib.error.HTTPError as e:
             err_body = e.read().decode("utf-8", errors="replace")[:180]
-            return False, f"Flow2API 失败({e.code}): {err_body}"
+            return False, _safe_sync_message(f"Flow2API 失败({e.code}): {err_body}")
         except Exception as e:
             return False, f"Flow2API 请求异常: {e}"
 
     def _is_cached_gateway_account_healthy(self, service_id: str, email: str) -> bool:
-        """基于 _ACCOUNT_CACHE 实时探测结果判断 AIStudio2API / Gemini2API 账号是否健康且未临期。"""
+        """基于 _ACCOUNT_CACHE 实时探测结果判断 AIStudio2API / Gemini2API 账号是否健康且未临期。
+
+        防误判约束：
+        - 缓存陈旧（checked_at 超过 TTL）、探测非权威（authoritative is False）、网关离线均不可跳过；
+        - 必须存在明确的单账号 per_account[email] 且 state == "ok"；
+        - 若网关整体为 warn/err 且 per_account 中无任何非 ok 记录（异常归属未知），不可跳过。
+        """
         if not self.account_cache_getter:
             return False
         try:
             cache = self.account_cache_getter() or {}
             svc = cache.get(service_id) or {}
-            per_acc = svc.get("per_account")
-            if not isinstance(per_acc, dict):
+            if not isinstance(svc, dict) or not svc:
                 return False
+            svc_state = str(svc.get("state") or "").strip().lower()
+            if svc_state in ("offline", "unknown", ""):
+                return False
+            if svc.get("authoritative") is False:
+                return False
+            checked_at = svc.get("checked_at")
+            if isinstance(checked_at, (int, float)) and float(checked_at) > 0:
+                if (time.time() - float(checked_at)) > _ACCOUNT_CACHE_SKIP_MAX_AGE_SEC:
+                    return False
+            per_acc = svc.get("per_account")
+            if not isinstance(per_acc, dict) or not per_acc:
+                return False
+            if svc_state in ("warn", "err"):
+                has_attributed_issue = any(
+                    isinstance(v, dict) and str(v.get("state") or "").strip().lower() != "ok"
+                    for v in per_acc.values()
+                )
+                if not has_attributed_issue:
+                    return False
             entry = per_acc.get(email.strip().lower())
-            return isinstance(entry, dict) and str(entry.get("state") or "").lower() == "ok"
+            if not isinstance(entry, dict):
+                return False
+            if entry.get("healthy") is False:
+                return False
+            return str(entry.get("state") or "").strip().lower() == "ok"
         except Exception:
             return False
 
+    def _evaluate_flow2api_account(self, email: str) -> dict[str, Any] | None:
+        f2_db = gateway_path(self.workspace_dir, "Flow2API", "data", "flow.db")
+        if not os.path.isfile(f2_db):
+            return None
+        try:
+            conn = sqlite3.connect(f2_db, timeout=3)
+            try:
+                conn.row_factory = sqlite3.Row
+                cols = {c[1] for c in conn.execute("PRAGMA table_info(tokens)").fetchall()}
+                at_col = "at" if "at" in cols else "NULL AS at"
+                ref_col = "last_st_refresh_result" if "last_st_refresh_result" in cols else "'' AS last_st_refresh_result"
+                ban_col = "ban_reason" if "ban_reason" in cols else "'' AS ban_reason"
+                has_at_col = "at" in cols
+                row = conn.execute(
+                    f"SELECT is_active, {at_col}, at_expires, {ref_col}, {ban_col} FROM tokens WHERE LOWER(email) = ? LIMIT 1",
+                    (email.strip().lower(),),
+                ).fetchone()
+            finally:
+                conn.close()
+            if not row:
+                return None
+            return account_probe.evaluate_flow2api_account(row, has_at_col=has_at_col)
+        except Exception:
+            return None
+
+    def _evaluate_flowmusic_account(self, email: str) -> dict[str, Any] | None:
+        fm_db = gateway_path(self.workspace_dir, "FlowMusic2API", "data", "flowmusic2api.db")
+        if not os.path.isfile(fm_db):
+            return None
+        try:
+            conn = sqlite3.connect(fm_db, timeout=3)
+            try:
+                conn.row_factory = sqlite3.Row
+                cols = {c[1] for c in conn.execute("PRAGMA table_info(accounts)").fetchall()}
+                ref_col = "last_refresh_result" if "last_refresh_result" in cols else "'' AS last_refresh_result"
+                err_col = "consecutive_error_count" if "consecutive_error_count" in cols else "0 AS consecutive_error_count"
+                row = conn.execute(
+                    f"SELECT is_active, at_expires, {ref_col}, {err_col} FROM accounts WHERE LOWER(email) = ? LIMIT 1",
+                    (email.strip().lower(),),
+                ).fetchone()
+            finally:
+                conn.close()
+            if not row:
+                return None
+            return account_probe.evaluate_flowmusic_account(row)
+        except Exception:
+            return None
+
     def _is_flow2api_account_healthy(self, email: str) -> bool:
-        """检查 Flow2API 数据库中该账号是否在线、未封禁、AT 未过期且最近刷新正常。"""
+        """检查 Flow2API 数据库中该账号是否在线、未封禁、AT 未过期且最近刷新正常（与首页探针同源）。"""
         f2_db = gateway_path(self.workspace_dir, "Flow2API", "data", "flow.db")
         if not os.path.isfile(f2_db):
             return False
@@ -1029,35 +2057,19 @@ class AccountSyncManager:
             try:
                 conn.row_factory = sqlite3.Row
                 cols = {c[1] for c in conn.execute("PRAGMA table_info(tokens)").fetchall()}
+                at_col = "at" if "at" in cols else "NULL AS at"
                 ref_col = "last_st_refresh_result" if "last_st_refresh_result" in cols else "'' AS last_st_refresh_result"
                 ban_col = "ban_reason" if "ban_reason" in cols else "'' AS ban_reason"
+                has_at_col = "at" in cols
                 row = conn.execute(
-                    f"SELECT is_active, at, at_expires, {ref_col}, {ban_col} FROM tokens WHERE LOWER(email) = ? LIMIT 1",
+                    f"SELECT is_active, {at_col}, at_expires, {ref_col}, {ban_col} FROM tokens WHERE LOWER(email) = ? LIMIT 1",
                     (email.strip().lower(),),
                 ).fetchone()
             finally:
                 conn.close()
-            if not row or not row["is_active"]:
+            if not row:
                 return False
-            if str(row["ban_reason"] or "").strip():
-                return False
-            if not str(row["at"] or "").strip():
-                return False
-            ref_res = str(row["last_st_refresh_result"] or "").strip().lower()
-            if ref_res and ("success" not in ref_res) and (ref_res != "ok"):
-                return False
-            raw_exp = str(row["at_expires"] or "").strip()
-            if not raw_exp:
-                return False
-            from datetime import UTC, datetime
-            s_clean = re.sub(r"\s*\+0000\s*UTC$", "+00:00", raw_exp)
-            if s_clean.endswith("Z"):
-                s_clean = s_clean[:-1] + "+00:00"
-            s_clean = re.sub(r"\.(\d{6})\d+", r".\1", s_clean)
-            dt = datetime.fromisoformat(s_clean)
-            if dt.tzinfo is None:
-                dt = dt.replace(tzinfo=UTC)
-            return dt.timestamp() > time.time() + 60
+            return bool(account_probe.evaluate_flow2api_account(row, has_at_col=has_at_col)["healthy"])
         except Exception:
             return False
 
@@ -1110,6 +2122,8 @@ class AccountSyncManager:
 
     def _try_flow2api_protocol_refresh(self, email: str) -> tuple[bool, str]:
         """优先调用 Flow2API 自带纯 HTTP 协议刷新（POST /api/tokens/{id}/refresh-at），避免无故拉起 Chrome。"""
+        if self._gateway_account_disabled("flow2api", email):
+            return False, "Flow2API: 账号已手动停用，已跳过自动恢复"
         admin_token = self.admin_token_getter("flow2api") if self.admin_token_getter else ""
         if not admin_token:
             return False, "Flow2API: 无法获取管理员 Token"
@@ -1144,22 +2158,26 @@ class AccountSyncManager:
             except Exception:
                 res_obj = {}
             if isinstance(res_obj, dict) and (res_obj.get("error") or res_obj.get("success") is False):
-                return False, f"Flow2API 协议续签失败: {res_obj.get('error') or res_obj.get('message') or body_txt[:120]}"
+                return False, _safe_sync_message(
+                    f"Flow2API 协议续签失败: {res_obj.get('error') or res_obj.get('message') or body_txt[:120]}"
+                )
             try:
                 self._open_with_admin_proxy_retry(
                     "flow2api", f"/api/tokens/{tid}/refresh-credits", headers, opener, method="POST", data=b"{}", timeout=15.0
                 )
             except Exception:
                 pass
+            if not self._is_flow2api_account_healthy(email):
+                return False, f"Flow2API 协议续签后账号仍未恢复 ({email})"
             return True, f"Flow2API: 后台协议续签成功 ({email})"
         except urllib.error.HTTPError as e:
             err_body = e.read().decode("utf-8", errors="replace")[:160]
-            return False, f"Flow2API 协议续签失败({e.code}): {err_body}"
+            return False, _safe_sync_message(f"Flow2API 协议续签失败({e.code}): {err_body}")
         except Exception as e:
             return False, f"Flow2API 协议续签异常: {e}"
 
     def _is_flowmusic_account_healthy(self, email: str) -> bool:
-        """检查 FlowMusic2API 数据库中该账号是否在线、AT 未过期且最近刷新正常。"""
+        """检查 FlowMusic2API 数据库中该账号是否在线、AT 未过期且最近刷新正常（与首页探针同源）。"""
         fm_db = gateway_path(self.workspace_dir, "FlowMusic2API", "data", "flowmusic2api.db")
         if not os.path.isfile(fm_db):
             return False
@@ -1169,34 +2187,23 @@ class AccountSyncManager:
                 conn.row_factory = sqlite3.Row
                 cols = {c[1] for c in conn.execute("PRAGMA table_info(accounts)").fetchall()}
                 ref_col = "last_refresh_result" if "last_refresh_result" in cols else "'' AS last_refresh_result"
+                err_col = "consecutive_error_count" if "consecutive_error_count" in cols else "0 AS consecutive_error_count"
                 row = conn.execute(
-                    f"SELECT is_active, at_expires, {ref_col} FROM accounts WHERE LOWER(email) = ? LIMIT 1",
+                    f"SELECT is_active, at_expires, {ref_col}, {err_col} FROM accounts WHERE LOWER(email) = ? LIMIT 1",
                     (email.strip().lower(),),
                 ).fetchone()
             finally:
                 conn.close()
-            if not row or not row["is_active"]:
+            if not row:
                 return False
-            ref_res = str(row["last_refresh_result"] or "").strip().lower()
-            if ref_res and ("success" not in ref_res) and (ref_res != "ok"):
-                return False
-            raw_exp = str(row["at_expires"] or "").strip()
-            if not raw_exp:
-                return False
-            from datetime import UTC, datetime
-            s_clean = re.sub(r"\s*\+0000\s*UTC$", "+00:00", raw_exp)
-            if s_clean.endswith("Z"):
-                s_clean = s_clean[:-1] + "+00:00"
-            s_clean = re.sub(r"\.(\d{6})\d+", r".\1", s_clean)
-            dt = datetime.fromisoformat(s_clean)
-            if dt.tzinfo is None:
-                dt = dt.replace(tzinfo=UTC)
-            return dt.timestamp() > time.time() + 60
+            return bool(account_probe.evaluate_flowmusic_account(row)["healthy"])
         except Exception:
             return False
 
     def _try_flowmusic_protocol_refresh(self, email: str) -> tuple[bool, str]:
         """优先调用 FlowMusic2API 自带协议刷新（使用 DB 中最新 Supabase refresh_token，不启动浏览器避免冲突）。"""
+        if self._gateway_account_disabled("flowmusic2api", email):
+            return False, "FlowMusic2API: 账号已手动停用，已跳过自动恢复"
         admin_token = self.admin_token_getter("flowmusic2api")
         if not admin_token:
             return False, "FlowMusic2API: 无法获取管理员 Token"
@@ -1230,7 +2237,9 @@ class AccountSyncManager:
             except Exception:
                 res_obj = {}
             if isinstance(res_obj, dict) and (res_obj.get("error") or res_obj.get("success") is False):
-                return False, f"FlowMusic2API 协议续签失败: {res_obj.get('error') or res_obj.get('detail') or res_obj.get('message') or body_txt[:120]}"
+                return False, _safe_sync_message(
+                    f"FlowMusic2API 协议续签失败: {res_obj.get('error') or res_obj.get('detail') or res_obj.get('message') or body_txt[:120]}"
+                )
             try:
                 self._open_with_admin_proxy_retry(
                     "flowmusic2api", f"/api/tokens/{tid}/refresh-credits", headers, opener, method="POST", data=b"{}", timeout=15.0
@@ -1242,7 +2251,7 @@ class AccountSyncManager:
             return True, f"FlowMusic2API: 后台协议续签成功 ({email})"
         except urllib.error.HTTPError as e:
             err_body = e.read().decode("utf-8", errors="replace")[:160]
-            return False, f"FlowMusic2API 协议续签失败({e.code}): {err_body}"
+            return False, _safe_sync_message(f"FlowMusic2API 协议续签失败({e.code}): {err_body}")
         except Exception as e:
             return False, f"FlowMusic2API 协议续签异常: {e}"
 
@@ -1316,7 +2325,7 @@ class AccountSyncManager:
             return True, f"FlowMusic2API: {act}并刷新 ({email})"
         except urllib.error.HTTPError as e:
             err_body = e.read().decode("utf-8", errors="replace")[:180]
-            return False, f"FlowMusic2API 失败({e.code}): {err_body}"
+            return False, _safe_sync_message(f"FlowMusic2API 失败({e.code}): {err_body}")
         except Exception as e:
             return False, f"FlowMusic2API 请求异常: {e}"
 
@@ -1361,6 +2370,9 @@ class AccountSyncManager:
     def _poll_go_import_task(self, port: int, task_id: str, headers: dict[str, str], timeout: float = 25.0) -> tuple[bool, str]:
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
         deadline = time.monotonic() + timeout
+        safe_task_id = _sanitize_task_id(task_id)
+        if not safe_task_id:
+            return False, "导入任务缺少编号"
         while time.monotonic() < deadline:
             try:
                 req = urllib.request.Request(f"http://127.0.0.1:{port}/api/accounts/tasks", headers=headers, method="GET")
@@ -1368,23 +2380,625 @@ class AccountSyncManager:
                     data = json.loads(resp.read().decode("utf-8", errors="replace"))
                 tasks = data.get("tasks") if isinstance(data, dict) else (data if isinstance(data, list) else [])
                 for t in tasks or []:
-                    if str(t.get("id") or "") == task_id:
-                        items = t.get("items") or []
-                        if items:
-                            st = str(items[0].get("state") or items[0].get("status") or "").lower()
-                            if st in ("done", "completed", "success", "succeeded"):
-                                return True, "导入成功"
-                            if st in ("failed", "error"):
-                                return False, str(items[0].get("error") or items[0].get("message") or "导入失败")
-                        t_state = str(t.get("state") or t.get("status") or "").lower()
-                        if t_state in ("done", "completed"):
-                            return True, "导入成功"
-                        if t_state in ("failed", "error"):
-                            return False, str(t.get("error") or "导入失败")
+                    if not isinstance(t, dict):
+                        continue
+                    if str(t.get("id") or "") == safe_task_id:
+                        verdict, detail = _inspect_go_import_task(t)
+                        if verdict == "ok":
+                            return True, detail
+                        if verdict == "failed":
+                            return False, detail
             except Exception:
                 pass
             time.sleep(0.8)
-        return True, "已提交后台导入任务"
+        return False, "导入任务超时，结果未确认（后台可能仍在执行）"
+
+    def _pending_go_import_key(self, service_id: str, email: str) -> tuple[str, str]:
+        return (str(service_id or "").strip().lower(), str(email or "").strip().lower())
+
+    def _bump_followup_epoch(self, service_id: str, email: str) -> int:
+        key = self._pending_go_import_key(service_id, email)
+        nxt = int(self._pending_followup_epoch.get(key) or 0) + 1
+        self._pending_followup_epoch[key] = nxt
+        return nxt
+
+    def _followup_epoch(self, service_id: str, email: str) -> int:
+        return int(self._pending_followup_epoch.get(self._pending_go_import_key(service_id, email)) or 0)
+
+    def _invalidate_pending_go_import(self, service_id: str, email: str) -> None:
+        key = self._pending_go_import_key(service_id, email)
+        self._pending_go_imports.pop(key, None)
+        self._bump_followup_epoch(service_id, email)
+
+    def _gateway_sync_record(self, service_id: str, email: str) -> dict[str, Any]:
+        key = self._pending_go_import_key(service_id, email)
+        acc = self._find(key[1])
+        gw_sync = acc.get("gateway_sync") if acc and isinstance(acc.get("gateway_sync"), dict) else {}
+        rec = gw_sync.get(key[0]) if isinstance(gw_sync.get(key[0]), dict) else {}
+        return dict(rec) if isinstance(rec, dict) else {}
+
+    def _gateway_sync_unconfirmed(self, service_id: str, email: str) -> bool:
+        rec = self._gateway_sync_record(service_id, email)
+        status = str(rec.get("status") or "")
+        outcome = str(rec.get("outcome") or "")
+        return status == "unconfirmed" or outcome == "unconfirmed"
+
+    def _followup_public_fields(
+        self,
+        service_id: str,
+        email: str,
+        rec: dict[str, Any],
+        enabled: bool,
+    ) -> dict[str, Any]:
+        fields = {
+            "can_query_original": False,
+            "needs_manual_verify": False,
+            "followup_hint": "",
+        }
+        if service_id not in _GO_IMPORT_FOLLOWUP_PORTS or not enabled:
+            return fields
+        status = str(rec.get("status") or "")
+        outcome = str(rec.get("outcome") or "")
+        if status != "unconfirmed" and outcome != "unconfirmed":
+            return fields
+        task_id = _sanitize_task_id(
+            self._pending_go_imports.get(self._pending_go_import_key(service_id, email))
+            or rec.get("task_id")
+        )
+        stale = bool(rec.get("followup_stale")) or int(rec.get("followup_misses") or 0) >= GO_IMPORT_FOLLOWUP_MISS_LIMIT
+        if not task_id:
+            fields["needs_manual_verify"] = True
+            fields["followup_hint"] = _sanitize_followup_hint(GO_IMPORT_MISSING_TASK_HINT)
+            return fields
+        if stale:
+            fields["needs_manual_verify"] = True
+            fields["followup_hint"] = _sanitize_followup_hint(GO_IMPORT_TASK_GONE_HINT)
+            return fields
+        fields["can_query_original"] = True
+        return fields
+
+    def _needs_manual_verify(self, service_id: str, email: str) -> bool:
+        rec = self._gateway_sync_record(service_id, email)
+        flag_key = _GATEWAY_SYNC_FLAGS.get(str(service_id or "").strip().lower(), "")
+        with self._lock:
+            acc = self._find(str(email or "").strip().lower())
+            enabled = bool(acc.get(flag_key, True)) if acc and flag_key else False
+        fields = self._followup_public_fields(service_id, email, rec, enabled)
+        return bool(fields.get("needs_manual_verify"))
+
+    def _manual_verify_snapshot(self, service_id: str, email: str) -> dict[str, Any] | None:
+        key = self._pending_go_import_key(service_id, email)
+        rec = self._gateway_sync_record(service_id, email)
+        status = str(rec.get("status") or "")
+        outcome = str(rec.get("outcome") or "")
+        if status != "unconfirmed" and outcome != "unconfirmed":
+            return None
+        return {
+            "email": key[1],
+            "service_id": key[0],
+            "epoch": self._followup_epoch(service_id, email),
+            "task_id": _sanitize_task_id(self._pending_go_imports.get(key) or rec.get("task_id")),
+            "last_sync_at": int(rec.get("last_sync_at") or 0),
+            "followup_misses": int(rec.get("followup_misses") or 0),
+            "followup_stale": bool(rec.get("followup_stale")),
+        }
+
+    def _manual_verify_still_current(self, service_id: str, email: str, snap: dict[str, Any]) -> bool:
+        key = self._pending_go_import_key(service_id, email)
+        if key[1] != str(snap.get("email") or "") or key[0] != str(snap.get("service_id") or ""):
+            return False
+        if self._followup_epoch(service_id, email) != int(snap.get("epoch") or 0):
+            return False
+        flag_key = _GATEWAY_SYNC_FLAGS.get(key[0], "")
+        with self._lock:
+            acc = self._find(key[1])
+            if not acc:
+                return False
+            if flag_key and not bool(acc.get(flag_key, True)):
+                return False
+            gw_sync = acc.get("gateway_sync") if isinstance(acc.get("gateway_sync"), dict) else {}
+            rec = dict(gw_sync.get(key[0]) or {}) if isinstance(gw_sync.get(key[0]), dict) else {}
+        if self._gateway_account_disabled(service_id, email):
+            return False
+        status = str(rec.get("status") or "")
+        outcome = str(rec.get("outcome") or "")
+        if status != "unconfirmed" and outcome != "unconfirmed":
+            return False
+        current_task_id = _sanitize_task_id(self._pending_go_imports.get(key) or rec.get("task_id"))
+        if current_task_id != _sanitize_task_id(snap.get("task_id")):
+            return False
+        if int(rec.get("last_sync_at") or 0) != int(snap.get("last_sync_at") or 0):
+            return False
+        return True
+
+    def _set_unconfirmed_verify_message(self, service_id: str, email: str, message: str) -> None:
+        key = self._pending_go_import_key(service_id, email)
+        safe_message = _sanitize_followup_hint(message) or GO_IMPORT_VERIFY_AMBIGUOUS
+        with self._lock:
+            acc = self._find(key[1])
+            if not acc:
+                return
+            gw_sync = acc.get("gateway_sync")
+            if not isinstance(gw_sync, dict):
+                return
+            rec = dict(gw_sync.get(key[0]) or {}) if isinstance(gw_sync.get(key[0]), dict) else {}
+            status = str(rec.get("status") or "")
+            outcome = str(rec.get("outcome") or "")
+            if status != "unconfirmed" and outcome != "unconfirmed":
+                return
+            rec["message"] = safe_message[:200]
+            rec["followup_checked_at"] = int(time.time())
+            gw_sync[key[0]] = rec
+            acc["gateway_sync"] = gw_sync
+            acc["last_message"] = safe_message[:260]
+            self._save()
+
+    def _gateway_account_email(self, item: dict[str, Any]) -> str:
+        for field in ("email", "label"):
+            value = str(item.get(field) or "").strip().lower()
+            if "@" in value:
+                return value
+        return ""
+
+    def _probe_go_gateway_account_live(
+        self,
+        service_id: str,
+        email: str,
+        headers: dict[str, str] | None = None,
+    ) -> tuple[str, str]:
+        """实时 GET 网关账号列表，不读首页缓存。返回 healthy/unhealthy/missing/disabled/unreachable/unknown。"""
+        folder_port = _GO_IMPORT_FOLLOWUP_PORTS.get(str(service_id or "").strip().lower())
+        if not folder_port:
+            return "unknown", GO_IMPORT_VERIFY_AMBIGUOUS
+        _folder, port = folder_port
+        key = str(email or "").strip().lower()
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        try:
+            req = urllib.request.Request(
+                f"http://127.0.0.1:{port}/api/accounts",
+                headers=headers or {},
+                method="GET",
+            )
+            with opener.open(req, timeout=GO_IMPORT_FOLLOWUP_TIMEOUT_SEC) as resp:
+                data = json.loads(resp.read().decode("utf-8", errors="replace"))
+        except Exception:
+            return "unreachable", GO_IMPORT_VERIFY_UNREACHABLE
+        if isinstance(data, dict):
+            accounts = data.get("accounts")
+            if accounts is None:
+                accounts = data.get("items")
+        elif isinstance(data, list):
+            accounts = data
+        else:
+            return "unknown", GO_IMPORT_VERIFY_AMBIGUOUS
+        if not isinstance(accounts, list):
+            return "unknown", GO_IMPORT_VERIFY_AMBIGUOUS
+        matched: list[dict[str, Any]] = []
+        for item in accounts:
+            if isinstance(item, dict) and self._gateway_account_email(item) == key:
+                matched.append(item)
+        if not matched:
+            return "missing", "网关实时列表中未找到该账号"
+        if len(matched) > 1:
+            return "unknown", GO_IMPORT_VERIFY_AMBIGUOUS
+        item = matched[0]
+        if item.get("enabled") is False:
+            return "disabled", GO_IMPORT_VERIFY_DISABLED
+        state = str(item.get("state") or item.get("status") or "").strip().lower()
+        if not state:
+            return "unknown", GO_IMPORT_VERIFY_AMBIGUOUS
+        if state in ("ready", "ok"):
+            return "healthy", "网关实时账号可用"
+        return "unhealthy", f"网关实时账号状态为 {state}"[:160]
+
+    def _apply_manual_verify_live_result(
+        self,
+        service_id: str,
+        email: str,
+        verdict: str,
+        detail: str,
+    ) -> tuple[bool, str]:
+        prefix = "AIStudio2API" if service_id == "aistudio2api" else "Gemini2API"
+        if verdict == "healthy":
+            message = f"{prefix}: {GO_IMPORT_VERIFY_LIVE_OK}"
+            self._forget_pending_go_import(service_id, email)
+            self._record_result(
+                email,
+                "ok",
+                message,
+                targets=[service_id],
+                is_auto_heal=False,
+                target_outcomes={
+                    service_id: {"ok": True, "outcome": "verified_health", "message": message},
+                },
+            )
+            return True, message
+        if verdict in ("unhealthy", "missing"):
+            safe_detail = _sanitize_followup_hint(detail) or "当前不可用"
+            message = f"{prefix}: {GO_IMPORT_VERIFY_LIVE_FAIL}（{safe_detail}）"
+            self._forget_pending_go_import(service_id, email)
+            self._record_result(
+                email,
+                "warn",
+                message,
+                targets=[service_id],
+                is_auto_heal=False,
+                target_outcomes={
+                    service_id: {"ok": False, "outcome": "failed", "message": message},
+                },
+            )
+            return False, message
+        if verdict == "disabled":
+            self._set_unconfirmed_verify_message(service_id, email, GO_IMPORT_VERIFY_DISABLED)
+            return False, GO_IMPORT_VERIFY_DISABLED
+        if verdict == "unreachable":
+            self._set_unconfirmed_verify_message(service_id, email, GO_IMPORT_VERIFY_UNREACHABLE)
+            return False, GO_IMPORT_VERIFY_UNREACHABLE
+        self._set_unconfirmed_verify_message(service_id, email, GO_IMPORT_VERIFY_AMBIGUOUS)
+        return False, GO_IMPORT_VERIFY_AMBIGUOUS
+
+    def _lookup_pending_go_import(self, service_id: str, email: str) -> str:
+        key = self._pending_go_import_key(service_id, email)
+        task_id = _sanitize_task_id(self._pending_go_imports.get(key))
+        if task_id:
+            return task_id
+        with self._lock:
+            acc = self._find(key[1])
+            gw_sync = acc.get("gateway_sync") if acc and isinstance(acc.get("gateway_sync"), dict) else {}
+            rec = gw_sync.get(key[0]) if isinstance(gw_sync.get(key[0]), dict) else {}
+        return _sanitize_task_id(rec.get("task_id"))
+
+    def _remember_pending_go_import(self, service_id: str, email: str, task_id: str) -> None:
+        safe_task_id = _sanitize_task_id(task_id)
+        if not safe_task_id:
+            return
+        key = self._pending_go_import_key(service_id, email)
+        prev_task_id = _sanitize_task_id(self._pending_go_imports.get(key))
+        self._pending_go_imports[key] = safe_task_id
+        if prev_task_id != safe_task_id:
+            self._bump_followup_epoch(service_id, email)
+        with self._lock:
+            acc = self._find(key[1])
+            if not acc:
+                return
+            gw_sync = acc.get("gateway_sync")
+            if not isinstance(gw_sync, dict):
+                gw_sync = {}
+                acc["gateway_sync"] = gw_sync
+            rec = dict(gw_sync.get(key[0]) or {}) if isinstance(gw_sync.get(key[0]), dict) else {}
+            rec["task_id"] = safe_task_id
+            gw_sync[key[0]] = rec
+            self._save()
+
+    def _forget_pending_go_import(self, service_id: str, email: str) -> None:
+        key = self._pending_go_import_key(service_id, email)
+        self._pending_go_imports.pop(key, None)
+        self._bump_followup_epoch(service_id, email)
+        with self._lock:
+            acc = self._find(key[1])
+            if not acc:
+                return
+            gw_sync = acc.get("gateway_sync")
+            if not isinstance(gw_sync, dict):
+                return
+            rec = gw_sync.get(key[0])
+            if isinstance(rec, dict) and "task_id" in rec:
+                rec = dict(rec)
+                rec.pop("task_id", None)
+                gw_sync[key[0]] = rec
+                self._save()
+
+    def _query_go_import_task_once(
+        self,
+        port: int,
+        task_id: str,
+        headers: dict[str, str],
+    ) -> tuple[str, str]:
+        """单次查询原 task_id，超时或任务未完成都保持 pending，绝不重新提交。"""
+        safe_task_id = _sanitize_task_id(task_id)
+        if not safe_task_id:
+            return "pending", "导入任务缺少编号"
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        try:
+            req = urllib.request.Request(
+                f"http://127.0.0.1:{port}/api/accounts/tasks",
+                headers=headers,
+                method="GET",
+            )
+            with opener.open(req, timeout=GO_IMPORT_FOLLOWUP_TIMEOUT_SEC) as resp:
+                data = json.loads(resp.read().decode("utf-8", errors="replace"))
+        except Exception:
+            return "unreachable", "导入任务查询暂不可达，结果未确认"
+        tasks = data.get("tasks") if isinstance(data, dict) else (data if isinstance(data, list) else [])
+        for t in tasks or []:
+            if isinstance(t, dict) and str(t.get("id") or "") == safe_task_id:
+                return _inspect_go_import_task(t)
+        return "missing", "原导入任务尚未出现在任务列表，结果未确认"
+
+    def _resume_pending_go_import(
+        self,
+        service_id: str,
+        email: str,
+        port: int,
+        headers: dict[str, str],
+    ) -> tuple[bool, str] | None:
+        """若上次导入仍未确认，只续询原任务，避免后台仍在跑时重复提交。"""
+        task_id = self._lookup_pending_go_import(service_id, email)
+        if not task_id:
+            if self._gateway_sync_unconfirmed(service_id, email):
+                return False, GO_IMPORT_BLOCK_RESUBMIT_HINT
+            return None
+        ok, msg = self._poll_go_import_task(port, task_id, headers)
+        if ok or not is_go_import_unconfirmed(ok, msg):
+            self._forget_pending_go_import(service_id, email)
+        if ok:
+            return True, msg
+        if is_go_import_unconfirmed(ok, msg):
+            return False, msg
+        return None
+
+    def _finish_go_import_task(
+        self,
+        service_id: str,
+        email: str,
+        port: int,
+        task_id: str,
+        headers: dict[str, str],
+    ) -> tuple[bool, str]:
+        if not _sanitize_task_id(task_id):
+            return False, "导入任务缺少编号"
+        self._remember_pending_go_import(service_id, email, task_id)
+        ok, msg = self._poll_go_import_task(port, task_id, headers)
+        if ok or not is_go_import_unconfirmed(ok, msg):
+            self._forget_pending_go_import(service_id, email)
+        return ok, msg
+
+    def _collect_pending_go_import_followups(self) -> list[tuple[str, str, str, int]]:
+        pending: list[tuple[str, str, str, int]] = []
+        seen: set[tuple[str, str]] = set()
+        with self._lock:
+            accounts = list(self._accounts)
+            memory_pending = dict(self._pending_go_imports)
+        for acc in accounts:
+            email = str(acc.get("email") or "").strip().lower()
+            if not email:
+                continue
+            gw_sync = acc.get("gateway_sync") if isinstance(acc.get("gateway_sync"), dict) else {}
+            for sid in _GO_IMPORT_FOLLOWUP_PORTS:
+                if not bool(acc.get(_GATEWAY_SYNC_FLAGS[sid], True)):
+                    continue
+                key = self._pending_go_import_key(sid, email)
+                rec = gw_sync.get(sid) if isinstance(gw_sync.get(sid), dict) else {}
+                status = str(rec.get("status") or "")
+                outcome = str(rec.get("outcome") or "")
+                task_id = _sanitize_task_id(memory_pending.get(key) or rec.get("task_id"))
+                if not task_id:
+                    continue
+                if bool(rec.get("followup_stale")) or int(rec.get("followup_misses") or 0) >= GO_IMPORT_FOLLOWUP_MISS_LIMIT:
+                    continue
+                if status not in ("unconfirmed", "") and outcome != "unconfirmed" and key not in memory_pending:
+                    continue
+                if key in seen:
+                    continue
+                seen.add(key)
+                pending.append((sid, email, task_id, self._followup_epoch(sid, email)))
+        for key, task_id in memory_pending.items():
+            sid, email = key
+            safe_task_id = _sanitize_task_id(task_id)
+            if sid not in _GO_IMPORT_FOLLOWUP_PORTS or not email or not safe_task_id or key in seen:
+                continue
+            acc = next((item for item in accounts if str(item.get("email") or "").strip().lower() == email), None)
+            if not acc or not bool(acc.get(_GATEWAY_SYNC_FLAGS[sid], True)):
+                continue
+            rec = ((acc.get("gateway_sync") or {}) if isinstance(acc.get("gateway_sync"), dict) else {}).get(sid)
+            rec = rec if isinstance(rec, dict) else {}
+            if bool(rec.get("followup_stale")) or int(rec.get("followup_misses") or 0) >= GO_IMPORT_FOLLOWUP_MISS_LIMIT:
+                continue
+            seen.add(key)
+            pending.append((sid, email, safe_task_id, self._followup_epoch(sid, email)))
+        return pending
+
+    def _select_pending_go_import_followup_batch(self) -> list[tuple[str, str, str, int]]:
+        pending = self._collect_pending_go_import_followups()
+        if not pending:
+            return []
+        total = len(pending)
+        start = int(self._pending_followup_cursor or 0) % total
+        rotated = pending[start:] + pending[:start]
+        batch = rotated[:GO_IMPORT_FOLLOWUP_MAX_PER_TICK]
+        self._pending_followup_cursor = (start + len(batch)) % total
+        return batch
+
+    def _followup_result_still_current(
+        self,
+        service_id: str,
+        email: str,
+        task_id: str,
+        epoch: int,
+    ) -> bool:
+        key = self._pending_go_import_key(service_id, email)
+        if self._followup_epoch(service_id, email) != int(epoch):
+            return False
+        flag_key = _GATEWAY_SYNC_FLAGS.get(key[0], "")
+        with self._lock:
+            acc = self._find(key[1])
+            if not acc:
+                return False
+            if flag_key and not bool(acc.get(flag_key, True)):
+                return False
+            gw_sync = acc.get("gateway_sync") if isinstance(acc.get("gateway_sync"), dict) else {}
+            rec = dict(gw_sync.get(key[0]) or {}) if isinstance(gw_sync.get(key[0]), dict) else {}
+        if self._gateway_account_disabled(service_id, email):
+            return False
+        status = str(rec.get("status") or "")
+        outcome = str(rec.get("outcome") or "")
+        if status != "unconfirmed" and outcome != "unconfirmed":
+            return False
+        current_task_id = _sanitize_task_id(self._pending_go_imports.get(key) or rec.get("task_id"))
+        return bool(current_task_id) and current_task_id == _sanitize_task_id(task_id)
+
+    def _note_go_import_followup_miss(self, service_id: str, email: str, task_id: str, epoch: int) -> None:
+        if not self._followup_result_still_current(service_id, email, task_id, epoch):
+            return
+        with self._lock:
+            acc = self._find(email)
+            if not acc:
+                return
+            gw_sync = acc.get("gateway_sync")
+            if not isinstance(gw_sync, dict):
+                return
+            rec = dict(gw_sync.get(service_id) or {}) if isinstance(gw_sync.get(service_id), dict) else {}
+            misses = int(rec.get("followup_misses") or 0) + 1
+            rec["followup_misses"] = misses
+            rec["followup_checked_at"] = int(time.time())
+            if misses >= GO_IMPORT_FOLLOWUP_MISS_LIMIT:
+                rec["followup_stale"] = True
+                rec["message"] = GO_IMPORT_TASK_GONE_HINT
+            gw_sync[service_id] = rec
+            acc["gateway_sync"] = gw_sync
+            self._save()
+
+    def _apply_go_import_followup_result(
+        self,
+        service_id: str,
+        email: str,
+        verdict: str,
+        detail: str,
+        task_id: str = "",
+        epoch: int = 0,
+    ) -> None:
+        if verdict in ("pending", "unreachable"):
+            return
+        if verdict == "missing":
+            self._note_go_import_followup_miss(service_id, email, task_id, epoch)
+            return
+        if task_id and not self._followup_result_still_current(service_id, email, task_id, epoch):
+            return
+        ok = verdict == "ok"
+        outcome = "synced" if ok else "failed"
+        prefix = "AIStudio2API" if service_id == "aistudio2api" else "Gemini2API"
+        safe_detail = _sanitize_followup_hint(detail) or ("导入成功" if ok else "导入失败")
+        message = f"{prefix}: 先前导入任务已确认成功" if ok else f"{prefix}: {safe_detail}"
+        self._forget_pending_go_import(service_id, email)
+        self._record_result(
+            email,
+            "ok" if ok else "warn",
+            message,
+            targets=[service_id],
+            is_auto_heal=False,
+            target_outcomes={
+                service_id: {"ok": ok, "outcome": outcome, "message": message},
+            },
+        )
+
+    def _followup_pending_go_imports(self) -> None:
+        """后台有界续询原导入任务；只 GET 原 task_id，不重新提交。"""
+        try:
+            pending = self._select_pending_go_import_followup_batch()
+            for sid, email, task_id, epoch in pending:
+                folder_port = _GO_IMPORT_FOLLOWUP_PORTS.get(sid)
+                if not folder_port:
+                    continue
+                folder, port = folder_port
+                headers: dict[str, str] = {}
+                try:
+                    ck = self._go_gateway_auth_cookie(folder, port)
+                    if ck:
+                        headers["Cookie"] = ck
+                except Exception:
+                    headers = {}
+                verdict, detail = self._query_go_import_task_once(port, task_id, headers)
+                self._apply_go_import_followup_result(sid, email, verdict, detail, task_id=task_id, epoch=epoch)
+        finally:
+            with self._pending_followup_lock:
+                self._pending_followup_running = False
+
+    def _schedule_pending_go_import_followup(self) -> None:
+        pending = self._collect_pending_go_import_followups()
+        if not pending:
+            return
+        with self._pending_followup_lock:
+            if self._pending_followup_running:
+                return
+            self._pending_followup_running = True
+        threading.Thread(
+            target=self._followup_pending_go_imports,
+            name="account-go-import-followup",
+            daemon=True,
+        ).start()
+
+    def _http_json(
+        self,
+        url: str,
+        headers: dict[str, str],
+        *,
+        method: str = "GET",
+        payload: dict[str, Any] | None = None,
+        timeout: float = 15.0,
+    ) -> Any:
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        data = json.dumps(payload).encode("utf-8") if payload is not None else None
+        req = urllib.request.Request(url, data=data, headers=headers, method=method)
+        with opener.open(req, timeout=timeout) as resp:
+            raw = resp.read().decode("utf-8", errors="replace")
+        return json.loads(raw) if raw.strip() else {}
+
+    def _match_chrome_profile_id(self, items: list[Any], email: str) -> str:
+        key = email.strip().lower()
+        matched = ""
+        for item in items or []:
+            if not isinstance(item, dict):
+                continue
+            if str(item.get("email") or "").strip().lower() != key:
+                continue
+            matched = str(item.get("id") or item.get("profile") or "").strip()
+            if matched:
+                return matched
+        return ""
+
+    def _discover_matching_auth_user(
+        self,
+        discover_url: str,
+        headers: dict[str, str],
+        email: str,
+        cookies_json: str,
+        proxy: str,
+    ) -> tuple[int | None, str]:
+        """只接受与用户选定邮箱一致的会话序号，禁止回落到默认账号 0。"""
+        try:
+            data = self._http_json(
+                discover_url,
+                headers,
+                method="POST",
+                payload={"cookies": cookies_json, "proxy": proxy},
+                timeout=20.0,
+            )
+        except Exception as e:
+            return None, f"无法识别 Cookie 登录身份: {e}"
+        accounts = []
+        if isinstance(data, dict):
+            accounts = data.get("accounts") or data.get("items") or []
+        elif isinstance(data, list):
+            accounts = data
+        key = email.strip().lower()
+        matched: list[int] = []
+        for item in accounts or []:
+            if not isinstance(item, dict):
+                continue
+            if str(item.get("email") or "").strip().lower() != key:
+                continue
+            if item.get("signed_out") is True:
+                continue
+            try:
+                matched.append(int(item.get("auth_user")))
+            except (TypeError, ValueError):
+                continue
+        uniq = sorted(set(matched))
+        if len(uniq) == 1:
+            return uniq[0], ""
+        if not uniq:
+            return None, f"Cookie 中未找到与 {email} 匹配的登录身份"
+        return None, f"Cookie 中 {email} 对应多个会话，已拒绝回落默认账号"
 
     def _push_to_aistudio2api(self, email: str, cookies: list[dict[str, Any]] | None, proxy: str) -> tuple[bool, str]:
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
@@ -1392,6 +3006,13 @@ class AccountSyncManager:
         ck = self._go_gateway_auth_cookie("AIStudio2API", 2048)
         if ck:
             headers["Cookie"] = ck
+
+        resumed = self._resume_pending_go_import("aistudio2api", email, 2048, headers)
+        if resumed is not None:
+            ok_t, msg_t = resumed
+            if ok_t:
+                return True, "AIStudio2API: 先前导入任务已确认成功"
+            return False, f"AIStudio2API: {msg_t}"
 
         # 1. 优先尝试原生本机 Chrome 导入（可获 400 天 DBSC 续签材料）
         try:
@@ -1403,11 +3024,7 @@ class AccountSyncManager:
                 if isinstance(data, dict)
                 else (data if isinstance(data, list) else [])
             )
-            matched_id = ""
-            for item in chrome_accounts or []:
-                if str(item.get("email") or "").strip().lower() == email:
-                    matched_id = str(item.get("id") or "")
-                    break
+            matched_id = self._match_chrome_profile_id(chrome_accounts, email)
             if matched_id:
                 post_req = urllib.request.Request(
                     "http://127.0.0.1:2048/api/accounts/import/chrome",
@@ -1421,23 +3038,35 @@ class AccountSyncManager:
                 with opener.open(post_req, timeout=15) as resp:
                     res = json.loads(resp.read().decode("utf-8", errors="replace"))
                 tid = str((res.get("task") or res).get("id") or "")
-                ok_t, msg_t = self._poll_go_import_task(2048, tid, headers) if tid else (True, "已导入")
+                ok_t, msg_t = self._finish_go_import_task("aistudio2api", email, 2048, tid, headers)
                 if ok_t:
                     return True, "AIStudio2API: 原生 Chrome 导入成功(长期续签)"
+                if is_go_import_unconfirmed(ok_t, msg_t):
+                    return False, f"AIStudio2API: {msg_t}"
         except Exception:
             pass
 
         # 2. 回退：用独立 Profile 提取的 Google Cookie JSON 导入
         if not cookies:
-            return False, "AIStudio2API: 本机默认 Chrome 未找到该号，且独立 Profile 尚未登录"
+            return False, "AIStudio2API: 未匹配到用户选定身份，且独立 Profile 尚未登录"
         g_cookies = _filter_flow2api_cookies(cookies)
         if not g_cookies:
             return False, "AIStudio2API: 未读取到 Google Cookie"
+        cookies_json = json.dumps(g_cookies, ensure_ascii=False)
+        auth_user, auth_err = self._discover_matching_auth_user(
+            "http://127.0.0.1:2048/api/accounts/import/cookies/discover",
+            headers,
+            email,
+            cookies_json,
+            proxy,
+        )
+        if auth_user is None:
+            return False, f"AIStudio2API: {auth_err}"
         try:
             post_req = urllib.request.Request(
                 "http://127.0.0.1:2048/api/accounts/import/cookies",
                 data=json.dumps({
-                    "items": [{"email": email, "cookies": json.dumps(g_cookies, ensure_ascii=False), "auth_user": 0}],
+                    "items": [{"email": email, "cookies": cookies_json, "auth_user": auth_user}],
                     "proxy": proxy,
                 }).encode("utf-8"),
                 headers=headers,
@@ -1446,10 +3075,12 @@ class AccountSyncManager:
             with opener.open(post_req, timeout=15) as resp:
                 res = json.loads(resp.read().decode("utf-8", errors="replace"))
             tid = str((res.get("task") or res).get("id") or "")
-            ok_t, msg_t = self._poll_go_import_task(2048, tid, headers) if tid else (True, "已导入")
+            ok_t, msg_t = self._finish_go_import_task("aistudio2api", email, 2048, tid, headers)
             return ok_t, f"AIStudio2API: {'独立环境 Cookie 导入成功' if ok_t else msg_t}"
         except urllib.error.HTTPError as e:
-            return False, f"AIStudio2API 失败({e.code}): {e.read().decode('utf-8', errors='replace')[:140]}"
+            return False, _safe_sync_message(
+                f"AIStudio2API 失败({e.code}): {e.read().decode('utf-8', errors='replace')[:140]}"
+            )
         except Exception as e:
             return False, f"AIStudio2API 异常: {e}"
 
@@ -1460,36 +3091,67 @@ class AccountSyncManager:
         if ck:
             headers["Cookie"] = ck
 
-        # 1. 优先尝试原生本机 Chrome 导入（可获 400 天 DBSC 续签材料）
-        try:
-            post_req = urllib.request.Request(
-                "http://127.0.0.1:8007/api/accounts/import/chrome",
-                data=json.dumps({"emails": [email], "proxy": proxy}).encode("utf-8"),
-                headers=headers,
-                method="POST",
-            )
-            with opener.open(post_req, timeout=15) as resp:
-                res = json.loads(resp.read().decode("utf-8", errors="replace"))
-            tid = str((res.get("task") or res).get("id") or "")
-            ok_t, msg_t = self._poll_go_import_task(8007, tid, headers) if tid else (True, "已导入")
+        resumed = self._resume_pending_go_import("gemini2api", email, 8007, headers)
+        if resumed is not None:
+            ok_t, msg_t = resumed
             if ok_t:
-                return True, "Gemini2API: 原生 Chrome 导入成功(长期续签)"
+                return True, "Gemini2API: 先前导入任务已确认成功"
+            return False, f"Gemini2API: {msg_t}"
+
+        # 1. 优先尝试原生本机 Chrome 导入（可获 400 天 DBSC 续签材料），必须先核对选定邮箱
+        try:
+            req = urllib.request.Request("http://127.0.0.1:8007/api/accounts/import/chrome", headers=headers, method="GET")
+            with opener.open(req, timeout=8) as resp:
+                data = json.loads(resp.read().decode("utf-8", errors="replace"))
+            chrome_accounts = (
+                (data.get("profiles") or data.get("accounts") or [])
+                if isinstance(data, dict)
+                else (data if isinstance(data, list) else [])
+            )
+            if self._match_chrome_profile_id(chrome_accounts, email) or any(
+                isinstance(item, dict) and str(item.get("email") or "").strip().lower() == email.strip().lower()
+                for item in (chrome_accounts or [])
+            ):
+                post_req = urllib.request.Request(
+                    "http://127.0.0.1:8007/api/accounts/import/chrome",
+                    data=json.dumps({"emails": [email], "proxy": proxy}).encode("utf-8"),
+                    headers=headers,
+                    method="POST",
+                )
+                with opener.open(post_req, timeout=15) as resp:
+                    res = json.loads(resp.read().decode("utf-8", errors="replace"))
+                tid = str((res.get("task") or res).get("id") or "")
+                ok_t, msg_t = self._finish_go_import_task("gemini2api", email, 8007, tid, headers)
+                if ok_t:
+                    return True, "Gemini2API: 原生 Chrome 导入成功(长期续签)"
+                if is_go_import_unconfirmed(ok_t, msg_t):
+                    return False, f"Gemini2API: {msg_t}"
         except Exception:
             pass
 
-        # 2. 回退：用独立 Profile 提取的 Google Cookie JSON 导入
+        # 2. 回退：用独立 Profile 提取的 Google Cookie JSON 导入，且必须匹配选定身份
         if not cookies:
-            return False, "Gemini2API: 本机默认 Chrome 未找到该号，且独立 Profile 尚未登录"
+            return False, "Gemini2API: 未匹配到用户选定身份，且独立 Profile 尚未登录"
         g_cookies = _filter_flow2api_cookies(cookies)
         if not g_cookies:
             return False, "Gemini2API: 未读取到 Google Cookie"
+        cookies_json = json.dumps(g_cookies, ensure_ascii=False)
+        auth_user, auth_err = self._discover_matching_auth_user(
+            "http://127.0.0.1:8007/api/accounts/import/cookie/discover",
+            headers,
+            email,
+            cookies_json,
+            proxy,
+        )
+        if auth_user is None:
+            return False, f"Gemini2API: {auth_err}"
         try:
             post_req = urllib.request.Request(
                 "http://127.0.0.1:8007/api/accounts/import/cookie",
                 data=json.dumps({
-                    "cookies": json.dumps(g_cookies, ensure_ascii=False),
+                    "cookies": cookies_json,
                     "proxy": proxy,
-                    "accounts": [{"email": email, "auth_user": 0}],
+                    "accounts": [{"email": email, "auth_user": auth_user}],
                 }).encode("utf-8"),
                 headers=headers,
                 method="POST",
@@ -1497,10 +3159,12 @@ class AccountSyncManager:
             with opener.open(post_req, timeout=15) as resp:
                 res = json.loads(resp.read().decode("utf-8", errors="replace"))
             tid = str((res.get("task") or res).get("id") or "")
-            ok_t, msg_t = self._poll_go_import_task(8007, tid, headers) if tid else (True, "已导入")
+            ok_t, msg_t = self._finish_go_import_task("gemini2api", email, 8007, tid, headers)
             return ok_t, f"Gemini2API: {'独立环境 Cookie 导入成功' if ok_t else msg_t}"
         except urllib.error.HTTPError as e:
-            return False, f"Gemini2API 失败({e.code}): {e.read().decode('utf-8', errors='replace')[:140]}"
+            return False, _safe_sync_message(
+                f"Gemini2API 失败({e.code}): {e.read().decode('utf-8', errors='replace')[:140]}"
+            )
         except Exception as e:
             return False, f"Gemini2API 异常: {e}"
 
@@ -1516,7 +3180,7 @@ class AccountSyncManager:
         handlers = [urllib.request.ProxyHandler({"http": proxy, "https": proxy})] if proxy else []
         opener = urllib.request.build_opener(*handlers)
         req = urllib.request.Request(
-            "https://docs.google.com/videos/?authuser=0",
+            "https://docs.google.com/videos/",
             headers={
                 "Cookie": cookie_hdr,
                 "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
@@ -1553,7 +3217,7 @@ class AccountSyncManager:
             return False
 
     def _is_vids2api_account_healthy(self, email: str) -> bool:
-        """检查 Vids2API 数据库中该账号是否处于活跃且 ready（内置 HTTP Keepalive 保活正常），避免无故浏览器覆盖触发风控。"""
+        """检查 Vids2API 数据库中该账号是否处于活跃且 ready（与首页探针同源），避免无故浏览器覆盖触发风控。"""
         db_p = gateway_path(self.workspace_dir, "Vids2API", "data", "vids2api.db")
         if not os.path.isfile(db_p):
             return False
@@ -1566,11 +3230,152 @@ class AccountSyncManager:
                 ).fetchone()
                 if not row:
                     return False
-                return bool(row[0]) and str(row[1] or "").strip().lower() == "ready"
+                return account_probe._is_vids_account_healthy(row[0], row[1])
             finally:
                 conn.close()
         except Exception:
             return False
+
+    def _gateway_account_disabled(self, service_id: str, email: str) -> bool:
+        """手动停用的网关账号不得被自动续期重新启用。"""
+        key = email.strip().lower()
+        sid = str(service_id or "").strip().lower()
+        try:
+            if sid == "flow2api":
+                db_p = gateway_path(self.workspace_dir, "Flow2API", "data", "flow.db")
+                if os.path.isfile(db_p):
+                    conn = sqlite3.connect(db_p, timeout=2)
+                    try:
+                        row = conn.execute(
+                            "SELECT is_active FROM tokens WHERE LOWER(email) = ? LIMIT 1",
+                            (key,),
+                        ).fetchone()
+                    finally:
+                        conn.close()
+                    if row is not None and int(row[0] or 0) != 1:
+                        return True
+            elif sid == "flowmusic2api":
+                db_p = gateway_path(self.workspace_dir, "FlowMusic2API", "data", "flowmusic2api.db")
+                if os.path.isfile(db_p):
+                    conn = sqlite3.connect(db_p, timeout=2)
+                    try:
+                        row = conn.execute(
+                            "SELECT is_active FROM accounts WHERE LOWER(email) = ? LIMIT 1",
+                            (key,),
+                        ).fetchone()
+                    finally:
+                        conn.close()
+                    if row is not None and int(row[0] or 0) != 1:
+                        return True
+            elif sid == "vids2api":
+                db_p = gateway_path(self.workspace_dir, "Vids2API", "data", "vids2api.db")
+                if os.path.isfile(db_p):
+                    conn = sqlite3.connect(db_p, timeout=2)
+                    try:
+                        row = conn.execute(
+                            "SELECT is_active, status FROM accounts WHERE LOWER(email) = ? LIMIT 1",
+                            (key,),
+                        ).fetchone()
+                    finally:
+                        conn.close()
+                    if row is not None and int(row[0] or 0) != 1:
+                        return True
+                    if row is not None and str(row[1] or "").strip().lower() == "disabled":
+                        return True
+        except Exception:
+            pass
+        cache = {}
+        if self.account_cache_getter:
+            try:
+                cache = self.account_cache_getter() or {}
+            except Exception:
+                cache = {}
+        svc = cache.get(sid) if isinstance(cache, dict) else None
+        per_acc = svc.get("per_account") if isinstance(svc, dict) else None
+        entry = per_acc.get(key) if isinstance(per_acc, dict) else None
+        if isinstance(entry, dict):
+            reason = str(entry.get("reason") or "").strip().lower()
+            label = str(entry.get("label") or "")
+            if reason in ("disabled", "inactive") or "停用" in label:
+                return True
+        return False
+
+    def _target_still_needs_auto_heal(self, email: str, service_id: str) -> bool:
+        """排队后再次校验：已恢复、临期可用、配额、未知或手动停用都不再自动续期。"""
+        key = email.strip().lower()
+        sid = str(service_id or "").strip().lower()
+        if self._gateway_account_disabled(sid, key):
+            return False
+        if sid in _GO_IMPORT_FOLLOWUP_PORTS and self._gateway_sync_unconfirmed(sid, key):
+            return False
+        if sid == "flow2api" and self._is_flow2api_account_healthy(key):
+            return False
+        if sid == "flowmusic2api" and self._is_flowmusic_account_healthy(key):
+            return False
+        if sid == "vids2api" and self._is_vids2api_account_healthy(key):
+            return False
+        if sid in ("aistudio2api", "gemini2api") and self._is_cached_gateway_account_healthy(sid, key):
+            return False
+        cache = {}
+        if self.account_cache_getter:
+            try:
+                cache = self.account_cache_getter() or {}
+            except Exception:
+                cache = {}
+        svc = cache.get(sid) if isinstance(cache, dict) else None
+        if isinstance(svc, dict):
+            if svc.get("authoritative") is False:
+                return False
+            per_acc = svc.get("per_account") if isinstance(svc.get("per_account"), dict) else {}
+            entry = per_acc.get(key) if isinstance(per_acc, dict) else None
+            if isinstance(entry, dict):
+                return account_probe.is_auto_heal_candidate(entry)
+            if per_acc:
+                return False
+        if sid == "flow2api":
+            ev = self._evaluate_flow2api_account(key)
+            if ev is None:
+                return True
+            return account_probe.is_auto_heal_candidate(ev)
+        if sid == "flowmusic2api":
+            ev = self._evaluate_flowmusic_account(key)
+            if ev is None:
+                return True
+            return account_probe.is_auto_heal_candidate(ev)
+        if sid == "vids2api":
+            db_p = gateway_path(self.workspace_dir, "Vids2API", "data", "vids2api.db")
+            if not os.path.isfile(db_p):
+                return True
+            try:
+                conn = sqlite3.connect(db_p, timeout=2)
+                try:
+                    row = conn.execute(
+                        "SELECT is_active, status FROM accounts WHERE LOWER(email) = ? LIMIT 1",
+                        (key,),
+                    ).fetchone()
+                finally:
+                    conn.close()
+            except Exception:
+                return False
+            if not row:
+                return True
+            if int(row[0] or 0) != 1:
+                return False
+            st = str(row[1] or "").strip().lower()
+            if st in ("", "starting", "ready", "disabled"):
+                return False
+            return True
+        if sid in ("aistudio2api", "gemini2api"):
+            return True
+        return False
+
+    def _filter_heal_emails(self, service_id: str, emails: list[str] | set[str] | None) -> set[str]:
+        out: set[str] = set()
+        for raw in emails or []:
+            em = str(raw or "").strip().lower()
+            if em and self._target_still_needs_auto_heal(em, service_id):
+                out.add(em)
+        return out
 
     def _push_to_vids2api(
         self,
@@ -1578,6 +3383,7 @@ class AccountSyncManager:
         cookies: list[dict[str, Any]],
         proxy: str = "",
         editor_url: str = "",
+        reactivate: bool = True,
     ) -> tuple[bool, str]:
         """将 Google Cookie 推送到内置 Vids2API (:8687)——已存在账号自动替换 Cookie 续登，新账号自动发现 Vids 文档导入。"""
         allowed_domains = {"google.com", ".google.com", "docs.google.com", ".docs.google.com"}
@@ -1642,6 +3448,9 @@ class AccountSyncManager:
             return False, f"Vids2API: 连接 :8687 失败 ({e})"
 
         if existing_id is not None:
+            disabled = (not existing_active) or self._gateway_account_disabled("vids2api", email)
+            if disabled and not reactivate:
+                return False, "Vids2API: 账号已手动停用，已跳过恢复"
             try:
                 body = json.dumps({"cookies": cookies_json}, ensure_ascii=False).encode("utf-8")
                 self._open_with_admin_proxy_retry(
@@ -1653,7 +3462,7 @@ class AccountSyncManager:
                     data=body,
                     timeout=30.0,
                 )
-                if not existing_active:
+                if disabled and reactivate:
                     try:
                         self._open_with_admin_proxy_retry(
                             "vids2api",
@@ -1669,7 +3478,7 @@ class AccountSyncManager:
                 return True, "Vids2API: 已自动续签 Cookie"
             except urllib.error.HTTPError as e:
                 detail = e.read().decode("utf-8", errors="replace")[:140]
-                return False, f"Vids2API: 续签失败 (HTTP {e.code} {detail})"
+                return False, _safe_sync_message(f"Vids2API: 续签失败 (HTTP {e.code} {detail})")
             except Exception as e:
                 return False, f"Vids2API: 续签异常 ({e})"
 
@@ -1699,7 +3508,7 @@ class AccountSyncManager:
             return True, "Vids2API: 已自动发现 Vids 文档并导入账号"
         except urllib.error.HTTPError as e:
             detail = e.read().decode("utf-8", errors="replace")[:160]
-            return False, f"Vids2API: 导入失败 (HTTP {e.code} {detail})"
+            return False, _safe_sync_message(f"Vids2API: 导入失败 (HTTP {e.code} {detail})")
         except Exception as e:
             return False, f"Vids2API: 导入异常 ({e})"
 
@@ -1708,16 +3517,50 @@ class AccountSyncManager:
         email: str,
         is_auto_heal: bool = False,
         only_targets: set[str] | list[str] | tuple[str, ...] | None = None,
+        allow_during_batch: bool = False,
+        interactive_flowmusic_retry: bool = False,
     ) -> tuple[bool, str]:
         chrome = find_system_chrome()
         if not chrome:
             return False, "未检测到本机 Chrome 或 Edge 浏览器"
         key = email.strip().lower()
+        if is_auto_heal:
+            if self._manual_ops:
+                return False, "手动同步进行中，已跳过自动续登"
+        elif not allow_during_batch and (self._healing or self._heal_scheduled):
+            return False, "自动续登进行中，请稍后再手动同步"
+        if not is_auto_heal and not allow_during_batch:
+            with self._lock:
+                self._manual_ops += 1
+        try:
+            return self._sync_account_body(
+                key,
+                is_auto_heal=is_auto_heal,
+                only_targets=only_targets,
+                chrome=chrome,
+                interactive_flowmusic_retry=bool(interactive_flowmusic_retry) and not is_auto_heal,
+            )
+        finally:
+            if not is_auto_heal and not allow_during_batch:
+                with self._lock:
+                    self._manual_ops = max(0, self._manual_ops - 1)
+
+    def _sync_account_body(
+        self,
+        key: str,
+        *,
+        is_auto_heal: bool,
+        only_targets: set[str] | list[str] | tuple[str, ...] | None,
+        chrome: str,
+        interactive_flowmusic_retry: bool = False,
+    ) -> tuple[bool, str]:
         norm_targets = self.normalize_targets(only_targets) if only_targets is not None else None
         with self._lock:
             acc = self._find(key)
             if not acc:
                 return False, f"未找到账号 {key}"
+            if is_auto_heal and not acc.get("auto_heal", True):
+                return False, f"{key} 已关闭自动续登"
             pdir = os.path.join(self.profiles_root, acc["profile_dir"])
             if norm_targets is not None:
                 sync_ai = ("aistudio2api" in norm_targets) and bool(acc.get("sync_aistudio2api", True))
@@ -1734,6 +3577,16 @@ class AccountSyncManager:
             proxy = str(acc.get("proxy_url") or "").strip() or self.default_proxy_url
             now = time.time()
             if is_auto_heal:
+                if sync_ai and not self._target_still_needs_auto_heal(key, "aistudio2api"):
+                    sync_ai = False
+                if sync_gm and not self._target_still_needs_auto_heal(key, "gemini2api"):
+                    sync_gm = False
+                if sync_f2 and not self._target_still_needs_auto_heal(key, "flow2api"):
+                    sync_f2 = False
+                if sync_fm and not self._target_still_needs_auto_heal(key, "flowmusic2api"):
+                    sync_fm = False
+                if sync_vids and not self._target_still_needs_auto_heal(key, "vids2api"):
+                    sync_vids = False
                 active_targets = [
                     t for t, enabled in (
                         ("aistudio2api", sync_ai),
@@ -1744,7 +3597,9 @@ class AccountSyncManager:
                     )
                     if enabled
                 ]
-                if active_targets and all(now < self._get_target_cooldown_until(acc, t) for t in active_targets):
+                if not active_targets:
+                    return True, f"{key} 排队后复查无需自动续登"
+                if all(now < self._get_target_cooldown_until(acc, t) for t in active_targets):
                     return False, f"{key} 处于防风控冷却期内，已跳过自动急救"
 
         if not (sync_ai or sync_gm or sync_f2 or sync_fm or sync_vids):
@@ -1815,6 +3670,8 @@ class AccountSyncManager:
 
             cookies: list[dict[str, Any]] | None = None
             has_profile = os.path.isdir(pdir) and bool(os.listdir(pdir))
+            interactive_fm = bool(interactive_flowmusic_retry) and sync_fm and not is_auto_heal
+            interactive_focus_failed = False
             need_profile_cookies = (
                 sync_f2
                 or sync_fm
@@ -1825,6 +3682,44 @@ class AccountSyncManager:
             temp_proc: subprocess.Popen[Any] | None = None
             headless_port = 0
             vids_editor_url = ""
+            if interactive_fm:
+                try:
+                    prepared = self._prepare_interactive_flowmusic_retry(
+                        key, chrome, pdir, proxy, alive, headed_port
+                    )
+                except Exception as e:
+                    prepared = {
+                        "ok": False,
+                        "port": 0,
+                        "cookies": [],
+                        "focused": False,
+                        "message": f"FlowMusic 重试未能打开对应浏览器: {e}",
+                    }
+                cookies = list(prepared.get("cookies") or [])
+                interactive_focus_failed = not bool(prepared.get("focused"))
+                headed_port = int(prepared.get("port") or headed_port or 0)
+                if headed_port > 0:
+                    alive = True
+                if sync_vids and headed_port > 0:
+                    vids_editor_url = _cdp_find_vids_editor_url(headed_port, auto_create=not self._vids_account_exists(key))
+                if not prepared.get("ok"):
+                    msg = str(prepared.get("message") or FLOWMUSIC_RETRY_LOGIN_HINT)
+                    target_outcomes["flowmusic2api"] = {"ok": False, "outcome": "failed", "message": msg}
+                    results.append(f"FlowMusic2API: {msg}")
+                    all_ok = False
+                    sync_fm = False
+                    if not (sync_ai or sync_gm or sync_f2 or sync_vids):
+                        self._record_result(
+                            key,
+                            "warn",
+                            "；".join(results) if results else msg,
+                            set_cooldown=False,
+                            targets=planned_targets,
+                            is_auto_heal=False,
+                            target_outcomes=target_outcomes,
+                        )
+                        return False, ("；".join(results) if results else msg)
+                need_profile_cookies = bool(sync_f2 or sync_vids or (alive and (sync_ai or sync_gm)))
             if need_profile_cookies:
                 try:
                     if not alive:
@@ -1928,7 +3823,22 @@ class AccountSyncManager:
                             target_outcomes=target_outcomes,
                         )
                         return False, msg
-                    self._emit_event(f"采集 {key} 独立环境 Cookie 失败，将尝试默认 Chrome 回退: {e}", "WARN")
+                    self._emit_event(f"采集 {key} 独立环境 Cookie 失败，已拒绝回落默认账号: {e}", "WARN")
+                    if sync_ai or sync_gm:
+                        msg = f"采集 {key} Cookie 失败: {e}"
+                        for pending_t in planned_targets:
+                            if pending_t not in target_outcomes:
+                                target_outcomes[pending_t] = {"ok": False, "outcome": "failed", "message": msg}
+                        self._record_result(
+                            key,
+                            "err",
+                            msg,
+                            set_cooldown=is_auto_heal,
+                            targets=planned_targets,
+                            is_auto_heal=is_auto_heal,
+                            target_outcomes=target_outcomes,
+                        )
+                        return False, msg
                 finally:
                     if temp_proc is not None:
                         if headless_port > 0:
@@ -1945,7 +3855,7 @@ class AccountSyncManager:
                                 except Exception:
                                     pass
 
-            if sync_fm and not _has_flowmusic_session_cookie(cookies):
+            if sync_fm and not interactive_fm and not _has_flowmusic_session_cookie(cookies):
                 try:
                     headed_cookies = _collect_flowmusic_cookies_headed_offscreen(chrome, pdir, proxy)
                     if _has_flowmusic_session_cookie(headed_cookies):
@@ -1956,13 +3866,13 @@ class AccountSyncManager:
             if sync_ai:
                 ok_ai, msg_ai = self._push_to_aistudio2api(key, cookies, proxy)
                 results.append(msg_ai)
-                target_outcomes["aistudio2api"] = {"ok": bool(ok_ai), "outcome": "synced" if ok_ai else "failed", "message": msg_ai}
+                target_outcomes["aistudio2api"] = {"ok": bool(ok_ai), "outcome": _sync_target_outcome(ok_ai, msg_ai), "message": msg_ai}
                 if not ok_ai:
                     all_ok = False
             if sync_gm:
                 ok_gm, msg_gm = self._push_to_gemini2api(key, cookies, proxy)
                 results.append(msg_gm)
-                target_outcomes["gemini2api"] = {"ok": bool(ok_gm), "outcome": "synced" if ok_gm else "failed", "message": msg_gm}
+                target_outcomes["gemini2api"] = {"ok": bool(ok_gm), "outcome": _sync_target_outcome(ok_gm, msg_gm), "message": msg_gm}
                 if not ok_gm:
                     all_ok = False
             if sync_f2:
@@ -1973,14 +3883,22 @@ class AccountSyncManager:
                     all_ok = False
             if sync_fm:
                 ok_fm, msg_fm = self._push_to_flowmusic2api(key, cookies or [])
+                if interactive_fm and interactive_focus_failed:
+                    msg_fm = f"{msg_fm}；{FLOWMUSIC_RETRY_FOCUS_FAIL_HINT}"
                 results.append(msg_fm)
                 target_outcomes["flowmusic2api"] = {"ok": bool(ok_fm), "outcome": "synced" if ok_fm else "failed", "message": msg_fm}
                 if not ok_fm:
                     all_ok = False
             if sync_vids:
-                ok_vids, msg_vids = self._push_to_vids2api(key, cookies or [], proxy=proxy, editor_url=vids_editor_url)
+                ok_vids, msg_vids = self._push_to_vids2api(
+                    key,
+                    cookies or [],
+                    proxy=proxy,
+                    editor_url=vids_editor_url,
+                    reactivate=False,
+                )
                 results.append(msg_vids)
-                target_outcomes["vids2api"] = {"ok": bool(ok_vids), "outcome": "synced" if ok_vids else "failed", "message": msg_vids}
+                target_outcomes["vids2api"] = {"ok": bool(ok_vids), "outcome": _sync_target_outcome(ok_vids, msg_vids), "message": msg_vids}
                 if not ok_vids:
                     all_ok = False
 
@@ -1999,12 +3917,13 @@ class AccountSyncManager:
                     f"自动续登 {key} ({','.join(planned_targets)}) -> {'成功' if all_ok else '告警'}: {summary[:160]}",
                     "INFO" if all_ok else "WARN",
                 )
+            account_probe.invalidate_tier_capabilities_cache()
             if self.on_after_sync:
                 try:
                     self.on_after_sync()
                 except Exception:
                     pass
-            return all_ok, summary
+            return all_ok, _safe_sync_message(summary, 260)
 
     def _record_result(
         self,
@@ -2023,7 +3942,7 @@ class AccountSyncManager:
             if acc:
                 acc["last_sync_at"] = now
                 acc["last_status"] = status
-                acc["last_message"] = message[:260]
+                acc["last_message"] = _safe_sync_message(message, 260)
                 fail_map = acc.get("heal_failures")
                 if not isinstance(fail_map, dict):
                     fail_map = {}
@@ -2039,21 +3958,39 @@ class AccountSyncManager:
                     for t, info in target_outcomes.items():
                         ok_t = bool(info.get("ok"))
                         outcome_t = str(info.get("outcome") or ("synced" if ok_t else "failed"))
-                        msg_t = str(info.get("message") or "")[:200]
+                        unconfirmed_t = (not ok_t) and outcome_t == "unconfirmed"
+                        msg_t = _safe_sync_message(info.get("message") or "", 200)
                         prev = gw_sync.get(t) if isinstance(gw_sync.get(t), dict) else {}
                         prev_success = int(prev.get("last_success_at") or 0)
+                        pending_task_id = ""
+                        if unconfirmed_t:
+                            pending_task_id = _sanitize_task_id(
+                                self._pending_go_imports.get(self._pending_go_import_key(t, email))
+                                or prev.get("task_id")
+                            )
                         gw_sync[t] = {
-                            "status": "ok" if ok_t else "err",
+                            "status": "ok" if ok_t else ("unconfirmed" if unconfirmed_t else "err"),
                             "outcome": outcome_t,
                             "message": msg_t,
                             "last_sync_at": now,
                             "last_success_at": now if ok_t else prev_success,
                         }
+                        if pending_task_id:
+                            gw_sync[t]["task_id"] = pending_task_id
+                        if unconfirmed_t:
+                            if prev.get("followup_misses"):
+                                gw_sync[t]["followup_misses"] = int(prev.get("followup_misses") or 0)
+                            if prev.get("followup_stale"):
+                                gw_sync[t]["followup_stale"] = True
+                            if prev.get("followup_checked_at"):
+                                gw_sync[t]["followup_checked_at"] = int(prev.get("followup_checked_at") or 0)
                         if ok_t:
                             fail_map.pop(t, None)
                             paused_set.discard(t)
                             if not is_auto_heal:
                                 cd_map.pop(t, None)
+                        elif unconfirmed_t:
+                            pass
                         elif is_auto_heal:
                             cnt = int(fail_map.get(t) or 0) + 1
                             fail_map[t] = cnt
@@ -2063,7 +4000,8 @@ class AccountSyncManager:
 
                     if set_cooldown:
                         for t, info in target_outcomes.items():
-                            if bool(info.get("ok")):
+                            outcome_t = str(info.get("outcome") or "")
+                            if bool(info.get("ok")) or outcome_t == "unconfirmed":
                                 backoff = AUTO_HEAL_COOLDOWN_SEC
                             else:
                                 cnt = max(1, int(fail_map.get(t) or 1))
@@ -2081,7 +4019,7 @@ class AccountSyncManager:
                             gw_sync[t] = {
                                 "status": "ok" if ok_t else "err",
                                 "outcome": "synced" if ok_t else "failed",
-                                "message": message[:200],
+                                "message": _safe_sync_message(message, 200),
                                 "last_sync_at": now,
                                 "last_success_at": now if ok_t else prev_success,
                             }
@@ -2129,7 +4067,7 @@ class AccountSyncManager:
 
     def sync_all_accounts(self) -> tuple[bool, str]:
         """手动一键串行错峰同步所有已建独立环境的账号（防风控串行，账号间随机间隔 5~10 秒）。"""
-        if self._healing:
+        if self._healing or self._heal_scheduled or self._manual_ops:
             return False, "已有批量同步或自动续登任务正在进行中，请稍候"
         targets: list[str] = []
         with self._lock:
@@ -2146,7 +4084,7 @@ class AccountSyncManager:
                 for idx, em in enumerate(targets):
                     if idx > 0:
                         time.sleep(random.uniform(5.0, 10.0))
-                    self.sync_account(em, is_auto_heal=False)
+                    self.sync_account(em, is_auto_heal=False, allow_during_batch=True)
             finally:
                 self._healing = False
 
@@ -2159,15 +4097,20 @@ class AccountSyncManager:
         flowmusic_bad: bool = False,
         bad_emails_by_service: dict[str, list[str]] | None = None,
     ) -> None:
-        """按需防风控急救：仅当对应网关异常、账号已建 Profile 且对应网关不在冷却期内时，后台串行错峰定向续签。"""
-        bad_map = {
-            sid: {str(e).strip().lower() for e in (ems or []) if str(e).strip()}
+        """按需防风控急救：只处理有证据的具体账号和产品；warn 且 bad_emails 为空时不全量重试。"""
+        del flow2api_bad, flowmusic_bad  # 网关整体 warn/err 不再作为全量重试依据
+        self._schedule_pending_go_import_followup()
+        raw_map = {
+            sid: [str(e).strip().lower() for e in (ems or []) if str(e).strip()]
             for sid, ems in (bad_emails_by_service or {}).items()
         }
-        has_any_bad = flow2api_bad or flowmusic_bad or any(bool(v) for v in bad_map.values())
-        if not has_any_bad:
+        bad_map = {
+            sid: self._filter_heal_emails(sid, ems)
+            for sid, ems in raw_map.items()
+        }
+        if not any(bool(v) for v in bad_map.values()):
             return
-        if self._healing:
+        if self._healing or self._heal_scheduled or self._manual_ops:
             return
         now = time.time()
         candidates: list[tuple[str, set[str]]] = []
@@ -2187,18 +4130,15 @@ class AccountSyncManager:
                 gm_bad_set = bad_map.get("gemini2api") or set()
                 vids_bad_set = bad_map.get("vids2api") or set()
 
-                if has_profile and acc.get("sync_flow2api", True) and "flow2api" not in paused_targets:
-                    if (em in f2_bad_set) or (flow2api_bad and not f2_bad_set):
-                        if self._get_target_cooldown_until(acc, "flow2api") <= now:
-                            targets.add("flow2api")
+                if has_profile and acc.get("sync_flow2api", True) and em in f2_bad_set and "flow2api" not in paused_targets:
+                    if self._get_target_cooldown_until(acc, "flow2api") <= now:
+                        targets.add("flow2api")
                 if has_profile and acc.get("sync_vids2api", True) and em in vids_bad_set and "vids2api" not in paused_targets:
                     if self._get_target_cooldown_until(acc, "vids2api") <= now:
                         targets.add("vids2api")
-                if acc.get("sync_flowmusic2api", True) and "flowmusic2api" not in paused_targets:
-                    # FlowMusic2API 优先走后台协议刷新，即使未建 Profile 也可尝试协议续签；
-                    # 兼容旧单测：仅在未传 bad_emails_by_service 且走旧标志触发时仍要求 has_profile
-                    fm_eligible = has_profile or (em in fm_bad_set)
-                    if fm_eligible and ((em in fm_bad_set) or (flowmusic_bad and not fm_bad_set)):
+                if acc.get("sync_flowmusic2api", True) and em in fm_bad_set and "flowmusic2api" not in paused_targets:
+                    # FlowMusic2API 优先走后台协议刷新，即使未建 Profile 也可尝试协议续签
+                    if has_profile or em in fm_bad_set:
                         if self._get_target_cooldown_until(acc, "flowmusic2api") <= now:
                             targets.add("flowmusic2api")
                 if acc.get("sync_aistudio2api", True) and em in ai_bad_set and "aistudio2api" not in paused_targets:
@@ -2215,19 +4155,28 @@ class AccountSyncManager:
 
         plan_desc = ", ".join(f"{em}({'+'.join(sorted(ts))})" for em, ts in candidates)
         self._emit_event(f"触发后台定向自动续登：{plan_desc}", "INFO")
+        self._heal_scheduled = True
 
         def _worker() -> None:
             self._healing = True
+            self._heal_scheduled = False
             try:
-                for idx, (em, targets) in enumerate(candidates):
-                    if idx > 0:
+                ran = 0
+                for em, targets in candidates:
+                    live_targets = {t for t in targets if self._target_still_needs_auto_heal(em, t)}
+                    if not live_targets:
+                        self._emit_event(f"{em} 排队后复查已恢复或不可自动续登，已跳过 ({'+'.join(sorted(targets))})", "INFO")
+                        continue
+                    if ran > 0:
                         time.sleep(random.uniform(15.0, 30.0))
+                    ran += 1
                     try:
-                        self.sync_account(em, is_auto_heal=True, only_targets=targets)
+                        self.sync_account(em, is_auto_heal=True, only_targets=live_targets)
                     except TypeError:
                         # 兼容单元测试中 mock sync_account(em, is_auto_heal=...) 未声明 only_targets 参数的情况
                         self.sync_account(em, is_auto_heal=True)
             finally:
                 self._healing = False
+                self._heal_scheduled = False
 
         threading.Thread(target=_worker, name="account-auto-heal", daemon=True).start()

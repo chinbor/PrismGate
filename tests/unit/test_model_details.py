@@ -131,14 +131,14 @@ async function main() {
         default_duration: '5',
         min_images: 0,
         max_images: 4,
-        supports_first_last_frame: true,
+        supports_first_last_frame: false,
         supports_negative_prompt: true,
         supports_resolution: true,
       },
     };
     const d1 = api.extractModelDetails(vidsVideo, [vidsVideo]);
     assert(!d1.useCase.isUnknown && d1.useCase.text.includes('3~15 秒'), 'useCase populated');
-    assert(!d1.refImages.isUnknown && d1.refImages.text.includes('0~4 张') && d1.refImages.text.includes('首尾帧'), 'refImages populated');
+    assert(!d1.refImages.isUnknown && d1.refImages.text.includes('0~4 张') && !d1.refImages.text.includes('首尾帧'), 'refImages populated');
     assert(!d1.duration.isUnknown && d1.duration.text.includes('15秒') && d1.duration.text.includes('默认 5秒'), 'duration populated');
     assert(!d1.cost.isUnknown && d1.cost.type === 'account_quota' && d1.cost.label.includes('Vids'), 'cost populated');
     assert(!d1.lastTested.isUnknown && d1.lastTested.status === 'passed' && d1.lastTested.checkedAt.length === 19, 'lastTested formatted');
@@ -544,7 +544,17 @@ class ModelCatalogMetadataTests(unittest.TestCase):
         self.assertEqual(vids_vid["supported_params"]["endpoint"], "/v1/videos")
         self.assertEqual(vids_vid["supported_params"]["durations"], ["3", "5", "8", "10", "15"])
         self.assertEqual(vids_vid["supported_params"]["default_duration"], "5")
-        self.assertTrue(vids_vid["supported_params"]["supports_first_last_frame"])
+        self.assertFalse(vids_vid["supported_params"]["supports_first_last_frame"])
+        flow_i2v = model_catalog.classify_model_meta("flow2api", "veo-3.1-lite-i2v-4s-landscape")
+        self.assertTrue(flow_i2v["supported_params"]["supports_first_last_frame"])
+        flow_interp_lite = model_catalog.classify_model_meta("flow2api", "veo-3.1-interpolation-lite-landscape")
+        self.assertTrue(flow_interp_lite["supported_params"]["supports_first_last_frame"])
+        flow_interp_bare = model_catalog.classify_model_meta("flow2api", "veo-3.1-interpolation")  # gitleaks:allow
+        self.assertFalse(flow_interp_bare["supported_params"]["supports_first_last_frame"])
+        omni_vid = model_catalog.classify_model_meta("aistudio2api", "gemini-omni-video")
+        self.assertFalse(omni_vid["supported_params"]["supports_first_last_frame"])
+        grok_vid = model_catalog.classify_model_meta("grok2api", "Web/grok-imagine-video")
+        self.assertFalse(grok_vid["supported_params"]["supports_first_last_frame"])
 
         muse_vid = model_catalog.classify_model_meta("muse2api", "muse-video-2.0")
         self.assertEqual(muse_vid["supported_params"]["durations"], [])

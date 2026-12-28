@@ -7,6 +7,8 @@
   "auto_update_check_hours": 24,
   "require_v1_auth": true,
   "v1_api_key": "",
+  "v1_cors_allowed_origins": [],
+  "v1_public_base_url": "",
   "v1_max_concurrent": 4,
   "admin_auth": {
     "username": "admin",
