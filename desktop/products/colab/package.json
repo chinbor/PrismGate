@@ -1,0 +1,8 @@
+{
+  "name": "@prismgate/plugin-colab",
+  "version": "1.0.0",
+  "private": true,
+  "prismGate": {
+    "manifest": "prism-plugin.json"
+  }
+}

@@ -36,7 +36,6 @@ async function api(action: string, args: any = {}) {
 const pages = [
   ['overview', '概览', 16],
   ['plugins', '插件', 0],
-  ['market', '插件市场', 13],
   ['route', '路由策略', 4],
   ['tasks', '任务与作品', 2],
   ['usage', '用量统计', 14],
@@ -128,8 +127,7 @@ function App() {
   const isHttpExt = ext?.current?.runtime?.type === 'openai-http';
   const target = isHttpExt ? ext.current : p || products.find((x) => x.id === ext?.current.adapter);
   const logo = (x: any, boxed = true) => {
-    const idx = products.indexOf(x);
-    if (idx >= 0) return <Logo i={idx} boxed={boxed} />;
+    if (x?.id) return <Logo id={x.id} boxed={boxed} />;
     return (
       <span className="logo-box text-accent-bright">
         <Icon i={0} size={18} />
@@ -177,7 +175,7 @@ function App() {
   useEffect(
     () =>
       window.gate.navigate((id) => {
-        if (id === 'tasks') setPage(4);
+        if (id === 'tasks') setPage(3);
         else if (products.some((item) => item.id === id)) setPage(1, id, true);
       }),
     [products],
@@ -313,6 +311,7 @@ function App() {
     power: '服务指令已发送',
     powerAll: '批量服务指令已发送',
     sync: '账号同步已完成',
+    submitCode: 'Colab 账号授权成功',
     toggleAccount: '账号状态已更新',
     removeAccount: '账号已移除',
     cancel: '已请求停止本地任务',
@@ -330,6 +329,7 @@ function App() {
       if (action === 'install' || action === 'uninstall') setPage(1);
       else refresh((x) => x + 1);
       if ((action === 'login' || action === 'poll') && !isHttpExt) {
+        setSecretInput('');
         I({ ...d, id: args.id, sid: d.status === 'pending' ? d.sid || args.sid : undefined });
         M('登录进度');
       } else if (action === 'login' && isHttpExt) {
@@ -587,10 +587,10 @@ function App() {
                     <small>OpenAI 兼容接口 · 仅监听 127.0.0.1 · 子密钥鉴权</small>
                   </div>
                   <div className="r">
-                    <Button size="sm" onClick={() => setPage(6)}>
+                    <Button size="sm" onClick={() => setPage(5)}>
                       管理子密钥
                     </Button>
-                    <Button size="sm" onClick={() => setPage(3)}>
+                    <Button size="sm" onClick={() => setPage(2)}>
                       路由策略
                     </Button>
                   </div>
@@ -610,12 +610,10 @@ function App() {
           </>
         );
       case 'plugins':
-        return list;
-      case 'market':
         return (
           <>
             <Tabs
-              items={['内置产品', '社区清单', 'GitHub 发现']}
+              items={['已安装', '社区清单', 'GitHub 发现']}
               index={tab}
               on={(n) => {
                 T(n);
@@ -623,38 +621,37 @@ function App() {
               }}
             />
             {tab === 0 ? (
-              <>
-                <div className="pad">
-                  <div
-                    role="button"
-                    tabIndex={0}
-                    className="panel r split wrap cursor-pointer hover:bg-hover transition-colors duration-150"
-                    onClick={() => preview('example')}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter' || e.key === ' ') {
-                        e.preventDefault();
-                        preview('example');
-                      }
-                    }}
-                  >
-                    <div className="r gap-3">
-                      {logo(products[0])}
-                      <div>
-                        <div className="r gap-2">
-                          <b className="text-ink">Flow 视频 · 离线示例</b>
-                          <Tag accent>随包示例</Tag>
-                        </div>
-                        <small>演示声明式能力裁剪插件包，安装后不影响内置账号与网关</small>
-                      </div>
-                    </div>
-                    <span className="btn sm">预览</span>
-                  </div>
-                </div>
-                {searchBar('搜索插件')}
-                {productSections}
-              </>
+              list
             ) : (
               <>
+                {tab === 1 && (
+                  <div className="pad">
+                    <div
+                      role="button"
+                      tabIndex={0}
+                      className="panel r split wrap cursor-pointer hover:bg-hover transition-colors duration-150"
+                      onClick={() => preview('example')}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          preview('example');
+                        }
+                      }}
+                    >
+                      <div className="r gap-3">
+                        {logo(products[0])}
+                        <div>
+                          <div className="r gap-2">
+                            <b className="text-ink">Flow 视频 · 离线示例</b>
+                            <Tag accent>随包示例</Tag>
+                          </div>
+                          <small>演示声明式能力裁剪插件包，安装后不影响内置账号与网关</small>
+                        </div>
+                      </div>
+                      <span className="btn sm">预览</span>
+                    </div>
+                  </div>
+                )}
                 <Toolbar>
                   <SearchBox value={q} placeholder="按来源搜索" onChange={Q} />
                   <span className="fill muted text-xs">
@@ -803,7 +800,7 @@ function App() {
                   size="sm"
                   onClick={() => {
                     R(target.id + '/' + x.id);
-                    setPage(3);
+                    setPage(2);
                   }}
                 >
                   路由预检
@@ -1308,7 +1305,7 @@ function App() {
         {pages.map((_, i) => (
           <React.Fragment key={i}>
             {i === 0 && <div className="caption">工作区</div>}
-            {i === 5 && (
+            {i === 4 && (
               <>
                 <div className="fill" />
                 <div className="caption">管理</div>
@@ -1379,7 +1376,7 @@ function App() {
               </div>
             </div>
             {mode === 'plugins' && <Button onClick={() => M('选择产品')}>添加账号</Button>}
-            {['plugins', 'market'].includes(mode) && (
+            {mode === 'plugins' && (
               <Button variant="primary" onClick={() => install()}>
                 <Icon i={5} size={14} />
                 安装插件
@@ -1661,14 +1658,41 @@ function App() {
             </>
           ) : modal === '登录进度' ? (
             <>
-              <p className="text-ink">{tr(info.status)}</p>
+              <p className="text-ink">{info.message || tr(info.status)}</p>
+              {info.url && (
+                <div className="code-bar">
+                  <code className="fill">{info.url}</code>
+                  <Button size="sm" variant="ghost" onClick={() => copyText(info.url, '授权链接已复制')}>
+                    复制
+                  </Button>
+                </div>
+              )}
+              {info.status === 'pending_code' && (
+                <Field
+                  label="OAuth 授权码"
+                  value={secretInput}
+                  onChange={(e) => setSecretInput(e.target.value)}
+                  placeholder="完成浏览器授权后粘贴授权码"
+                />
+              )}
               <div className="dialog-footer">
                 {info.sid && (
                   <Button onClick={() => mutate('poll', { product: target.id, sid: info.sid })}>
                     检查登录结果
                   </Button>
                 )}
-                {target.family === 'Google' && (
+                {info.status === 'pending_code' && (
+                  <Button
+                    variant="primary"
+                    disabled={!secretInput.trim() || loading}
+                    onClick={() =>
+                      mutate('submitCode', { product: target.id, id: info.id, code: secretInput.trim() })
+                    }
+                  >
+                    提交授权码
+                  </Button>
+                )}
+                {target.family === 'Google' && target.id !== 'colab' && (
                   <Button variant="primary" onClick={() => mutate('sync', { product: target.id, id: info.id })}>
                     已登录，同步到 {target.name}
                   </Button>

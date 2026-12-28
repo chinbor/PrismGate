@@ -1,5 +1,5 @@
 import React, { useRef, useEffect } from 'react';
-import { icons, paths } from './icons.js';
+import { iconById, icons, paths } from './icons.js';
 export function Icon({ i, size = 15 }: { i: number; size?: number }) {
   return (
     <svg width={size} height={size} viewBox="0 0 24 24">
@@ -14,14 +14,15 @@ export function Icon({ i, size = 15 }: { i: number; size?: number }) {
     </svg>
   );
 }
-export function Logo({ i, size = 20, boxed = true }: { i: number; size?: number; boxed?: boolean }) {
+export function Logo({ i, id, size = 20, boxed = true }: { i?: number; id?: string; size?: number; boxed?: boolean }) {
+  const html = (id && iconById[id]) || (typeof i === 'number' ? icons[i] : '') || '';
   const svg = (
     <svg
       width={size}
       height={size}
       viewBox="0 0 48 48"
       fill="currentColor"
-      dangerouslySetInnerHTML={{ __html: icons[i] || '' }}
+      dangerouslySetInnerHTML={{ __html: html }}
     />
   );
   return boxed ? <span className="logo-box">{svg}</span> : svg;

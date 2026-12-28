@@ -34,8 +34,8 @@ try {
     return result.data;
   };
   const catalog = await rpc('catalog');
-  assert.equal(catalog.products.length, 7);
-  assert.equal((await rpc('status')).length, 7);
+  assert.equal(catalog.products.length, 8);
+  assert.equal((await rpc('status')).length, 8);
   assert.deepEqual(await rpc('tasks'), []);
   assert(catalog.apiPort);
   const url = 'http://127.0.0.1:' + catalog.apiPort + '/v1/models';

@@ -5,7 +5,7 @@ import { list } from 'tar';
 import { gunzipSync } from 'node:zlib';
 
 const root = path.resolve(__dirname, '..');
-const preferredOrder = ['flow', 'flowmusic', 'aistudio', 'gemini', 'vids', 'grok', 'muse'];
+const preferredOrder = ['flow', 'flowmusic', 'aistudio', 'gemini', 'vids', 'colab', 'grok', 'muse'];
 const allowedCapabilities = ['text', 'image', 'video', 'music', 'speech', 'audio', 'web', 'build'];
 
 export function pair(dir: string) {

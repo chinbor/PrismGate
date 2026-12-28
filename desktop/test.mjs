@@ -38,7 +38,7 @@ test('桌面隔离、交互、关窗重连与持久化', async () => {
       403,
     );
     const call = (action, args = {}) => page.evaluate(([a, b]) => window.gate.call(a, b), [action, args]);
-    assert.equal((await call('catalog')).data.products.length, 7);
+    assert.equal((await call('catalog')).data.products.length, 8);
     const click = (t) => page.getByText(t, { exact: true }).first().click();
     await page.screenshot({ path: join(tmpdir(), 'prismgate-next-check.png') });
     for (const [width, height] of [
@@ -57,7 +57,6 @@ test('桌面隔离、交互、关窗重连与持久化', async () => {
         '用量统计',
         'API 接入',
         '设置',
-        '插件市场',
       ]) {
         await page.locator('aside .menu').filter({ hasText: t }).first().click();
         await page.waitForFunction(() => !document.body.textContent.includes('正在读取本机数据'));
@@ -145,10 +144,12 @@ test('桌面隔离、交互、关窗重连与持久化', async () => {
     assert.equal((await fetch(base + 'models', { headers })).status, 401);
     assert.equal(await rpc('deleteGroup', { name: 'demo' }), true);
     assert.ok((await call('route', { model: 'group/demo' })).error);
+    await page.locator('aside .menu').filter({ hasText: '插件' }).first().click();
     await click('安装插件');
     await page.locator('dialog[open]').waitFor();
     await page.keyboard.press('Escape');
     await page.locator('dialog[open]').waitFor({ state: 'hidden' });
+    await click('社区清单');
     await click('Flow 视频 · 离线示例');
     await page.locator('button').filter({ hasText: '确认安装' }).click();
     await page.getByText('Flow 视频 · 1.0.0').waitFor();

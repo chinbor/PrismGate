@@ -14,6 +14,11 @@ worker.model_catalog.list_service_models = lambda sid, *_: {
     "models": [{"id": "fixture" * 30 if sid == "flow2api" else "vid", "category": "video"}]
 }
 worker.accounts = lambda sid, *args: [] if sid == "flow2api" else [{"id": "fixture", "label": "test", "status": "ok", "enabled": True}]
+worker.colab_status = lambda: {
+    "id": "colab",
+    "running": False,
+    "account": {"total": 1, "ready": 1, "warn": 0, "disabled": 0, "state": "ok", "summary": "1/1 可用"},
+}
 worker.engine.proxy_chat_completions = lambda body, *_: (
     {"stream_iter": lambda: iter([b"data: [DONE]\n\n"])}
     if body.get("stream") else {"status": 200, "body": {"model": body["model"]}}

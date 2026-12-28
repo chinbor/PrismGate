@@ -1,4 +1,4 @@
-import { copyFileSync, cpSync, mkdirSync, writeFileSync } from 'node:fs';
+import { copyFileSync, cpSync, mkdirSync, readdirSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 
 // 只带入构建产物和内置清单，不复制工作区的运行数据或第三方插件。
@@ -38,7 +38,9 @@ for (const file of [
 ]) {
   copyFileSync(join(desktop, file), join(dest, 'desktop', file));
 }
-for (const id of ['flow', 'flowmusic', 'vids', 'aistudio', 'gemini', 'grok', 'muse']) {
+for (const entry of readdirSync(join(desktop, 'products'), { withFileTypes: true })) {
+  if (!entry.isDirectory()) continue;
+  const id = entry.name;
   mkdirSync(join(dest, 'desktop/products', id));
   for (const file of ['package.json', 'prism-plugin.json'])
     copyFileSync(join(desktop, 'products', id, file), join(dest, 'desktop/products', id, file));

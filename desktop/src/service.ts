@@ -269,6 +269,7 @@ async function run(action: string, a: any) {
     case 'powerAll':
     case 'sync':
     case 'poll':
+    case 'submitCode':
     case 'logs':
     case 'backups':
     case 'createBackup':
