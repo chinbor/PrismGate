@@ -41,11 +41,11 @@ class RecoveryTests(unittest.TestCase):
                 self.info[key] = dict(threadId="target", archived=False, pendingRequestCount=0, activeRunId=None)[key]
         self.assertEqual(self.run_cli.call_count, 4)
 
-    def test_offline_snapshot_once_and_reconnect(self):
-        self.run_cli.side_effect = [OSError(), Mock(stdout=b'{"items":[]}'), OSError()]
+    def test_offline_no_snapshot_and_reconnect(self):
+        self.run_cli.side_effect = [OSError(), OSError()]
         self.assertEqual(self.call(), "offline")
         self.assertEqual(self.call(60), "offline")
-        self.assertEqual(json.loads(next(self.root.glob("radar-offline*")).read_bytes()), {"items":[]})
+        self.assertEqual(list(self.root.iterdir()), [])
         self.assertFalse((self.root / "radar-daily.sqlite3").exists())
         self.run_cli.side_effect = None
         self.assertEqual(self.call(120), "sent")
