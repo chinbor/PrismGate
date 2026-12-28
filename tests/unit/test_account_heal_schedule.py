@@ -124,31 +124,21 @@ class AccountHealScheduleTests(unittest.TestCase):
         self._write_vids_db([
             ("a@example.test", 1, "session_error", 10, 10, 10, "HTTP 401"),
         ])
-        started = threading.Event()
-        release = threading.Event()
-        calls: list[str] = []
-        orig_recheck = self.mgr._target_still_needs_auto_heal
-        first = {"done": False}
-
-        def gated_recheck(email: str, service_id: str) -> bool:
-            if not first["done"]:
-                first["done"] = True
-                started.set()
-                release.wait(timeout=2.0)
-            return orig_recheck(email, service_id)
-
-        def fake_sync(em: str, is_auto_heal: bool = False, only_targets=None, **_kw):
-            calls.append(em)
-            return True, "ok"
-
+        # 第一次检查在调用线程同步执行。仅暂停已入队的工作线程，
+        # 让数据库在初筛与实际复查之间恢复，不依赖线程调度或 sleep。
         with (
-            patch.object(self.mgr, "_target_still_needs_auto_heal", side_effect=gated_recheck),
-            patch.object(self.mgr, "sync_account", side_effect=fake_sync),
+            patch.object(self.mgr, "sync_account") as sync,
+            patch.object(self.mgr, "_target_still_needs_auto_heal",
+                         wraps=self.mgr._target_still_needs_auto_heal) as recheck,
         ):
-            self.mgr.trigger_auto_heal_if_needed(
-                bad_emails_by_service={"vids2api": ["a@example.test"]},
-            )
-            self.assertTrue(started.wait(timeout=2.0))
+            with patch.object(account_sync, "threading") as threads:
+                self.mgr.trigger_auto_heal_if_needed(
+                    bad_emails_by_service={"vids2api": ["a@example.test"]},
+                )
+                threads.Thread.return_value.start.assert_called_once_with()
+                worker = threads.Thread.call_args.kwargs["target"]
+            recheck.assert_called_once_with("a@example.test", "vids2api")
+            recheck.reset_mock()
             db = os.path.join(self.ws, "gateways", "Vids2API", "data", "vids2api.db")
             conn = sqlite3.connect(db)
             try:
@@ -156,9 +146,9 @@ class AccountHealScheduleTests(unittest.TestCase):
                 conn.commit()
             finally:
                 conn.close()
-            release.set()
-            time.sleep(0.4)
-        self.assertEqual(calls, [])
+            worker()
+            recheck.assert_called_once_with("a@example.test", "vids2api")
+            sync.assert_not_called()
 
     def test_manual_and_scheduled_are_mutex(self) -> None:
         self.mgr._healing = True
