@@ -72,7 +72,7 @@ jobs:
         run: |
           $ErrorActionPreference = "Stop"
           $PSNativeCommandUseErrorActionPreference = $true
-          $revision = "af8df1b3970e028c197470de82f63bc15822fea9"
+          $revision = "e1e9ae6f3f6c5f14c89428490ef41c7a75249228"
           $work = Join-Path $env:RUNNER_TEMP ("aistudio-" + [guid]::NewGuid().ToString("N"))
           $src = Join-Path $work "src"
           $outDir = if ($env:GATEWAY_BIN_DIR) { $env:GATEWAY_BIN_DIR } else { Join-Path $PWD "release_bundle/go-gateways" }
@@ -118,7 +118,7 @@ jobs:
           Pop-Location
           Push-Location $src
           if (!(Test-Path "internal/webui/dist/index.html")) { throw "Missing AIStudio2API web build" }
-          go build -mod=readonly -buildvcs=true -trimpath -tags desktop,production -ldflags "-s -w -H windowsgui" -o $output ./cmd/aistudio2api
+          go build -mod=readonly -buildvcs=true -trimpath -tags desktop,production -ldflags "-s -w -H windowsgui -X github.com/Mag1cFall/AIStudio2API/internal/app.version=v0.4.3" -o $output ./cmd/aistudio2api
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $metadata = go version -m $output
           if (!($metadata -match "vcs.revision=$revision$")) { throw "Unexpected AIStudio2API binary revision" }
@@ -315,6 +315,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -m tests.e2e.windows_archive $zipName --first-boot
           if ($LASTEXITCODE) { throw 'Windows archive validation failed' }
+          python -m tests.integration.aistudio_candidate $zipName (Join-Path $binDir "aistudio2api.exe")
+          if ($LASTEXITCODE -ne 0) { throw "AIStudio package verification failed" }
           python -m tests.integration.grok_package_check $zipName
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -m tests.integration.portable_firstboot_check --zip $zipName --mode no-window

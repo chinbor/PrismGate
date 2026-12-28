@@ -214,7 +214,7 @@ class GrokBuildRefreshUiE2ETests(unittest.TestCase):
             # 未触发任何刷新动作且资源版本为 ps8
             refresh_posts = [p for p, _ in self.state.posts if p == "/api/grok-accounts/refresh"]
             self.assertEqual(refresh_posts, [])
-            self.assertEqual(self.state.asset_queries.get("/access.js"), "v=20261226ps9")
+            self.assertEqual(self.state.asset_queries.get("/access.js"), "v=20261228muse1")
         finally:
             ctx.close()
 

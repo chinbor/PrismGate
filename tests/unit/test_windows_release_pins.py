@@ -66,10 +66,10 @@ class WindowsReleasePinTests(unittest.TestCase):
     def test_radar_pins_match_windows_build_script(self):
         sources = {item["id"]: item for item in json.loads(_read("config/radar-sources.json"))["upstream_repos"]}
         script = _read("scripts/build-windows-go-gateways.ps1")
-        self.assertTrue(sources["aistudio2api"]["synced_sha"].startswith("af8df1b"))
+        self.assertTrue(sources["aistudio2api"]["synced_sha"].startswith("e1e9ae6f"))
         self.assertTrue(sources["flowmusic2api"]["synced_sha"].startswith("5cbfe19"))
         self.assertTrue(sources["gemini2api"]["synced_sha"].startswith("6d24335"))
-        self.assertIn("af8df1b3970e028c197470de82f63bc15822fea9", script)
+        self.assertIn("e1e9ae6f3f6c5f14c89428490ef41c7a75249228", script)
         self.assertIn("5cbfe19dcc04e8d8f4dd21871581ab8b49de69ba", script)
         self.assertIn("6d24335cb1a4a56612179e9b01f2b73425b8b1e0", script)
         self.assertIn("prism-wingw-", script)

@@ -81,12 +81,12 @@ class ColabClientInstallIsolationTests(unittest.TestCase):
             "core.colab_client.subprocess.run"
         ) as run, mock.patch("sys.executable", str(self.flow_py)), mock.patch("sys.frozen", False, create=True):
             ok, msg = client.install_cli()
+            self.assertEqual(client._cli_cmd(), [])
         self.assertFalse(ok)
         self.assertIn("已拒绝向 Flow2API", msg)
         self.assertIn(".venv", msg)
         self.assertIn("便携包", msg)
         run.assert_not_called()
-        self.assertEqual(client._cli_cmd(), [])
 
     def test_existing_manager_cli_is_reused_without_reinstall(self):
         manager_cli = self.manager / ".venv" / "Scripts" / "colab.exe"
