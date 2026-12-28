@@ -36,7 +36,7 @@ from scripts.windows_portable_bundle import (  # noqa: E402
     check_zip,
 )
 
-MANAGER_PORT = 18999
+MANAGER_PORT = 18998
 GATEWAY_PORTS = (2048, 8007, 8008, 8009, 8010, 8687, 18610)
 ALL_PORTS = (MANAGER_PORT,) + GATEWAY_PORTS
 GATEWAY_IDS = (
@@ -48,8 +48,6 @@ GATEWAY_IDS = (
     "muse2api",
     "grok2api",
 )
-PS8_MARK = "20261226ps9"
-UI_ASSETS = ("/style.css", "/app.js", "/nav.js", "/access.js")
 START_TIMEOUT_SEC = 45
 STOP_TIMEOUT_SEC = 15
 LOG_TAIL_CHARS = 2000
@@ -485,31 +483,23 @@ def wait_owned_listener(job: JobObject, extract_root: Path, start_pid: int, time
             time.sleep(0.4)
             continue
         if not pid:
-            last_error = "18999 尚未监听"
+            last_error = "18998 尚未监听"
             time.sleep(0.4)
             continue
         job_pids = set(job.pids())
         if pid not in job_pids and start_pid not in job_pids:
-            raise FirstbootError(f"18999 监听进程不属于本次 Job: {pid}")
+            raise FirstbootError(f"18998 监听进程不属于本次 Job: {pid}")
         if pid not in job_pids:
-            raise FirstbootError(f"18999 监听进程不在本次进程树: {pid}")
+            raise FirstbootError(f"18998 监听进程不在本次进程树: {pid}")
         return pid
     raise FirstbootError(f"管理器监听等待超时: {last_error}")
 
 
-def assert_local_and_ps8() -> None:
-    status, body, _headers = http_get("/")
-    if status != 200:
-        raise FirstbootError(f"控制台首页 HTTP {status}")
-    text = body.decode("utf-8", "replace")
-    if "PrismGate" not in text:
-        raise FirstbootError("控制台首页缺少 PrismGate")
-    if PS8_MARK not in text:
-        raise FirstbootError("控制台首页缺少 ps8 资源版本")
-    for asset in UI_ASSETS:
-        asset_status, asset_body, _ = http_get(f"{asset}?v={PS8_MARK}")
-        if asset_status != 200 or not asset_body:
-            raise FirstbootError(f"ps8 资源不可用: {asset}")
+def assert_local_api_auth() -> None:
+    # 新版不再提供旧管理页，模型接口必须拒绝无密钥请求。
+    status, _, _ = http_get("/v1/models")
+    if status != 401:
+        raise FirstbootError(f"本机模型接口未拒绝匿名请求: {status}")
 
 
 def assert_gateways_not_started(extract_root: Path) -> None:
@@ -533,6 +523,9 @@ def assert_data_stays_local(extract_root: Path) -> None:
     settings = extract_root / "data" / "settings.json"
     if not settings.is_file():
         raise FirstbootError("首次启动未在解压目录写入 data/settings.json")
+    service = extract_root / "data/desktop/service"
+    if not all((service / f).is_file() for f in ("gate.sqlite", "tasks.db", "runtime.json")):
+        raise FirstbootError("便携版未在解压目录建立独立服务数据")
     appdata = Path(os.environ.get("APPDATA", "")) / "PrismGate"
     if appdata.exists():
         raise FirstbootError(f"首次启动写入了用户目录: {appdata}")
@@ -624,7 +617,7 @@ def run_firstboot(archive: Path, *, mode: str = "no-window") -> dict[str, object
                 "无窗口模式出现了桌面窗口: "
                 + diagnostic_summary(stage="window_check", category="unexpected_window", stdout_bytes=len(titles))
             )
-        assert_local_and_ps8()
+        assert_local_api_auth()
         assert_gateways_not_started(extract_root)
         assert_data_stays_local(extract_root)
         report.update(
@@ -632,7 +625,7 @@ def run_firstboot(archive: Path, *, mode: str = "no-window") -> dict[str, object
                 "start_pid": proc.pid,
                 "listen_pid": owned,
                 "local_ok": True,
-                "ps8_ok": True,
+                "api_auth_ok": True,
                 "gateways_started": False,
                 "window_titles": titles,
             }

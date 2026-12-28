@@ -26,7 +26,7 @@ PY = sys.executable
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from core.manager_exit import ManagerExitController
+from tests.compat.manager_exit import ManagerExitController
 from core.settings_store import atomic_write_json
 
 
@@ -245,7 +245,7 @@ class FakeTray:
 
 def _child_app_settings(tmp: Path, port: int, ready: Path, exit_cmd: Path) -> None:
     """用真实 app 处理器与临时 settings.json 验证慢写不被 os._exit 截断。"""
-    import app
+    from tests.compat import http_host as app
     from unittest.mock import patch
 
     from core.settings_store import SettingsStore, manager_settings_defaults

@@ -180,12 +180,6 @@ class AccountHealStabilityTests(unittest.TestCase):
         self.assertEqual(acc_b2.get("last_status"), "ok")
         self.assertEqual(((acc_b2.get("gateway_sync") or {}).get("flow2api") or {}).get("message"), "peer healthy")
 
-    def test_proxy_probe_treats_closed_loopback_as_unreachable(self) -> None:
-        import app as gm_app
-
-        self.assertFalse(gm_app._is_proxy_reachable("http://127.0.0.1:1", timeout=0.2))
-        self.assertTrue(gm_app._is_proxy_reachable(""))
-
 
 if __name__ == "__main__":
     unittest.main()

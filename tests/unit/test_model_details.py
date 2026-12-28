@@ -569,44 +569,6 @@ class ModelCatalogMetadataTests(unittest.TestCase):
         self.assertEqual(asr_meta["supported_params"]["endpoint"], "/v1/audio/transcriptions")
 
 
-class ModelDetailsJsBehaviorTests(unittest.TestCase):
-    def test_model_details_js_syntax_and_behavior(self):
-        chk = subprocess.run(
-            ["node", "--check", str(UI_DIR / "model_details.js")],
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            timeout=15,
-            check=False,
-        )
-        self.assertEqual(chk.returncode, 0, msg=f"model_details.js 语法检查失败:\n{chk.stderr}")
-
-        proc = subprocess.run(
-            ["node", "-e", NODE_UNIT_HARNESS, str(UI_DIR / "model_details.js")],
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            timeout=20,
-            check=False,
-        )
-        self.assertEqual(
-            proc.returncode,
-            0,
-            msg=f"Node 行为单测失败:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}",
-        )
-        payload = json.loads(proc.stdout.strip().splitlines()[-1])
-        self.assertTrue(payload.get("ok"))
-        self.assertEqual(
-            set(payload.get("passed", [])),
-            {
-                "independent_scope_no_global_leak",
-                "extract_details_grounded_and_unknown_markers",
-                "build_examples_from_supported_params_and_key_masking",
-                "render_expand_switch_copy_and_xss_safety",
-            },
-        )
-
-
 class BeefTVParameterContractTests(unittest.TestCase):
     """与真实 BeefTV 插件 provider.mjs 的跨仓参数契约测试（无兄弟仓时自动跳过）。"""
 
@@ -831,48 +793,6 @@ class BeefTVParameterContractTests(unittest.TestCase):
             self.assertEqual(qc["actual"]["status"], qc["expectedStatus"], qc)
             if qc["name"] == "succeeded_video_with_media_id":
                 self.assertEqual(qc["actual"]["result"]["meta"]["video_media_id"], "vids_media_999")
-
-    def test_all_colab_virtual_model_examples_pass_v1_gateway_validation(self):
-        """验证所有 Colab 虚拟模型在 model_details.js 中生成的示例字段均可被 v1_gateway 接收。"""
-        colab_models = colab_studio.list_virtual_models()
-        node_code = r"""
-const fs = require('fs');
-const vm = require('vm');
-const mdCode = fs.readFileSync(process.argv[1], 'utf8');
-const models = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
-const sb = { console, Math, Date, Number, String, Boolean, Array, Object, Map, Set, WeakMap, WeakSet, JSON, RegExp };
-sb.window = sb; sb.globalThis = sb;
-vm.runInNewContext(mdCode, sb);
-const out = models.map((m) => ({
-  id: m.id,
-  category: m.category,
-  example: sb.PrismGateModelDetails.buildModelExample(m, { ready: false }),
-}));
-console.log(JSON.stringify(out));
-"""
-        fp = Path(self.temp.name) / "colab_models.json"
-        fp.write_text(json.dumps(colab_models, ensure_ascii=False), encoding="utf-8")
-        proc = subprocess.run(
-            ["node", "-e", node_code, str(UI_DIR / "model_details.js"), str(fp)],
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            timeout=15,
-            check=False,
-        )
-        self.assertEqual(proc.returncode, 0, proc.stderr)
-        items = json.loads(proc.stdout.strip().splitlines()[-1])
-        self.assertEqual(len(items), len(colab_models))
-        by_id = {m["id"]: m for m in colab_models}
-        for item in items:
-            m = by_id[item["id"]]
-            ex = item["example"]
-            self.assertEqual(ex["endpoint"], m["supported_params"]["endpoint"])
-            if ex["endpoint"] in ("/v1/images/tasks", "/v1/videos", "/v1/audio/tasks"):
-                kind = "image" if ex["endpoint"] == "/v1/images/tasks" else ("video" if ex["endpoint"] == "/v1/videos" else "audio")
-                norm = v1_gateway.normalize_media_params(ex["payload"], m, kind)
-                self.assertTrue(norm["prompt"])
-
 
 if __name__ == "__main__":
     unittest.main()

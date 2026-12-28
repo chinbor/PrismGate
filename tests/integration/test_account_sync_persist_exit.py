@@ -26,7 +26,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from core.account_sync import AccountSyncManager, _atomic_write_accounts
-from core.manager_exit import ManagerExitController
+from tests.compat.manager_exit import ManagerExitController
 
 
 FAKE_A = "fake-a@example.test"
@@ -314,7 +314,7 @@ class AccountSyncPersistExitTests(unittest.TestCase):
         })
         self.gateway = subprocess.Popen(
             [PY, str(Path(__file__).resolve()), "--gateway"],
-            cwd=str(self.tmp),
+            cwd=tempfile.gettempdir(),  # 子进程通过环境变量定位临时数据，避免 Windows 工作目录锁。
             env=env,
         )
         self.addCleanup(self._stop_gateway)
@@ -349,7 +349,7 @@ class AccountSyncPersistExitTests(unittest.TestCase):
         })
         self.child = subprocess.Popen(
             [PY, str(Path(__file__).resolve()), "--child"],
-            cwd=str(self.tmp),
+            cwd=tempfile.gettempdir(),  # 子进程通过环境变量定位临时数据，避免 Windows 工作目录锁。
             env=env,
         )
         cmdline = " ".join(self.child.args) if isinstance(self.child.args, list) else str(self.child.args)

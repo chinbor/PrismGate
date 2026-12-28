@@ -14,7 +14,7 @@ from http.server import ThreadingHTTPServer
 from pathlib import Path
 from unittest.mock import patch
 
-import app as gm_app
+from tests.compat import http_host as gm_app
 from core import api_keys, model_health, task_history, v1_gateway, v1_task_store
 from core.task_queue import TaskQueue
 

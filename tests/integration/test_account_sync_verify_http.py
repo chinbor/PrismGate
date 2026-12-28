@@ -13,7 +13,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest.mock import patch
 from urllib.parse import urlparse
 
-import app
+from tests.compat import http_host as app
 from core import account_sync
 
 FAKE_A = "verify-a@example.test"

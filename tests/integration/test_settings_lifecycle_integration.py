@@ -14,7 +14,7 @@ from http.server import ThreadingHTTPServer
 from pathlib import Path
 from unittest.mock import patch
 
-import app
+from tests.compat import http_host as app
 from core import grok_channels
 from core.service_lifecycle import ServiceLifecycle, managed_ids_from_catalog
 from core.settings_store import USER_STOPPED_KEY, SettingsStore, manager_settings_defaults

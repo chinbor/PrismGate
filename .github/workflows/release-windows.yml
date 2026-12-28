@@ -44,7 +44,7 @@ jobs:
       - name: Install Python build dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install -r requirements.txt pyinstaller
+          pip install -r requirements.txt
           pip install -r gateways/muse2api/requirements.txt
           choco install ffmpeg --no-progress -y
 
@@ -132,17 +132,12 @@ jobs:
           }
           Get-Item (Join-Path $outDir "aistudio2api.exe"), (Join-Path $outDir "gemini-web2api.exe"), (Join-Path $outDir "flowmusic2api.exe") | Select-Object Name, Length
 
-      - name: Build PrismGate.exe with PyInstaller
-        shell: pwsh
+      - name: Build Electron desktop and local service
+        working-directory: desktop
         run: |
-          pyinstaller --noconfirm --clean --onefile --windowed `
-            --name "PrismGate" `
-            --icon "assets/logo.ico" `
-            --add-data "ui;ui" `
-            --add-data "assets;assets" `
-            --hidden-import "pystray._win32" `
-            --hidden-import "PIL._tkinter_finder" `
-            app.py
+          npm ci
+          node node_modules/electron/install.js
+          npm run build
 
       - name: Assemble Windows portable All-in-One bundle
         shell: pwsh
@@ -158,13 +153,10 @@ jobs:
           $stage = "release_bundle/PrismGate-$ver-windows-amd64"
           New-Item -ItemType Directory -Force -Path $stage | Out-Null
 
-          Copy-Item "dist/PrismGate.exe" "$stage/PrismGate.exe"
-          python scripts/windows_portable_bundle.py stage-tracked --repo . --stage $stage --roots config assets notebooks
+          node desktop/stage.mjs $stage
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          New-Item -ItemType Directory -Path "$stage/core" | Out-Null
-          Copy-Item "core/__init__.py" "$stage/core/__init__.py"
-          Copy-Item "core/layout.py" "$stage/core/layout.py"
-          Copy-Item "core/v1_http_security.py" "$stage/core/v1_http_security.py"
+          python scripts/windows_portable_bundle.py stage-tracked --repo . --stage $stage --roots config assets notebooks core
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Copy-Item "mcp_server.py","README.md","LICENSE","THIRD_PARTY_NOTICES.md" $stage
 
           # Copy 3 pinned Go gateways (exe from verified source build + start/stop scripts + env example)
@@ -235,7 +227,7 @@ jobs:
             -r $flowSlimReq `
             -r $vidsSlimReq `
             -r "gateways/muse2api/requirements.txt" `
-            "cryptography>=43.0.0" `
+            "bcrypt>=5.1.0" "cryptography>=43.0.0" `
             google-colab-cli
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
@@ -314,6 +306,11 @@ jobs:
           python scripts/windows_portable_bundle.py check-zip --zip $zipName --stage $stage
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -m tests.e2e.windows_archive $zipName --first-boot
+          if ($LASTEXITCODE) { throw 'Windows archive validation failed' }
+          $preview = Join-Path $env:RUNNER_TEMP "PrismGate 首次启动"
+          python -m zipfile -e $zipName $preview
+          if ($LASTEXITCODE) { throw 'Extraction failed' }
+          node desktop/portable-test.mjs $preview
           if ($LASTEXITCODE) { throw 'Windows archive validation failed' }
           python -m tests.integration.aistudio_candidate $zipName (Join-Path $binDir "aistudio2api.exe")
           if ($LASTEXITCODE -ne 0) { throw "AIStudio package verification failed" }

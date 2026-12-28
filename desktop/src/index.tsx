@@ -1,0 +1,1481 @@
+import { TrayPanel } from './TrayPanel.js';
+import React, { useEffect, useState } from 'react';
+import { createRoot } from 'react-dom/client';
+import {
+  Icon,
+  Logo,
+  Tag,
+  Badge,
+  Tabs,
+  Button,
+  Row,
+  Panel,
+  Group,
+  Toolbar,
+  Empty,
+  Notice,
+  PageHeader,
+  Modal,
+  NavItem,
+  Field,
+  Select,
+  SearchBox,
+} from './components.js';
+declare global {
+  interface Window {
+    gate: {
+      tray: (action: string, target?: string) => Promise<any>;
+      navigate: (fn: (page: string) => void) => () => void;
+      call: (action: string, args?: unknown) => Promise<any>;
+    };
+  }
+}
+async function api(action: string, args: any = {}) {
+  const r = await window.gate.call(action, args);
+  if (r.error) throw Error(r.error);
+  return r.data;
+}
+const pages = [
+  ['overview', '概览', 16],
+  ['plugins', '插件', 0],
+  ['market', '插件市场', 13],
+  ['route', '路由策略', 4],
+  ['tasks', '任务与作品', 2],
+  ['usage', '用量统计', 14],
+  ['keys', 'API 接入', 15],
+  ['settings', '设置', 3],
+] as const;
+const nav = pages.map((x) => x[1]);
+const glyph = pages.map((x) => x[2]);
+const labels: Record<string, string> = {
+  text: '对话',
+  video: '视频',
+  image: '图像',
+  speech: '语音',
+  audio: '音频',
+  music: '音乐',
+  web: 'Web',
+  build: 'Build',
+  queued: '排队中',
+  running: '进行中',
+  processing: '执行中',
+  failed: '失败',
+  succeeded: '已完成',
+  cancelled: '已取消',
+  ok: '正常',
+  warn: '注意',
+  err: '异常',
+  missing: '未登录',
+  active: '可用',
+  unknown: '未知',
+  pending: '等待浏览器登录',
+  success: '已登录',
+  priority: '优先在线',
+  manual: '固定首项',
+  session: '会话粘性',
+};
+const tr = (v: string) => labels[v] || v || '未知';
+function App() {
+  const [cat, setCat] = useState<any>({
+      products: [],
+      installed: [],
+      settings: { refresh: 10, start: 1 },
+      community: [],
+      topic: [],
+    }),
+    [page, P] = useState(1),
+    [services, S] = useState<any[]>([]),
+    [online, O] = useState(false),
+    [q, Q] = useState(''),
+    [product, Prod] = useState('flow'),
+    [tab, T] = useState(0),
+    [filter, F] = useState(false),
+    [details, D] = useState(false),
+    [data, U] = useState<any>(null),
+    [modal, M] = useState(''),
+    [info, I] = useState<any>(null),
+    [err, E] = useState(''),
+    [toast, setToast] = useState(''),
+    [loading, L] = useState(false),
+    [src, A] = useState(0),
+    [spec, V] = useState(''),
+    [model, R] = useState(''),
+    [sessionId, setSessionId] = useState(''),
+    [strategy, B] = useState('priority'),
+    [group, G] = useState(''),
+    [targets, H] = useState<string[]>([]),
+    [options, J] = useState<any[]>([]),
+    [seq, refresh] = useState(0);
+
+  const products: any[] = cat.products,
+    p = products.find((x) => x.id === product),
+    state = (x: any) => services.find((s) => s.id === x.service);
+  const ext = cat.installed.find((x: any) => x.current.id === product);
+  const target = p || products.find((x) => x.id === ext?.current.adapter);
+  const logo = (x: any, boxed = true) => <Logo i={products.indexOf(x)} boxed={boxed} />;
+  const title = details ? ext?.current.name || p?.name : nav[page];
+  const runningCount = services.filter((x) => x.running).length;
+  const match = (s: string) => s.toLowerCase().includes(q.trim().toLowerCase());
+
+  const showToast = (msg: string) => {
+    setToast(msg);
+  };
+  useEffect(() => {
+    if (!toast) return;
+    const t = setTimeout(() => setToast(''), 2600);
+    return () => clearTimeout(t);
+  }, [toast]);
+
+  const copyText = (text: string, label = '已复制到剪贴板') => {
+    navigator.clipboard?.writeText(text).then(
+      () => showToast(label),
+      () => showToast('复制失败，请手动选中复制'),
+    );
+  };
+
+  const setPage = (n: number, id = 'flow', detail = false) => {
+    P(n);
+    Prod(id);
+    D(detail);
+    T(0);
+    Q('');
+    F(false);
+    U(null);
+    M('');
+    E('');
+    refresh((x) => x + 1);
+  };
+  useEffect(
+    () =>
+      window.gate.navigate((id) => {
+        if (id === 'tasks') setPage(4);
+        else if (products.some((p) => p.id === id)) setPage(1, id, true);
+      }),
+    [products],
+  );
+  const reload = async () => {
+    const c = await api('catalog');
+    setCat(c);
+    return c;
+  };
+  useEffect(() => {
+    reload()
+      .then((c) => setPage(c.settings.start))
+      .catch((e) => E(e.message));
+  }, []);
+  useEffect(() => {
+    let live = true;
+    const poll = async () => {
+      try {
+        const s = await api('status');
+        if (live) {
+          O(true);
+          S(s);
+        }
+      } catch {
+        if (live) {
+          O(false);
+          S([]);
+        }
+      }
+    };
+    poll();
+    const t = setInterval(poll, cat.settings.refresh * 1000);
+    return () => {
+      live = false;
+      clearInterval(t);
+    };
+  }, [cat.settings.refresh, seq]);
+  useEffect(() => {
+    const key = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') M('');
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        M('快速前往');
+        Q('');
+      }
+    };
+    document.addEventListener('keydown', key);
+    return () => document.removeEventListener('keydown', key);
+  }, []);
+  useEffect(() => {
+    if (modal !== '登录进度' || !info?.sid || info.status !== 'pending' || loading || err) return;
+    const timer = setTimeout(() => mutate('poll', { product: target.id, sid: info.sid }), 3000);
+    return () => clearTimeout(timer);
+  }, [modal, info, loading, err, target?.id]);
+  const mode = details ? ['accounts', 'models', 'package'][tab] : pages[page][0];
+  useEffect(() => {
+    let live = true;
+    U(null);
+    E('');
+    if (mode === 'route') {
+      api('options')
+        .then((x) => {
+          if (live) J(x);
+        })
+        .catch((e) => {
+          if (live) E(e.message);
+        });
+      return () => {
+        live = false;
+      };
+    }
+    if (
+      !target ||
+      !['accounts', 'models', 'tasks', 'usage', 'keys', 'overview'].includes(mode) ||
+      (ext && !ext.enabled)
+    )
+      return;
+    const load = () =>
+      api(mode === 'overview' ? 'tasks' : mode, { product: target.id })
+        .then((x) => {
+          if (live) {
+            U(x);
+            E('');
+          }
+        })
+        .catch((e) => {
+          if (live) E(e.message);
+        });
+    load();
+    const timer = ['overview', 'tasks'].includes(mode) ? setInterval(load, 10000) : null;
+    return () => {
+      live = false;
+      if (timer) clearInterval(timer);
+    };
+  }, [mode, product, seq, ext?.enabled, target?.id]);
+  async function work(fn: () => Promise<void>) {
+    if (loading) return;
+    L(true);
+    E('');
+    try {
+      await fn();
+    } catch (e) {
+      E((e as Error).message);
+    } finally {
+      L(false);
+    }
+  }
+  function confirm(title: string, action: string, args: any) {
+    I({ action, args });
+    M(title);
+  }
+  const toastMap: Record<string, string> = {
+    issueKey: '子密钥已创建并复制到剪贴板',
+    revoke: '客户端授权已撤销',
+    alias: '账号备注已保存',
+    install: '插件已安装',
+    uninstall: '插件已卸载',
+    rollback: '插件已回滚',
+    toggle: '插件状态已更新',
+    power: '服务指令已发送',
+    sync: '账号同步已完成',
+    toggleAccount: '账号状态已更新',
+    removeAccount: '账号已移除',
+    cancel: '已请求停止本地任务',
+    deleteGroup: '路由组已删除',
+    settings: '偏好设置已保存',
+  };
+  function mutate(action: string, args: any = {}) {
+    work(async () => {
+      if (action === 'sync' && args.product === 'flowmusic')
+        showToast('如果页面显示「登录」，请点击一次，PrismGate 会自动检查同步结果。');
+      const d = await api(action, args);
+      await reload();
+      M('');
+      if (action === 'install' || action === 'uninstall') setPage(1);
+      else refresh((x) => x + 1);
+      if (action === 'login' || action === 'poll') {
+        I({ ...d, id: args.id, sid: d.status === 'pending' ? d.sid || args.sid : undefined });
+        M('登录进度');
+      } else if (d && toastMap[action]) {
+        showToast(toastMap[action]);
+      }
+    });
+  }
+  function preview(kind: string, value = '') {
+    work(async () => {
+      const x = kind === 'folder' ? await api('folder') : await api('preview', { kind, spec: value });
+      if (x) {
+        I(x);
+        M('确认安装');
+      }
+    });
+  }
+  function install(kind = 0, s = '') {
+    A(kind);
+    V(s);
+    M('安装插件');
+  }
+  function login(id = '') {
+    if (target.family === 'Google' && !id) {
+      V('');
+      M('添加 Google 账号');
+    } else mutate('login', { product: target.id, id });
+  }
+  const searchBar = (ph: string, showFilter = false) => (
+    <Toolbar>
+      <SearchBox value={q} placeholder={ph} onChange={Q} />
+      <span className="fill" />
+      {showFilter && (
+        <Button variant={filter ? 'primary' : 'default'} onClick={() => F(!filter)}>
+          <Icon i={8} size={14} />
+          {filter ? '显示全部' : '待处理'}
+        </Button>
+      )}
+    </Toolbar>
+  );
+  const statGrid = (stats: [string, any, string][]) => (
+    <div className="stats">
+      {stats.map(([k, v, sub]) => (
+        <div className="stat-card" key={k}>
+          <small>{k}</small>
+          <b>{v ?? '—'}</b>
+          <span className="text-[11px] text-muted">{sub}</span>
+        </div>
+      ))}
+    </div>
+  );
+  function matchesProduct(x: any) {
+    const s = state(x);
+    return (
+      match(x.name + x.id + x.capabilities.map(tr).join('')) &&
+      (!filter || !s?.running || ['warn', 'err'].includes(s.state))
+    );
+  }
+  function renderProduct(x: any) {
+    const s = state(x),
+      ok = Boolean(s?.running && !['warn', 'err'].includes(s.state));
+    if (!matchesProduct(x)) return null;
+    return (
+      <Row key={x.id} onClick={() => setPage(1, x.id, true)}>
+        {logo(x)}
+        <b className="name">{x.name}</b>
+        <span className="fill r wrap gap-1.5">
+          {x.capabilities.map((c: string) => (
+            <Tag key={c}>{tr(c)}</Tag>
+          ))}
+        </span>
+        <Badge
+          good={ok}
+          value={!s ? '未连接' : s.pending ? '处理中' : !s.running ? '未运行' : ok ? '运行中' : '需处理'}
+        />
+        <span className="text-muted">
+          <Icon i={7} size={14} />
+        </span>
+      </Row>
+    );
+  }
+  const extensions = cat.installed.filter(
+    (x: any) => !filter && match(x.current.name + x.current.packageName),
+  );
+  const productSections = (
+    <>
+      {['Google', 'Grok', 'Muse'].map((f) => {
+        const rows = products
+          .filter((x) => x.family === f)
+          .map(renderProduct)
+          .filter(Boolean);
+        return rows.length ? (
+          <section key={f}>
+            <Group>
+              <span>{f}</span>
+              <span className="text-muted font-mono">{rows.length}</span>
+            </Group>
+            {rows}
+          </section>
+        ) : null;
+      })}
+      {!extensions.length && !products.some(matchesProduct) && (
+        <Empty>{filter ? '没有需要处理的插件' : '没有匹配的插件'}</Empty>
+      )}
+      {extensions.length > 0 && (
+        <Group>
+          <span>已安装扩展</span>
+          <span className="text-muted font-mono">{extensions.length}</span>
+        </Group>
+      )}
+      {extensions.map(({ current: c, enabled }: any) => (
+        <Row key={c.id} onClick={() => setPage(1, c.id, true)}>
+          {logo(products.find((x) => x.id === c.adapter))}
+          <span className="fill font-medium text-ink">
+            {c.name} · {c.version}
+          </span>
+          <Badge value={enabled ? '已启用' : '已停用'} good={enabled} />
+          <span className="text-muted">
+            <Icon i={7} size={14} />
+          </span>
+        </Row>
+      ))}
+    </>
+  );
+  const list = (
+    <>
+      {searchBar('搜索插件', page === 1 && !details)}
+      {productSections}
+    </>
+  );
+  const rows = Array.isArray(data) ? data : [];
+  const jobs = rows
+    .filter((x) => match((x.model || '') + ' ' + x.id + ' ' + tr(x.status)))
+    .slice(0, page === 0 ? 5 : 50)
+    .map((x) => (
+      <Row key={x.id}>
+        <span className="logo-box text-soft">
+          <Icon i={2} size={16} />
+        </span>
+        <span className="fill">
+          <b className="font-medium text-ink">{x.model || tr(x.kind)}</b>
+          <br />
+          <small className="font-mono text-muted">{x.id}</small>
+          {x.uncertain && (
+            <div role="status" className="text-amber-400">
+              结果待确认，不要重新提交
+            </div>
+          )}
+        </span>
+        {x.archived && <Tag>历史只读</Tag>}
+        <Badge value={tr(x.status)} good={x.status === 'succeeded'} />
+        {!x.uncertain && !x.archived && ['running', 'queued', 'processing'].includes(x.status) && (
+          <Button
+            size="sm"
+            variant="danger"
+            onClick={() => confirm('停止本地任务，上游可能仍在执行', 'cancel', { id: x.id })}
+          >
+            取消
+          </Button>
+        )}
+      </Row>
+    ));
+  const pack = ext?.current || p;
+  const catalog = tab === 1 ? cat.community : cat.topic;
+  const visibleModels =
+    mode === 'models'
+      ? rows.filter(
+          (x) =>
+            match(x.id) &&
+            (!ext ||
+              pack.capabilities.includes(
+                target.id === 'grok'
+                  ? x.id.split('/')[0].toLowerCase()
+                  : x.category === 'audio'
+                    ? 'speech'
+                    : x.category,
+              )),
+        )
+      : [];
+  const endpointUrl = cat.apiPort ? 'http://127.0.0.1:' + cat.apiPort + '/v1' : '';
+  function body() {
+    if (!target) return null;
+    if (ext && !ext.enabled && mode !== 'package') return <Empty>扩展已停用，请在插件包中启用。</Empty>;
+    switch (mode) {
+      case 'overview':
+        return (
+          <>
+            <div className="pad">
+              {statGrid([
+                [
+                  '运行中',
+                  online ? runningCount : '—',
+                  online ? `共 ${products.length} 个内置产品` : '等待后台连接',
+                ],
+                ['已安装扩展', cat.installed.length, 'npm / Git / 本地声明包'],
+                ['最近任务', data?.length ?? '—', '含当前库与历史只读记录'],
+              ])}
+              <Panel>
+                <div className="r split wrap">
+                  <div>
+                    <div className="panel-title">本机统一网关</div>
+                    <small>OpenAI 兼容接口 · 仅监听 127.0.0.1 · 子密钥鉴权</small>
+                  </div>
+                  <div className="r">
+                    <Button size="sm" onClick={() => setPage(6)}>
+                      管理子密钥
+                    </Button>
+                    <Button size="sm" onClick={() => setPage(3)}>
+                      路由策略
+                    </Button>
+                  </div>
+                </div>
+                <div className="code-bar">
+                  <code className="fill">{endpointUrl || '接口未启动，请检查端口占用'}</code>
+                  {endpointUrl && (
+                    <Button size="sm" variant="ghost" onClick={() => copyText(endpointUrl, '接口地址已复制')}>
+                      复制
+                    </Button>
+                  )}
+                </div>
+              </Panel>
+            </div>
+            <Group>最近任务</Group>
+            {jobs.length ? jobs : <Empty>暂无近期任务记录</Empty>}
+          </>
+        );
+      case 'plugins':
+        return list;
+      case 'market':
+        return (
+          <>
+            <Tabs
+              items={['内置产品', '社区清单', 'GitHub 发现']}
+              index={tab}
+              on={(n) => {
+                T(n);
+                Q('');
+              }}
+            />
+            {tab === 0 ? (
+              <>
+                <div className="pad">
+                  <div
+                    role="button"
+                    tabIndex={0}
+                    className="panel r split wrap cursor-pointer hover:bg-hover transition-colors duration-150"
+                    onClick={() => preview('example')}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        preview('example');
+                      }
+                    }}
+                  >
+                    <div className="r gap-3">
+                      {logo(products[0])}
+                      <div>
+                        <div className="r gap-2">
+                          <b className="text-ink">Flow 视频 · 离线示例</b>
+                          <Tag accent>随包示例</Tag>
+                        </div>
+                        <small>演示声明式能力裁剪插件包，安装后不影响内置账号与网关</small>
+                      </div>
+                    </div>
+                    <span className="btn sm">预览</span>
+                  </div>
+                </div>
+                {searchBar('搜索插件')}
+                {productSections}
+              </>
+            ) : (
+              <>
+                <Toolbar>
+                  <SearchBox value={q} placeholder="按来源搜索" onChange={Q} />
+                  <span className="fill muted text-xs">
+                    {tab === 1 ? '社区收录 · 锁定版本与提交' : 'Topic: prismgate-plugin · 未审核'}
+                  </span>
+                  <Button
+                    disabled={loading}
+                    onClick={() =>
+                      work(async () => {
+                        await api('discover', { kind: tab === 1 ? 'community' : 'topic' });
+                        await reload();
+                        showToast('目录已同步');
+                      })
+                    }
+                  >
+                    同步目录
+                  </Button>
+                </Toolbar>
+                {catalog.length === 0 && <Empty>暂无条目，可点击「同步目录」或直接安装</Empty>}
+                {catalog
+                  .filter((x: any) => match(x.spec))
+                  .map((x: any) => (
+                    <Row key={x.spec} onClick={() => preview(x.kind, x.spec)}>
+                      <span className="fill font-mono text-xs text-ink">{x.spec}</span>
+                      <Tag>{x.kind}</Tag>
+                      <span className="text-xs text-soft">预览</span>
+                      <span className="text-muted">
+                        <Icon i={7} size={14} />
+                      </span>
+                    </Row>
+                  ))}
+              </>
+            )}
+          </>
+        );
+      case 'accounts':
+        return (
+          <>
+            <Group>
+              <span>
+                {target.name} · {target.family} 账号托管
+              </span>
+              <span className="text-muted font-mono">{rows.length}</span>
+            </Group>
+            {rows.map((x) => (
+              <Row key={x.id}>
+                <span className="avatar">{String(x.alias || x.label || '?')[0].toUpperCase()}</span>
+                <span className="fill">
+                  <b className="font-medium text-ink">{x.alias || x.label}</b>
+                  {x.alias && (
+                    <>
+                      <br />
+                      <small>{x.label}</small>
+                    </>
+                  )}
+                </span>
+                <Badge
+                  value={x.enabled === false ? '未启用' : tr(x.status)}
+                  good={x.enabled !== false && ['ok', 'active', 'ready'].includes(x.status)}
+                />
+                <Button
+                  size="sm"
+                  onClick={() => {
+                    I({ id: x.id });
+                    V(x.alias);
+                    M('账号备注');
+                  }}
+                >
+                  备注
+                </Button>
+                <Button size="sm" onClick={() => login(x.id)}>
+                  重新登录
+                </Button>
+                {target.family === 'Google' ? (
+                  <>
+                    <Button
+                      size="sm"
+                      onClick={() => confirm('仅同步到当前插件', 'sync', { product: target.id, id: x.id })}
+                    >
+                      同步
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="danger"
+                      onClick={() =>
+                        confirm('仅解除当前插件关联，不影响其他 Google 产品', 'removeAccount', {
+                          product: target.id,
+                          id: x.id,
+                        })
+                      }
+                    >
+                      移除关联
+                    </Button>
+                  </>
+                ) : (
+                  <>
+                    <Button
+                      size="sm"
+                      onClick={() =>
+                        mutate('toggleAccount', {
+                          product: target.id,
+                          id: x.id,
+                          enabled: x.enabled === false,
+                        })
+                      }
+                    >
+                      {x.enabled === false ? '启用' : '停用'}
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="danger"
+                      onClick={() =>
+                        confirm('从当前插件移除该账号', 'removeAccount', { product: target.id, id: x.id })
+                      }
+                    >
+                      移除
+                    </Button>
+                  </>
+                )}
+              </Row>
+            ))}
+            {data && rows.length === 0 && <Empty>尚未添加账号</Empty>}
+            <div className="info-bar">
+              {target.family === 'Google'
+                ? '同一 Google 身份可关联多个产品；新增账号默认仅关联当前插件，手动同步不会改写其他插件状态。'
+                : '每个账号使用独立浏览器会话环境，互不串号。'}
+            </div>
+          </>
+        );
+      case 'models':
+        return (
+          <>
+            {searchBar('搜索模型')}
+            {data && !visibleModels.length && <Empty>没有匹配的模型</Empty>}
+            {visibleModels.map((x) => (
+              <Row key={x.id}>
+                {logo(target)}
+                <span className="fill font-mono text-xs text-ink">{x.id}</span>
+                <Tag>{tr(x.category)}</Tag>
+                <Button
+                  size="sm"
+                  onClick={() => {
+                    R(target.id + '/' + x.id);
+                    setPage(3);
+                  }}
+                >
+                  路由预检
+                </Button>
+              </Row>
+            ))}
+          </>
+        );
+      case 'package':
+        return (
+          <div className="pad">
+            <Panel>
+              <div className="r split wrap mb-2">
+                <div className="r gap-2.5">
+                  {logo(target)}
+                  <div>
+                    <div className="r gap-2">
+                      <b className="text-ink text-sm">{pack.packageName}</b>
+                      <Tag accent>v{pack.version}</Tag>
+                    </div>
+                    <small>{ext ? '声明式扩展包' : '内置核心产品插件'}</small>
+                  </div>
+                </div>
+                {!ext && (
+                  <Badge
+                    good={Boolean(state(p)?.running)}
+                    value={!state(p) ? '未连接' : state(p)?.running ? '运行中' : '未运行'}
+                  />
+                )}
+              </div>
+              <div className="kv-grid">
+                <div className="kv-item">
+                  <small>安装来源</small>
+                  <span className="text-xs text-ink">{pack.source || '内置产品'}</span>
+                </div>
+                <div className="kv-item">
+                  <small>支持能力</small>
+                  <div className="r wrap gap-1 mt-1">
+                    {pack.capabilities.map((c: string) => (
+                      <Tag key={c}>{tr(c)}</Tag>
+                    ))}
+                  </div>
+                </div>
+              </div>
+              <small>清单摘要（SHA-256）</small>
+              <div className="code-bar">
+                <code className="fill">{pack.sha256}</code>
+                <Button size="sm" variant="ghost" onClick={() => copyText(pack.sha256, '摘要已复制')}>
+                  复制
+                </Button>
+              </div>
+              <div className="r wrap mt-4 pt-3 border-t border-edge">
+                {ext ? (
+                  <>
+                    <Button onClick={() => mutate('toggle', { id: product })}>
+                      {ext.enabled ? '停用' : '启用'}
+                    </Button>
+                    <Button
+                      onClick={() =>
+                        pack.kind === 'example'
+                          ? preview('example')
+                          : pack.kind === 'folder'
+                            ? preview('folder')
+                            : install(pack.kind === 'git' ? 1 : 0, pack.source)
+                      }
+                    >
+                      重新加载
+                    </Button>
+                    {ext.previous && (
+                      <Button
+                        onClick={() => confirm('回滚到 ' + ext.previous.version, 'rollback', { id: product })}
+                      >
+                        回滚
+                      </Button>
+                    )}
+                    <span className="fill" />
+                    <Button
+                      variant="danger"
+                      onClick={() => confirm('卸载扩展并清除回滚记录', 'uninstall', { id: product })}
+                    >
+                      卸载
+                    </Button>
+                  </>
+                ) : (
+                  <Button
+                    variant={state(p)?.running ? 'danger' : 'primary'}
+                    disabled={!state(p)}
+                    onClick={() =>
+                      confirm(state(p)?.running ? '停止服务可能中断任务' : '启动服务', 'power', {
+                        product,
+                        op: state(p)?.running ? 'stop' : 'start',
+                      })
+                    }
+                  >
+                    {state(p)?.running ? '停止服务' : '启动服务'}
+                  </Button>
+                )}
+              </div>
+            </Panel>
+          </div>
+        );
+
+      case 'route':
+        return (
+          <>
+            <Group>
+              <span>已配置路由组</span>
+              <span className="text-muted font-mono">{cat.groups?.length || 0}</span>
+            </Group>
+            {cat.groups?.length ? (
+              cat.groups.map((g: any) => (
+                <Row key={g.name}>
+                  <span className="fill">
+                    <span className="r gap-2">
+                      <b className="font-mono text-ink">group/{g.name}</b>
+                      <Tag accent>{tr(g.policy)}</Tag>
+                    </span>
+                    <small className="font-mono text-muted">{g.targets.join(' → ')}</small>
+                  </span>
+                  <Button
+                    size="sm"
+                    onClick={() => {
+                      G(g.name);
+                      H(g.targets);
+                      B(g.policy);
+                      R('group/' + g.name);
+                      U(null);
+                    }}
+                  >
+                    编辑
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="danger"
+                    onClick={() => confirm('删除路由组', 'deleteGroup', { name: g.name })}
+                  >
+                    删除
+                  </Button>
+                </Row>
+              ))
+            ) : (
+              <Empty>尚未创建路由组，可在下方按能力类型组合多个候选模型</Empty>
+            )}
+            <div className="pad mt-4">
+              <div className="grid-2">
+                <Panel>
+                  <div className="panel-title">
+                    {cat.groups?.some((g: any) => g.name === group) ? '编辑路由组' : '新建路由组'}
+                  </div>
+                  <small className="block mb-3">
+                    同组候选需为相同能力类型，客户端通过 <code>group/组名</code> 调用。
+                  </small>
+                  <Field
+                    label="组名"
+                    aria-label="组名"
+                    placeholder="如 video、image-fast"
+                    value={group}
+                    onChange={(e) => G(e.target.value)}
+                  />
+                  <Select
+                    label="调度策略"
+                    aria-label="调度策略"
+                    value={strategy}
+                    onChange={(e) => B(e.target.value)}
+                  >
+                    <option value="priority">按顺序选择首个在线模型</option>
+                    <option value="manual">手动固定首项</option>
+                    <option value="session">按会话分配 · X-Session-Id</option>
+                  </Select>
+                  {targets.length > 0 && (
+                    <div className="mb-3 rounded-control border border-edge bg-base/60 overflow-hidden">
+                      {targets.map((id, i) => (
+                        <div
+                          key={id}
+                          className="flex items-center gap-2 px-3 py-2 border-b last:border-b-0 border-edge text-xs"
+                        >
+                          <span className="font-mono text-muted w-4">{i + 1}.</span>
+                          <span className="fill font-mono text-ink">{id}</span>
+                          {i > 0 && (
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              onClick={() => H([id, ...targets.filter((t) => t !== id)])}
+                            >
+                              置顶
+                            </Button>
+                          )}
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            onClick={() => H(targets.filter((t) => t !== id))}
+                          >
+                            移除
+                          </Button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                  <Select
+                    label="添加候选模型"
+                    aria-label="添加候选"
+                    value=""
+                    onChange={(e) => H([...targets, e.target.value])}
+                  >
+                    <option value="" disabled>
+                      选择在线模型加入候选队列…
+                    </option>
+                    {options
+                      .filter((x) => !targets.includes(x.id))
+                      .map((x) => (
+                        <option key={x.id} value={x.id}>
+                          {x.id} · {tr(x.category)}
+                        </option>
+                      ))}
+                  </Select>
+                  <div className="r justify-end mt-2">
+                    {targets.length > 0 && (
+                      <Button
+                        variant="ghost"
+                        onClick={() => {
+                          G('');
+                          H([]);
+                          B('priority');
+                        }}
+                      >
+                        清空
+                      </Button>
+                    )}
+                    <Button
+                      variant="primary"
+                      disabled={!targets.length || !group || loading}
+                      onClick={() =>
+                        work(async () => {
+                          await api('saveGroup', { name: group, policy: strategy, targets });
+                          await reload();
+                          R('group/' + group);
+                          U(null);
+                          showToast('路由组已保存');
+                        })
+                      }
+                    >
+                      {cat.groups?.some((g: any) => g.name === group) ? '更新路由组' : '创建路由组'}
+                    </Button>
+                  </div>
+                </Panel>
+                <Panel>
+                  <div className="panel-title">路由预检</div>
+                  <small className="block mb-3">
+                    输入 <code>插件/模型</code> 或 <code>group/组名</code>，实时检查在线命中目标。
+                  </small>
+                  <Field
+                    label="目标模型或路由组"
+                    aria-label="模型或路由别名"
+                    placeholder="插件/模型 或 group/组名"
+                    value={model}
+                    onChange={(e) => {
+                      R(e.target.value);
+                      U(null);
+                    }}
+                  />
+                  <Field
+                    label="会话标识（可选）"
+                    aria-label="预检会话"
+                    placeholder="X-Session-Id，留空默认 default"
+                    value={sessionId}
+                    onChange={(e) => {
+                      setSessionId(e.target.value);
+                      U(null);
+                    }}
+                  />
+                  <div className="r justify-between mt-2">
+                    <small className="text-muted">仅预检在线性，不发送请求</small>
+                    <Button
+                      variant="primary"
+                      disabled={!model || loading}
+                      onClick={() => work(async () => U(await api('route', { model, session: sessionId })))}
+                    >
+                      预检路由
+                    </Button>
+                  </div>
+                  {typeof data === 'string' && (
+                    <div className="code-bar mt-3">
+                      <Tag accent>命中</Tag>
+                      <code className="fill">{data}</code>
+                    </div>
+                  )}
+                </Panel>
+              </div>
+            </div>
+          </>
+        );
+      case 'tasks':
+        return (
+          <>
+            {searchBar('搜索模型、状态或任务 ID')}
+            {jobs.length ? jobs : <Empty>暂无匹配的任务</Empty>}
+          </>
+        );
+      case 'usage': {
+        const entries = Object.entries(data?.kinds || {});
+        const maxVal = Math.max(1, ...entries.map(([, v]) => Number(v)));
+        return (
+          <div className="pad">
+            {statGrid([
+              ['近 30 天任务', data?.summary?.total ?? 0, '仅统计新独立任务库'],
+              ['成功', data?.summary?.succeeded ?? 0, '执行完成并落盘'],
+              ['失败', data?.summary?.failed ?? 0, '含上游拒绝与超时'],
+            ])}
+            <Panel>
+              <div className="panel-title mb-3">按能力类型分布</div>
+              {entries.length ? (
+                entries.map(([k, v]) => (
+                  <div key={k}>
+                    <div className="r split text-xs">
+                      <span className="text-ink font-medium">{tr(k)}</span>
+                      <span className="font-mono text-soft">{String(v)} 次</span>
+                    </div>
+                    <div className="bar">
+                      <i style={{ width: (100 * Number(v)) / maxVal + '%' }} />
+                    </div>
+                  </div>
+                ))
+              ) : (
+                <Empty>近 30 天暂无新任务用量记录</Empty>
+              )}
+            </Panel>
+          </div>
+        );
+      }
+      case 'keys':
+        return (
+          <>
+            <div className="pad">
+              <Panel>
+                <div className="r split wrap">
+                  <div>
+                    <div className="panel-title">OpenAI 兼容接口</div>
+                    <small>Bearer 鉴权 · 仅允许本机 127.0.0.1 访问</small>
+                  </div>
+                  <Button
+                    variant="primary"
+                    onClick={() => {
+                      V('');
+                      M('创建子密钥');
+                    }}
+                  >
+                    创建子密钥
+                  </Button>
+                </div>
+                <div className="code-bar mt-3">
+                  <code className="fill">{endpointUrl || '接口未启动，请检查端口占用'}</code>
+                  {endpointUrl && (
+                    <Button size="sm" variant="ghost" onClick={() => copyText(endpointUrl, '接口地址已复制')}>
+                      复制
+                    </Button>
+                  )}
+                </div>
+              </Panel>
+            </div>
+            <Group>
+              <span>客户端授权</span>
+              <span className="text-muted font-mono">{rows.length}</span>
+            </Group>
+            {data && !rows.length && <Empty>暂无客户端授权</Empty>}
+            {rows.map((x) => (
+              <Row key={x.id}>
+                <span className="fill font-medium text-ink">{x.name}</span>
+                <code className="px-2 py-0.5 rounded bg-base border border-edge">{x.prefix}</code>
+                {x.revoked ? (
+                  <Badge value="已撤销" good={false} />
+                ) : (
+                  <Button
+                    size="sm"
+                    variant="danger"
+                    onClick={() => confirm('撤销此客户端授权', 'revoke', { id: x.id })}
+                  >
+                    撤销
+                  </Button>
+                )}
+              </Row>
+            ))}
+          </>
+        );
+      case 'settings':
+        return (
+          <div className="pad">
+            <Panel>
+              <div className="panel-title mb-3">工作区偏好</div>
+              <Select
+                label="启动默认页面"
+                aria-label="启动页面"
+                value={cat.settings.start}
+                onChange={(e) => mutate('settings', { ...cat.settings, start: +e.target.value })}
+              >
+                {nav.slice(0, 2).map((n, i) => (
+                  <option key={n} value={i}>
+                    {n}
+                  </option>
+                ))}
+              </Select>
+              <Select
+                label="网关状态刷新间隔"
+                aria-label="网关状态刷新间隔"
+                value={cat.settings.refresh}
+                onChange={(e) => mutate('settings', { ...cat.settings, refresh: +e.target.value })}
+              >
+                {[5, 10, 30, 60].map((i) => (
+                  <option key={i} value={i}>
+                    {i} 秒
+                  </option>
+                ))}
+              </Select>
+            </Panel>
+            <Panel>
+              <div className="panel-title">独立本机后台</div>
+              <p className="muted">
+                关闭桌面窗口后，独立 Node
+                服务与已启动的产品网关将继续在后台运行；插件目录、路由组、账号备注与偏好保存在本机 SQLite WAL
+                数据库。
+              </p>
+            </Panel>
+          </div>
+        );
+    }
+  }
+  return (
+    <section className="app">
+      <aside>
+        <Button variant="brand" onClick={() => setPage(0)}>
+          <img width="28" height="28" src="logo.svg" alt="PrismGate" />
+          <span>PrismGate</span>
+        </Button>
+        {pages.map((_, i) => (
+          <React.Fragment key={i}>
+            {i === 0 && <div className="caption">工作区</div>}
+            {i === 5 && (
+              <>
+                <div className="fill" />
+                <div className="caption">管理</div>
+              </>
+            )}
+            <NavItem active={page === i} onClick={() => setPage(i)}>
+              <Icon i={glyph[i]} />
+              <span>{nav[i]}</span>
+              {i === 1 && <span className="count">{products.length + cat.installed.length}</span>}
+            </NavItem>
+          </React.Fragment>
+        ))}
+        <button
+          aria-label="打开托盘面板"
+          title="打开托盘面板"
+          className="local r split"
+          onClick={() => api('showTray')}
+        >
+          <Badge good={online} value={online ? '网关在线' : '网关离线'} />
+          {online && (
+            <span className="font-mono text-[11px] text-muted">
+              {runningCount}/{products.length}
+            </span>
+          )}
+        </button>
+      </aside>
+      <div className="main">
+        <header>
+          <span className="text-muted">
+            <Icon i={glyph[page]} size={15} />
+          </span>
+          <Button variant="ghost" size="sm" onClick={() => setPage(page)}>
+            {nav[page]}
+          </Button>
+          {details && (
+            <>
+              <span className="text-muted">/</span>
+              <span className="text-ink font-medium">{title}</span>
+            </>
+          )}
+          <span className="fill" />
+          <Button
+            variant="ghost"
+            size="sm"
+            onClick={() => {
+              Q('');
+              M('快速前往');
+            }}
+          >
+            <Icon i={6} size={14} />
+            <span>快速前往</span>
+            <kbd className="kbd">Ctrl K</kbd>
+          </Button>
+        </header>
+        <div className="scroll" key={page + product + details}>
+          <PageHeader>
+            {details && (
+              <Button variant="ghost" size="sm" onClick={() => setPage(1)}>
+                ← 返回
+              </Button>
+            )}
+            {details && target && logo(target)}
+            <div className="fill">
+              <div className="r gap-2">
+                <h1>{mode === 'plugins' ? '产品插件' : title}</h1>
+                {details && target && <Tag>{target.family}</Tag>}
+              </div>
+            </div>
+            {mode === 'plugins' && <Button onClick={() => M('选择产品')}>添加账号</Button>}
+            {['plugins', 'market'].includes(mode) && (
+              <Button variant="primary" onClick={() => install()}>
+                <Icon i={5} size={14} />
+                安装插件
+              </Button>
+            )}
+            {details && !ext && p && state(p) && (
+              <Button
+                variant={state(p)?.running ? 'default' : 'primary'}
+                onClick={() =>
+                  confirm(state(p)?.running ? '停止服务可能中断任务' : '启动服务', 'power', {
+                    product: p.id,
+                    op: state(p)?.running ? 'stop' : 'start',
+                  })
+                }
+              >
+                {state(p)?.running ? '停止服务' : '启动服务'}
+              </Button>
+            )}
+            {mode === 'accounts' && (
+              <Button variant="primary" disabled={!online || (ext && !ext.enabled)} onClick={() => login()}>
+                添加账号
+              </Button>
+            )}
+          </PageHeader>
+          {details && (
+            <Tabs
+              items={['登录账号', '模型能力', '插件包']}
+              index={tab}
+              on={(i) => {
+                T(i);
+                Q('');
+                U(null);
+              }}
+            />
+          )}
+          {!modal && err && (
+            <div className="pad">
+              <Notice>
+                <div className="r split">
+                  <span>{err}</span>
+                  <Button variant="ghost" size="sm" onClick={() => refresh((x) => x + 1)}>
+                    刷新
+                  </Button>
+                </div>
+              </Notice>
+            </div>
+          )}
+          {!data &&
+          !err &&
+          ['accounts', 'models', 'keys', 'usage', 'tasks'].includes(mode) &&
+          (!ext || ext.enabled) ? (
+            <Empty>正在读取本机数据…</Empty>
+          ) : (
+            body()
+          )}
+        </div>
+        <footer>
+          <span className="fill">
+            {products.length} 个产品 · {cat.installed.length} 个扩展
+            {online ? ` · ${runningCount} 个网关运行中` : ''}
+          </span>
+          <span>{loading ? '正在处理…' : 'PrismGate · 本机工作区'}</span>
+        </footer>
+      </div>
+      {toast && (
+        <div className="toast" role="status">
+          {toast}
+        </div>
+      )}
+      {modal && (
+        <Modal title={modal} close={() => M('')}>
+          {modal === '创建子密钥' ? (
+            <>
+              <Field
+                label="客户端名称"
+                placeholder="如 PrismCanvas、本机 Agent"
+                value={spec}
+                onChange={(e) => V(e.target.value)}
+              />
+              <div className="dialog-footer">
+                <Button variant="ghost" onClick={() => M('')}>
+                  取消
+                </Button>
+                <Button
+                  variant="primary"
+                  disabled={!spec.trim() || loading}
+                  onClick={() => mutate('issueKey', { name: spec })}
+                >
+                  下一步
+                </Button>
+              </div>
+            </>
+          ) : modal === '快速前往' ? (
+            <>
+              <Field autoFocus value={q} placeholder="搜索页面和产品" onChange={(e) => Q(e.target.value)} />
+              <div className="max-h-80 overflow-auto">
+                {nav.map(
+                  (x, i) =>
+                    match(x) && (
+                      <Row key={i} onClick={() => setPage(i)}>
+                        <span className="text-soft">
+                          <Icon i={glyph[i]} />
+                        </span>
+                        <span className="fill text-ink">{x}</span>
+                      </Row>
+                    ),
+                )}
+                {products.map(renderProduct)}
+              </div>
+            </>
+          ) : modal === '选择产品' ? (
+            <div className="max-h-80 overflow-auto">
+              {products.map((x) => (
+                <Row key={x.id} onClick={() => setPage(1, x.id, true)}>
+                  {logo(x)}
+                  <span className="fill font-medium text-ink">{x.name}</span>
+                  <Tag>{x.family}</Tag>
+                </Row>
+              ))}
+            </div>
+          ) : modal === '安装插件' ? (
+            <>
+              <Tabs
+                items={['npm 包', 'Git 仓库', '本地文件夹']}
+                index={src}
+                on={(i) => {
+                  A(i);
+                  V('');
+                  E('');
+                }}
+              />
+              {src !== 2 && (
+                <Field
+                  label={src ? 'GitHub 仓库地址' : 'npm 包名与版本'}
+                  placeholder={src ? 'https://github.com/owner/repo#main' : '@scope/plugin@1.0.0'}
+                  value={spec}
+                  onChange={(e) => V(e.target.value)}
+                />
+              )}
+              <Notice>只读取包声明，不执行包内脚本。请勿填写凭据。</Notice>
+              <div className="dialog-footer">
+                <Button variant="ghost" onClick={() => M('')}>
+                  取消
+                </Button>
+                <Button
+                  disabled={loading}
+                  variant="primary"
+                  onClick={() => preview(['npm', 'git', 'folder'][src], spec.trim())}
+                >
+                  {src === 2 ? '选择目录并预览' : '预览安装'}
+                </Button>
+              </div>
+            </>
+          ) : modal === '确认安装' ? (
+            <>
+              <div className="kv-grid">
+                <div className="kv-item">
+                  <small>包名与版本</small>
+                  <span className="text-xs text-ink font-mono">
+                    {info.item.packageName}@{info.item.version}
+                  </span>
+                </div>
+                <div className="kv-item">
+                  <small>适配产品</small>
+                  <span className="text-xs text-ink">{info.item.adapter}</span>
+                </div>
+              </div>
+              <div className="r wrap gap-1.5 mb-2">
+                {info.item.capabilities.map((c: string) => (
+                  <Tag key={c}>{tr(c)}</Tag>
+                ))}
+              </div>
+              <small className="block mb-1">来源：{info.item.source}</small>
+              <div className="code-bar">
+                <code>
+                  {info.item.commit || info.item.integrity || '本地快照'}
+                  <br />
+                  SHA-256 {info.item.sha256}
+                </code>
+              </div>
+              <Notice>{info.before ? '替换旧版本 ' + info.before.version : '仅安装本次预览的快照'}</Notice>
+              <div className="dialog-footer">
+                <Button variant="ghost" onClick={() => M('')}>
+                  取消
+                </Button>
+                <Button variant="primary" onClick={() => mutate('install', { ticket: info.ticket })}>
+                  确认安装
+                </Button>
+              </div>
+            </>
+          ) : modal === '账号备注' ? (
+            <>
+              <Field
+                label="账号备注"
+                aria-label="账号备注"
+                maxLength={48}
+                value={spec}
+                onChange={(e) => V(e.target.value)}
+                placeholder="仅当前插件可见，留空清除"
+              />
+              <div className="dialog-footer">
+                <Button variant="ghost" onClick={() => M('')}>
+                  取消
+                </Button>
+                <Button
+                  variant="primary"
+                  onClick={() => mutate('alias', { product: target.id, id: info.id, label: spec })}
+                >
+                  保存备注
+                </Button>
+              </div>
+            </>
+          ) : modal === '添加 Google 账号' ? (
+            <>
+              <Field
+                label="Google 邮箱"
+                value={spec}
+                onChange={(e) => V(e.target.value)}
+                placeholder="example@gmail.com"
+              />
+              <div className="dialog-footer">
+                <Button variant="ghost" onClick={() => M('')}>
+                  取消
+                </Button>
+                <Button
+                  variant="primary"
+                  onClick={() => mutate('login', { product: target.id, id: spec.trim(), add: true })}
+                >
+                  关联并打开登录窗口
+                </Button>
+              </div>
+            </>
+          ) : modal === '登录进度' ? (
+            <>
+              <p className="text-ink">{tr(info.status)}</p>
+              <div className="dialog-footer">
+                {info.sid && (
+                  <Button onClick={() => mutate('poll', { product: target.id, sid: info.sid })}>
+                    检查登录结果
+                  </Button>
+                )}
+                {target.family === 'Google' && (
+                  <Button
+                    variant="primary"
+                    onClick={() => mutate('sync', { product: target.id, id: info.id })}
+                  >
+                    已登录，同步到 {target.name}
+                  </Button>
+                )}
+              </div>
+            </>
+          ) : (
+            <>
+              <p className="text-soft">请确认此操作。</p>
+              <div className="dialog-footer">
+                <Button variant="ghost" onClick={() => M('')}>
+                  取消
+                </Button>
+                <Button variant="primary" onClick={() => mutate(info.action, info.args)}>
+                  确认
+                </Button>
+              </div>
+            </>
+          )}
+          {err && <Notice>{err}</Notice>}
+          {loading && <p className="muted">正在处理…</p>}
+        </Modal>
+      )}
+    </section>
+  );
+}
+createRoot(document.getElementById('root')!).render(location.search === '?tray' ? <TrayPanel /> : <App />);

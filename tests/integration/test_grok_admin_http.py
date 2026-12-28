@@ -5,7 +5,7 @@ from http.client import HTTPConnection
 from http.server import ThreadingHTTPServer
 from unittest.mock import patch
 
-import app
+from tests.compat import http_host as app
 from core.grok_admin_http import GrokAdminSessions
 
 

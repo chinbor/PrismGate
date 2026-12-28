@@ -22,7 +22,7 @@ from unittest.mock import patch
 
 from PIL import Image
 
-import app as gm_app
+from tests.compat import http_host as gm_app
 from core import account_probe, api_keys, asset_store, grok_adapter, model_catalog, model_health, model_tester, v1_gateway
 from core.task_queue import TaskQueue
 

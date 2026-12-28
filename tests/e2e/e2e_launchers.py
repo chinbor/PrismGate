@@ -18,7 +18,7 @@ class WindowsLauncherTests(unittest.TestCase):
             root = Path(tmp).resolve() / "本地 PrismGate"
             (root / "scripts").mkdir(parents=True)
             venv.EnvBuilder(with_pip=False).create(root / ".venv")
-            desktop = root / "desktop-next"
+            desktop = root / "desktop"
             binary = desktop / "node_modules/electron/dist/electron.exe"
             binary.parent.mkdir(parents=True)
             (desktop / "dist").mkdir()

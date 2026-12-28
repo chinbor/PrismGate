@@ -404,7 +404,7 @@ class MuseRestartRecoveryV2Tests(unittest.TestCase):
         )
 
     def test_history_unknown_interrupt_does_not_prompt_resubmit(self):
-        history_js = Path(__file__).resolve().parents[2] / "ui" / "history.js"
+        history_js = Path(__file__).resolve().parents[2] / "desktop/src/index.tsx"
         text = history_js.read_text(encoding="utf-8")
         self.assertIn("不要重新提交", text)
         self.assertIn("结果待确认，不要重新提交", text)

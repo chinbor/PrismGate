@@ -14,7 +14,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest.mock import patch
 
-import app as gm_app
+from tests.compat import http_host as gm_app
 import mcp_server
 from core import api_keys, asset_store, v1_gateway, v1_http_security
 

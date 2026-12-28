@@ -5,8 +5,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-import app
-from core import model_health
+from core import config, model_catalog, model_health, model_tester
 
 
 class ModelHealthTests(unittest.TestCase):
@@ -14,16 +13,17 @@ class ModelHealthTests(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.path = patch.object(model_health, 'PATH', str(Path(self.temp.name) / 'health.json'))
         self.path.start()
+        self.services = config.load_services()
 
     def tearDown(self):
         self.path.stop()
         self.temp.cleanup()
 
     def test_categories_and_video_modes(self):
-        self.assertEqual(app.classify_model_meta('aistudio2api', 'gemini-3.8-flash-tts')['category'], 'audio')
-        self.assertEqual(app.classify_model_meta('aistudio2api', 'lyria-3.5')['category'], 'music')
-        self.assertEqual(app.classify_model_meta('flow2api', 'veo-3.1-lite-i2v-4s-portrait')['min_images'], 1)
-        self.assertEqual(app.classify_model_meta('muse2api', 'muse-video')['durations'], [])
+        self.assertEqual(model_catalog.classify_model_meta('aistudio2api', 'gemini-3.8-flash-tts')['category'], 'audio')
+        self.assertEqual(model_catalog.classify_model_meta('aistudio2api', 'lyria-3.5')['category'], 'music')
+        self.assertEqual(model_catalog.classify_model_meta('flow2api', 'veo-3.1-lite-i2v-4s-portrait')['min_images'], 1)
+        self.assertEqual(model_catalog.classify_model_meta('muse2api', 'muse-video')['durations'], [])
 
     def request(self, payload, responses):
         calls = []
@@ -54,11 +54,8 @@ class ModelHealthTests(unittest.TestCase):
             def close(self):
                 return None
 
-        with (
-            patch.object(app, '_get_service_api_key', return_value='test'),
-            patch('core.model_tester.http.client.HTTPConnection', FakeConn),
-        ):
-            result = app.run_model_test(payload)
+        with patch('core.model_tester.http.client.HTTPConnection', FakeConn):
+            result = model_tester.run_model_test(payload, self.services, lambda _sid: 'test')
         return result, calls
 
     def test_stream_error_is_failure(self):
@@ -104,7 +101,11 @@ class ModelHealthTests(unittest.TestCase):
         self.assertEqual(len(h['scopes']), 2)
 
     def test_invalid_input_does_not_change_health(self):
-        result = app.run_model_test({'id':'flow2api','model':'veo-3.1-lite-i2v-4s-portrait','prompt':'test'})
+        result = model_tester.run_model_test(
+            {'id': 'flow2api', 'model': 'veo-3.1-lite-i2v-4s-portrait', 'prompt': 'test'},
+            self.services,
+            lambda _sid: 'test',
+        )
         self.assertFalse(result['ok'])
         self.assertEqual(model_health.read(), {})
 

@@ -68,33 +68,14 @@ def save_channels(channels: list[str] | tuple[str, ...]) -> tuple[str, ...]:
     path = _settings_path()
     from core.settings_store import SettingsCorruptError, SettingsStore, SettingsWriteError
 
-    store = None
-    try:
-        import app
-
-        candidate = getattr(app, "_SETTINGS_STORE", None)
-        if candidate is not None and os.path.abspath(getattr(candidate, "path", "")) == os.path.abspath(path):
-            store = candidate
-    except Exception:
-        store = None
-    if store is None:
-        store = SettingsStore(path)
-        store.load()
+    store = SettingsStore(path)
+    store.load()
     if store.corrupt:
         raise SettingsCorruptError(f"设置文件损坏，已拒绝覆盖: {path}")
     try:
         saved = store.patch({"grok_channels": list(cleaned)})
     except (SettingsCorruptError, SettingsWriteError):
         raise
-    try:
-        import app
-
-        app._SETTINGS["grok_channels"] = list(saved.get("grok_channels") or cleaned)
-        sync = getattr(app, "_sync_settings_memory", None)
-        if callable(sync):
-            sync(saved)
-    except Exception:
-        pass
     return tuple(cleaned)
 
 

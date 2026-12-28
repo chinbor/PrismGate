@@ -1,7 +1,7 @@
 Set ws = CreateObject("WScript.Shell")
 Set fso = CreateObject("Scripting.FileSystemObject")
 dir = fso.GetParentFolderName(fso.GetParentFolderName(WScript.ScriptFullName))
-desktop = dir & "\desktop-next"
+desktop = dir & "\desktop"
 electron = desktop & "\node_modules\electron\dist\electron.exe"
 If fso.FileExists(electron) And fso.FileExists(desktop & "\dist\main.cjs") Then
     ws.CurrentDirectory = desktop
@@ -10,5 +10,5 @@ If fso.FileExists(electron) And fso.FileExists(desktop & "\dist\main.cjs") Then
     ws.Run """" & electron & """ .", 1, False
     WScript.Quit
 End If
-WScript.Echo "PrismGate desktop missing. Run npm ci and npm run build in desktop-next."
+WScript.Echo "PrismGate desktop missing. Run npm ci and npm run build in desktop."
 WScript.Quit 1

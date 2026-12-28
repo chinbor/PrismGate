@@ -12,7 +12,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from core.account_sync import AccountSyncManager, _atomic_write_accounts
-from core.manager_exit import ManagerExitController
+from tests.compat.manager_exit import ManagerExitController
 
 
 FAKE_A = "fake-a@example.test"

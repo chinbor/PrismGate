@@ -10,7 +10,7 @@ from http.server import ThreadingHTTPServer
 from pathlib import Path
 from unittest.mock import patch
 
-import app
+from tests.compat import http_host as app
 from core import v1_gateway, v1_task_store
 
 
@@ -131,26 +131,13 @@ class ConsoleIntegrationTests(unittest.TestCase):
                 self.opener.open(req, timeout=4)
             self.assertEqual(ctx.exception.code, 400)
 
-    def test_dashboard_loads_versioned_scripts_and_styles(self):
-        html = self.get("/")[1].decode()
-        paths = re.findall(r'(?:src|href)="(/[^"]+\.(?:js|css)\?v=[^"]+)"', html)
-        assets = [path.split("?")[0] for path in paths]
-        self.assertIn("/app.js", assets)
-        self.assertIn("/nav.js", assets)
-        self.assertIn("/plugins.js", assets)
-        self.assertIn("/plugins.css", assets)
-        self.assertIn("/style.css", assets)
-        for module in ("history", "access", "model_details"):
-            self.assertIn(f"/{module}.css", assets)
-            self.assertLess(assets.index("/app.js"), assets.index(f"/{module}.js"))
-            self.assertLess(assets.index(f"/{module}.js"), assets.index("/nav.js"))
-        self.assertLess(assets.index("/ops.js"), assets.index("/nav.js"))
-        self.assertEqual(len(set(assets)), len(assets))
-        for path, asset in zip(paths, assets):
-            with self.subTest(asset=asset):
-                mime, content = self.get(path)
-                self.assertEqual(mime, "application/javascript" if asset.endswith(".js") else "text/css")
-                self.assertEqual(content, (Path(app.UI_DIR) / asset[1:]).read_bytes())
+    def test_desktop_entry_loads_only_local_built_assets(self):
+        root = Path(__file__).resolve().parents[2] / "desktop"
+        html = (root / "src/index.html").read_text("utf8")
+        assets = re.findall(r'(?:src|href)="([^"]+)"', html)
+        self.assertEqual(assets, ["view.css", "view.js"])
+        self.assertIn("script-src 'self'", html)
+        self.assertIn("default-src 'none'", html)
         # 白名单边界：非白名单脚本路径仍不可访问
         with self.assertRaises(urllib.error.HTTPError) as ctx:
             self.get("/not_whitelisted.js")

@@ -20,6 +20,7 @@ import base64
 import json
 import mimetypes
 import os
+import re
 import sys
 import tempfile
 import time
@@ -32,8 +33,35 @@ from typing import Any
 from core import v1_http_security
 
 MANAGER_DIR = os.path.dirname(os.path.abspath(__file__))
-BASE_URL = os.environ.get("GM_BASE_URL", "http://127.0.0.1:18999").rstrip("/")
+BASE_URL = os.environ.get("GM_BASE_URL", "http://127.0.0.1:18998").rstrip("/")
 DEFAULT_MEDIA_DIR = os.path.join(tempfile.gettempdir(), "gm_mcp_media")
+
+_SERVICE_PREFIX = {
+    "flow2api": "flow",
+    "flowmusic2api": "flowmusic",
+    "aistudio2api": "aistudio",
+    "gemini2api": "gemini",
+    "vids2api": "vids",
+    "grok2api": "grok",
+    "muse2api": "muse",
+}
+_PRODUCT_CATEGORIES = {
+    "flow": {"image", "video"},
+    "flowmusic": {"music"},
+    "aistudio": {"text", "image", "video", "music", "audio"},
+    "gemini": {"text", "image"},
+    "vids": {"image", "video", "audio"},
+    "grok": {"text"},
+    "muse": {"text", "image", "video"},
+}
+_AUTO_KIND = {
+    "auto/image-best": "image",
+    "auto/video-best": "video",
+    "auto/music-best": "music",
+    "auto/tts-best": "audio",
+    "auto/text-best": "text",
+}
+_SECRET_RE = re.compile(r"(?i)(bearer\s+)\S+|pgk-[A-Za-z0-9_-]+|gm_[A-Za-z0-9._-]+")
 
 _MIME_EXT = {
     "image/png": ".png",
@@ -49,36 +77,186 @@ _MIME_EXT = {
 }
 
 
+def _api_base() -> str:
+    base = str(BASE_URL or "").strip().rstrip("/")
+    if base.lower().endswith("/v1"):
+        base = base[:-3].rstrip("/")
+    return base
+
+
+def _read_secret_file(path: str) -> str:
+    if not path or not os.path.isfile(path):
+        return ""
+    try:
+        with open(path, encoding="utf-8") as f:
+            return f.read().strip()
+    except Exception:
+        return ""
+
+
+def _settings_payload() -> dict[str, Any]:
+    for settings_path in (
+        os.path.join(MANAGER_DIR, "data", "settings.json"),
+        os.path.join(MANAGER_DIR, "settings.json"),
+    ):
+        if not os.path.isfile(settings_path):
+            continue
+        try:
+            with open(settings_path, encoding="utf-8") as f:
+                data = json.load(f)
+            if isinstance(data, dict):
+                return data
+        except Exception:
+            continue
+    return {}
+
+
 def _load_api_key() -> str:
     env_k = os.environ.get("GM_API_KEY", "").strip()
     if env_k:
         return env_k
-    settings_path = os.path.join(MANAGER_DIR, "data", "settings.json")
-    if not os.path.isfile(settings_path):
-        settings_path = os.path.join(MANAGER_DIR, "settings.json")
-    if os.path.isfile(settings_path):
-        try:
-            with open(settings_path, encoding="utf-8") as f:
-                return str(json.load(f).get("v1_api_key") or "").strip()
-        except Exception:
-            pass
-    return ""
+    file_k = _read_secret_file(os.environ.get("GM_API_KEY_FILE", "").strip())
+    if file_k:
+        return file_k
+    settings = _settings_payload()
+    for field in ("mcp_api_key", "v1_api_key"):
+        value = str(settings.get(field) or "").strip()
+        if value.startswith("pgk-"):
+            return value
+    return str(settings.get("v1_api_key") or settings.get("mcp_api_key") or "").strip()
+
+
+def _redact_text(text: Any) -> str:
+    raw = str(text or "")
+    key = ""
+    try:
+        key = _load_api_key()
+    except Exception:
+        key = ""
+    if key:
+        raw = raw.replace(key, "[redacted]")
+    return _SECRET_RE.sub(lambda m: (m.group(1) + "[redacted]") if m.group(1) else "[redacted]", raw)
+
+
+def _auth_headers() -> dict[str, str]:
+    headers: dict[str, str] = {}
+    key = _load_api_key()
+    if key:
+        headers["Authorization"] = f"Bearer {key}"
+    return headers
 
 
 def _req_json(method: str, path: str, body: dict[str, Any] | None = None, timeout: float = 60.0) -> dict[str, Any]:
     headers = {"Content-Type": "application/json"}
-    key = _load_api_key()
-    if key:
-        headers["Authorization"] = f"Bearer {key}"
+    headers.update(_auth_headers())
     data = json.dumps(body, ensure_ascii=False).encode("utf-8") if body is not None else None
-    req = urllib.request.Request(BASE_URL + path, data=data, headers=headers, method=method)
-    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    req = urllib.request.Request(_api_base() + path, data=data, headers=headers, method=method)
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirectHandler())
     try:
         with opener.open(req, timeout=timeout) as resp:
-            return json.loads(resp.read().decode("utf-8", errors="replace"))
+            payload = json.loads(resp.read().decode("utf-8", errors="replace"))
+            if isinstance(payload, dict):
+                return payload
+            return {"data": payload}
     except urllib.error.HTTPError as e:
-        err_txt = e.read().decode("utf-8", errors="replace")[:400]
+        if 300 <= int(e.code) < 400:
+            raise RuntimeError(f"HTTP {e.code}: 接口拒绝重定向") from e
+        err_txt = _redact_text(e.read().decode("utf-8", errors="replace")[:400])
         raise RuntimeError(f"HTTP {e.code}: {err_txt}") from e
+    except RuntimeError:
+        raise
+    except Exception as exc:
+        raise RuntimeError(_redact_text(f"请求失败 ({type(exc).__name__})")) from exc
+
+
+def _normalize_model_entry(item: Any) -> dict[str, Any] | None:
+    if isinstance(item, str) and item.strip():
+        return {"id": item.strip()}
+    if isinstance(item, dict) and str(item.get("id") or "").strip():
+        return item
+    return None
+
+
+def _fetch_model_entries() -> list[dict[str, Any]] | None:
+    try:
+        payload = _req_json("GET", "/v1/models")
+    except Exception:
+        return None
+    data = payload.get("data") if isinstance(payload, dict) else None
+    if not isinstance(data, list):
+        return None
+    out: list[dict[str, Any]] = []
+    for item in data:
+        norm = _normalize_model_entry(item)
+        if norm:
+            out.append(norm)
+    return out
+
+
+def _infer_categories(model_id: Any) -> set[str]:
+    mid = str(model_id or "").strip()
+    if not mid or "/" not in mid:
+        return set()
+    prefix = mid.split("/", 1)[0]
+    prefix = _SERVICE_PREFIX.get(prefix, prefix)
+    if prefix == "group":
+        return set()
+    return set(_PRODUCT_CATEGORIES.get(prefix) or ())
+
+
+def _map_legacy_model_id(model: str) -> str:
+    raw = str(model or "").strip()
+    if "/" not in raw:
+        return raw
+    prefix, rest = raw.split("/", 1)
+    mapped = _SERVICE_PREFIX.get(prefix)
+    return f"{mapped}/{rest}" if mapped and rest else raw
+
+
+def _model_matches_category(entry: dict[str, Any], category: str) -> bool:
+    if category == "all":
+        return True
+    declared = str(entry.get("category") or "").strip()
+    if declared:
+        return declared == category
+    inferred = _infer_categories(entry.get("id"))
+    return (not inferred) or category in inferred
+
+
+def _model_is_recommended(entry: dict[str, Any]) -> bool:
+    if "recommended" in entry or "is_alias" in entry:
+        return bool(entry.get("recommended") or entry.get("is_alias"))
+    return True
+
+
+def _resolve_model(model: str, kind: str) -> str:
+    requested = str(model or "").strip()
+    entries = _fetch_model_entries()
+    if entries is None:
+        return requested
+    ids = [str(item.get("id") or "") for item in entries if item.get("id")]
+    idset = set(ids)
+    if requested in idset:
+        return requested
+    mapped = _map_legacy_model_id(requested)
+    if mapped in idset:
+        return mapped
+    if requested.startswith("auto/"):
+        want = _AUTO_KIND.get(requested) or kind
+        for item in entries:
+            mid = str(item.get("id") or "")
+            if not mid or mid.startswith("group/"):
+                continue
+            if _model_matches_category(item, want):
+                return mid
+        for mid in ids:
+            if mid.startswith("group/"):
+                return mid
+    return mapped or requested
+
+
+def _http_missing(exc: Exception) -> bool:
+    return str(exc).startswith("HTTP 404")
 
 
 def _save_data_url(data_url: str, save_path: str = "", idx: int = 0) -> str | None:
@@ -115,17 +293,14 @@ class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
 
 def _resolve_local_asset_url(item: str) -> tuple[str | None, str | None]:
     """严格校验受保护资产下载目标（资产 ID、可信基址、路径前缀与无 query/fragment）。"""
-    return v1_http_security.validate_protected_asset_download_url(item, BASE_URL)
+    return v1_http_security.validate_protected_asset_download_url(item, _api_base())
 
 
 def _download_local_asset(asset_url: str, save_path: str, idx: int = 0) -> str:
     safe_url, err = _resolve_local_asset_url(asset_url)
     if err or not safe_url:
         raise RuntimeError(err or "受保护资产地址校验失败，已拒绝下载")
-    headers: dict[str, str] = {}
-    key = _load_api_key()
-    if key:
-        headers["Authorization"] = f"Bearer {key}"
+    headers = _auth_headers()
     req = urllib.request.Request(safe_url, headers=headers, method="GET")
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirectHandler())
     try:
@@ -208,12 +383,17 @@ def _materialize_large_media(result: dict[str, Any], save_path: str = "", inline
 
 def _submit_and_poll(submit_path: str, poll_prefix: str, payload: dict[str, Any], max_wait: float = 360.0) -> dict[str, Any]:
     created = _req_json("POST", submit_path, payload, timeout=30.0)
+    if isinstance(created.get("body"), dict) and not created.get("id"):
+        created = created["body"]
     tid = created.get("id")
     if not tid:
-        raise RuntimeError(f"未返回任务 ID: {created}")
+        raise RuntimeError(_redact_text(f"未返回任务 ID: {created}"))
+    quoted = urllib.parse.quote(str(tid), safe="")
     deadline = time.monotonic() + max_wait
     while time.monotonic() < deadline:
-        st = _req_json("GET", f"{poll_prefix}/{tid}", timeout=20.0)
+        st = _req_json("GET", f"{poll_prefix}/{quoted}", timeout=20.0)
+        if isinstance(st.get("body"), dict) and not st.get("status"):
+            st = st["body"]
         status = st.get("status")
         if status in ("succeeded", "failed", "cancelled"):
             return st
@@ -360,19 +540,30 @@ def _handle_tool_call(name: str, args: dict[str, Any]) -> Any:
     if name == "list_models":
         cat = str(args.get("category") or "all")
         only_rec = bool(args.get("only_recommended", True))
-        models = _req_json("GET", "/v1/models").get("data") or []
+        models = _fetch_model_entries()
+        if models is None:
+            models = []
+            raw = _req_json("GET", "/v1/models").get("data") or []
+            for item in raw:
+                norm = _normalize_model_entry(item)
+                if norm:
+                    models.append(norm)
         out = []
         for m in models:
-            if cat != "all" and m.get("category") != cat:
+            if not _model_matches_category(m, cat):
                 continue
-            if only_rec and not (m.get("recommended") or m.get("is_alias")):
+            if only_rec and not _model_is_recommended(m):
                 continue
+            mid = str(m.get("id") or "")
+            inferred_cats = _infer_categories(mid)
+            inferred = next((c for c in ("image", "video", "music", "audio", "text") if c in inferred_cats), None)
+            prefix = mid.split("/", 1)[0] if "/" in mid else ""
             out.append({
                 "id": m.get("id"),
-                "category": m.get("category"),
+                "category": m.get("category") or inferred,
                 "sub_category": m.get("sub_category_label"),
                 "tier": m.get("tier"),
-                "gateway": m.get("gateway_name") or m.get("gateway"),
+                "gateway": m.get("gateway_name") or m.get("gateway") or _SERVICE_PREFIX.get(prefix, prefix) or None,
                 "tags": m.get("tags"),
                 "use_case": m.get("use_case"),
                 "supported_params": m.get("supported_params"),
@@ -381,7 +572,7 @@ def _handle_tool_call(name: str, args: dict[str, Any]) -> Any:
 
     if name == "generate_image":
         payload = {
-            "model": args.get("model") or "auto/image-best",
+            "model": _resolve_model(str(args.get("model") or "auto/image-best"), "image"),
             "prompt": args["prompt"],
             "n": int(args.get("n") or 1),
         }
@@ -393,7 +584,7 @@ def _handle_tool_call(name: str, args: dict[str, Any]) -> Any:
 
     if name == "generate_video":
         payload = {
-            "model": args.get("model") or "auto/video-best",
+            "model": _resolve_model(str(args.get("model") or "auto/video-best"), "video"),
             "prompt": args["prompt"],
         }
         for k in ("aspect_ratio", "duration", "images", "video_media_id"):
@@ -404,7 +595,7 @@ def _handle_tool_call(name: str, args: dict[str, Any]) -> Any:
 
     if name == "generate_music":
         payload = {
-            "model": args.get("model") or "auto/music-best",
+            "model": _resolve_model(str(args.get("model") or "auto/music-best"), "music"),
             "prompt": args["prompt"],
         }
         res = _submit_and_poll("/v1/audio/tasks", "/v1/audio/tasks", payload, max_wait=240.0)
@@ -412,7 +603,7 @@ def _handle_tool_call(name: str, args: dict[str, Any]) -> Any:
 
     if name == "text_to_speech":
         payload = {
-            "model": args.get("model") or "auto/tts-best",
+            "model": _resolve_model(str(args.get("model") or "auto/tts-best"), "audio"),
             "prompt": args["prompt"],
         }
         if args.get("voice"):
@@ -421,26 +612,85 @@ def _handle_tool_call(name: str, args: dict[str, Any]) -> Any:
         return _materialize_large_media(res, save_path=str(args.get("save_path") or ""))
 
     if name == "get_capabilities":
-        return _req_json("GET", "/api/v1-gateway/capabilities")
+        try:
+            return _req_json("GET", "/api/v1-gateway/capabilities")
+        except RuntimeError as exc:
+            if not _http_missing(exc):
+                raise
+            models = _fetch_model_entries() or []
+            return {
+                "source": "/v1/models",
+                "legacy_unavailable": True,
+                "models": [
+                    {
+                        "id": m.get("id"),
+                        "category": m.get("category") or next(iter(_infer_categories(m.get("id"))), None),
+                    }
+                    for m in models
+                ],
+            }
 
     if name == "route_preview":
-        model = urllib.parse.quote(str(args.get("model") or ""), safe="")
+        raw_model = str(args.get("model") or "")
+        model = urllib.parse.quote(raw_model, safe="")
         strat = urllib.parse.quote(str(args.get("strategy") or "balanced"), safe="")
-        return _req_json("GET", f"/api/v1-gateway/route-preview?model={model}&strategy={strat}")
+        try:
+            return _req_json("GET", f"/api/v1-gateway/route-preview?model={model}&strategy={strat}")
+        except RuntimeError as exc:
+            if not _http_missing(exc):
+                raise
+            resolved = _resolve_model(raw_model, _AUTO_KIND.get(raw_model, "image"))
+            return {
+                "source": "/v1/models",
+                "legacy_unavailable": True,
+                "model": raw_model,
+                "selected": resolved,
+                "strategy": str(args.get("strategy") or "balanced"),
+            }
 
     if name == "get_analytics":
         days = int(args.get("days") or 30)
-        return _req_json("GET", f"/api/v1-gateway/analytics?days={days}")
+        try:
+            return _req_json("GET", f"/api/v1-gateway/analytics?days={days}")
+        except RuntimeError as exc:
+            if not _http_missing(exc):
+                raise
+            return {
+                "source": "/v1/models",
+                "legacy_unavailable": True,
+                "days": days,
+                "summary": {},
+            }
 
     if name == "get_task":
         tid = urllib.parse.quote(str(args.get("task_id") or ""), safe="")
         kind = str(args.get("kind") or "image")
-        ep = "/v1/videos" if kind == "video" else ("/v1/audio/tasks" if kind == "audio" else "/v1/images/tasks")
-        return _req_json("GET", f"{ep}/{tid}")
+        endpoints = {
+            "video": "/v1/videos",
+            "audio": "/v1/audio/tasks",
+            "image": "/v1/images/tasks",
+        }
+        order = [kind] + [k for k in ("image", "video", "audio") if k != kind]
+        last_exc: Exception | None = None
+        for item in order:
+            ep = endpoints.get(item) or endpoints["image"]
+            try:
+                return _req_json("GET", f"{ep}/{tid}")
+            except RuntimeError as exc:
+                last_exc = exc
+                if not _http_missing(exc):
+                    raise
+        raise last_exc or RuntimeError("找不到任务")
 
     if name == "cancel_task":
         tid = str(args.get("task_id") or "").strip()
-        return _req_json("POST", "/api/v1-gateway/tasks/cancel", {"id": tid})
+        quoted = urllib.parse.quote(tid, safe="")
+        try:
+            return _req_json("POST", f"/v1/tasks/{quoted}/cancel", {})
+        except RuntimeError as exc:
+            if not _http_missing(exc):
+                raise
+            return _req_json("POST", "/api/v1-gateway/tasks/cancel", {"id": tid})
 
     if name == "transcribe_audio":
         file_path = str(args.get("file_path") or "").strip()
@@ -511,7 +761,7 @@ def main() -> None:
                 _write_msg({
                     "jsonrpc": "2.0",
                     "id": req_id,
-                    "result": {"isError": True, "content": [{"type": "text", "text": str(exc)}]},
+                    "result": {"isError": True, "content": [{"type": "text", "text": _redact_text(exc)}]},
                 })
         elif req_id is not None:
             _write_msg({"jsonrpc": "2.0", "id": req_id, "error": {"code": -32601, "message": f"Method not found: {method}"}})

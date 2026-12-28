@@ -13,7 +13,7 @@ class ProductWorkerTests(unittest.TestCase):
         home = self.enterContext(tempfile.TemporaryDirectory())
         self.enterContext(patch.dict(os.environ, PRISMGATE_NEXT_HOME=home))
         self.enterContext(patch.object(v1_gateway, "_TASK_DB_PATH", str(Path(home) / "archive.db")))
-        source = Path(__file__).resolve().parents[2] / "desktop-next/worker.py"
+        source = Path(__file__).resolve().parents[2] / "desktop/worker.py"
         spec = importlib.util.spec_from_file_location("product_worker", source)
         self.worker = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(self.worker)
@@ -54,3 +54,18 @@ class ProductWorkerTests(unittest.TestCase):
         for product in ("grok2api", "muse2api"):
             item, = self.worker.accounts(product, "accounts", {})
             self.assertEqual(set(item), {"id", "label", "enabled", "status"})
+
+    def test_remove_google_account_unlinks_only_selected_plugin(self):
+        self.assertTrue(self.worker.accounts("flow2api", "removeAccount", {"id": self.aid}))
+        self.google.upsert_account.assert_called_once_with({"email": self.aid, "sync_flow2api": False})
+
+    def test_grok_and_muse_toggle_and_remove(self):
+        self.google.dispatch.return_value = {"ok": True}
+        self.assertTrue(self.worker.accounts("grok2api", "toggleAccount", {"id": "g1", "enabled": False}))
+        self.google.dispatch.assert_called_with("toggle", {"id": "g1", "enabled": False})
+        self.assertTrue(self.worker.accounts("muse2api", "toggleAccount", {"id": "m1", "enabled": True}))
+        self.google.dispatch.assert_called_with("enable", {"id": "m1", "enabled": True})
+        self.assertTrue(self.worker.accounts("grok2api", "removeAccount", {"id": "g1"}))
+        self.google.dispatch.assert_called_with("delete", {"id": "g1"})
+        self.assertTrue(self.worker.accounts("muse2api", "removeAccount", {"id": "m1"}))
+        self.google.dispatch.assert_called_with("delete", {"id": "m1"})

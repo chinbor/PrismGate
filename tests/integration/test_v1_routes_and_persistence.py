@@ -13,7 +13,7 @@ from http.server import ThreadingHTTPServer
 from pathlib import Path
 from unittest.mock import patch
 
-import app as gm_app
+from tests.compat import http_host as gm_app
 from core import model_catalog, model_health, v1_gateway
 
 SERVICES = [

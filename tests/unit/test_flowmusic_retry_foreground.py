@@ -261,8 +261,8 @@ class FlowMusicRetryForegroundTests(unittest.TestCase):
         mock_focus.assert_called_once_with(9555, self._profile_dir(self.email_a), 88)
 
     def test_ui_prompts_existing_toast_on_flowmusic_retry(self) -> None:
-        text = (BASE_DIR / "ui" / "access.js").read_text(encoding="utf-8")
-        self.assertIn("retryTargets.indexOf('flowmusic2api')", text)
+        text = (BASE_DIR / "desktop/src/index.tsx").read_text(encoding="utf-8")
+        self.assertIn("action === 'sync' && args.product === 'flowmusic'", text)
         self.assertIn(HINT, text)
         self.assertNotIn("Input.dispatchMouseEvent", text)
         src = (BASE_DIR / "core" / "account_sync.py").read_text(encoding="utf-8")

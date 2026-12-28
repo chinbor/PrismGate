@@ -278,43 +278,43 @@ class PortableFirstbootCheckTests(unittest.TestCase):
         self.assertFalse(firstboot.process_alive(int(created["pid"])))
 
     def test_job_cleans_child_after_parent_exit(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            tmp_root = Path(tmp)
-            marker = tmp_root / "child.pid"
-            proc, job = firstboot.start_in_job(
-                [
-                    sys.executable,
-                    "-c",
-                    (
-                        "import subprocess, sys, time\n"
-                        "from pathlib import Path\n"
-                        "child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])\n"
-                        "Path(sys.argv[1]).write_text(str(child.pid), encoding='utf-8')\n"
-                        "time.sleep(60)\n"
-                    ),
-                    str(marker),
-                ],
-                tmp_root,
-                tmp_root / "out.log",
-                tmp_root / "err.log",
-            )
-            try:
-                deadline = time.time() + 8
-                while time.time() < deadline and not marker.is_file():
-                    time.sleep(0.1)
-                self.assertTrue(marker.is_file())
-                child_pid = int(marker.read_text(encoding="utf-8"))
+        tmp_root = Path(tempfile.mkdtemp(prefix=firstboot.TEMP_PREFIX))
+        self.addCleanup(firstboot.remove_owned_tempdir, tmp_root)
+        marker = tmp_root / "child.pid"
+        proc, job = firstboot.start_in_job(
+            [
+                sys.executable,
+                "-c",
+                (
+                    "import subprocess, sys, time\n"
+                    "from pathlib import Path\n"
+                    "child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])\n"
+                    "Path(sys.argv[1]).write_text(str(child.pid), encoding='utf-8')\n"
+                    "time.sleep(60)\n"
+                ),
+                str(marker),
+            ],
+            tmp_root,
+            tmp_root / "out.log",
+            tmp_root / "err.log",
+        )
+        try:
+            deadline = time.time() + 8
+            while time.time() < deadline and not marker.is_file():
+                time.sleep(0.1)
+            self.assertTrue(marker.is_file())
+            child_pid = int(marker.read_text(encoding="utf-8"))
+            proc.kill()
+            proc.wait(timeout=5)
+            self.assertTrue(firstboot.process_alive(child_pid))
+            firstboot.cleanup_job(job, [proc.pid, child_pid], ports=())
+            self.assertFalse(firstboot.process_alive(child_pid))
+        finally:
+            firstboot.close_proc_logs(proc)
+            job.terminate()
+            job.close()
+            if proc.poll() is None:
                 proc.kill()
-                proc.wait(timeout=5)
-                self.assertTrue(firstboot.process_alive(child_pid))
-                firstboot.cleanup_job(job, [proc.pid, child_pid], ports=())
-                self.assertFalse(firstboot.process_alive(child_pid))
-            finally:
-                firstboot.close_proc_logs(proc)
-                job.terminate()
-                job.close()
-                if proc.poll() is None:
-                    proc.kill()
 
     def test_tempdir_delete_retries_brief_lock_and_fails_closed(self):
         brief = Path(tempfile.mkdtemp(prefix=firstboot.TEMP_PREFIX))
@@ -370,7 +370,7 @@ class PortableFirstbootCheckTests(unittest.TestCase):
                 firstboot, "wait_owned_listener", return_value=4242
             ), patch.object(
                 firstboot, "window_titles_for_pid", return_value=[]
-            ), patch.object(firstboot, "assert_local_and_ps8"), patch.object(
+            ), patch.object(firstboot, "assert_local_api_auth"), patch.object(
                 firstboot, "assert_gateways_not_started"
             ), patch.object(firstboot, "assert_data_stays_local"), patch.object(
                 firstboot, "cleanup_job"

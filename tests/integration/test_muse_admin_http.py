@@ -15,7 +15,7 @@ from http.client import HTTPConnection
 from http.server import ThreadingHTTPServer
 from unittest.mock import patch
 
-import app
+from tests.compat import http_host as app
 from core import account_probe, grok_adapter, model_catalog, model_health, v1_gateway
 from core.muse_accounts import (
     ACCOUNT_WHITELIST_FIELDS,

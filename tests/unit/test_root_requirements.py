@@ -72,7 +72,10 @@ class RootRequirementsContractTests(unittest.TestCase):
             workflow.index("pydantic>=2.12.5,<3.0.0"),
             workflow.rindex("google-colab-cli"),
         )
-        self.assertIn("pip install -r requirements.txt pyinstaller", workflow)
+        self.assertIn("pip install -r requirements.txt", workflow)
+        self.assertIn("node desktop/stage.mjs", workflow)
+        self.assertIn("npm run build", workflow)
+        self.assertNotIn("pyinstaller --", workflow)
 
     def test_installed_desktop_packages_meet_floors_when_present(self):
         try:
