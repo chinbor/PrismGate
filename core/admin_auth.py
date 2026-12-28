@@ -396,6 +396,21 @@ def apply_admin_auth_settings(
     auto_login_enabled = bool(payload.get("auto_login_enabled", cur.get("auto_login_enabled", True)))
     muse_key = str(payload.get("muse_key") or "").strip()
 
+    fm_db = gateway_path(workspace_dir, "FlowMusic2API", "data", "flowmusic2api.db")
+    fm_exists = os.path.isfile(fm_db)
+    # bcrypt 5 拒绝超过 72 字节的密码，必须在同步任何网关之前校验。
+    if new_password:
+        try:
+            encoded = new_password.encode("utf-8")
+        except UnicodeEncodeError:
+            return False, "统一密码包含无效字符", []
+        if len(encoded) > 72:
+            return False, "统一密码的 UTF-8 长度不能超过 72 字节", []
+        if fm_exists:
+            if bcrypt is None:
+                return False, "缺少 bcrypt 库，无法写入 FlowMusic2API 密码哈希", []
+            hashed = bcrypt.hashpw(encoded, bcrypt.gensalt()).decode("ascii")
+
     cur["username"] = username
     if new_password:
         cur["password"] = new_password
@@ -434,15 +449,11 @@ def apply_admin_auth_settings(
         fm_env_upd["FLOWMUSIC_ADMIN_PASSWORD"] = new_password
     _upsert_env_file(fm_env_path, fm_env_upd)
 
-    fm_db = gateway_path(workspace_dir, "FlowMusic2API", "data", "flowmusic2api.db")
-    if os.path.isfile(fm_db):
+    if fm_exists:
         try:
             conn = sqlite3.connect(fm_db, timeout=5)
             try:
                 if new_password:
-                    if bcrypt is None:
-                        return False, "缺少 bcrypt 库，无法写入 FlowMusic2API 密码哈希", []
-                    hashed = bcrypt.hashpw(new_password.encode("utf-8"), bcrypt.gensalt()).decode("utf-8")
                     conn.execute(
                         "UPDATE admin_config SET username = ?, password_hash = ?, updated_at = CURRENT_TIMESTAMP",
                         (username, hashed),
