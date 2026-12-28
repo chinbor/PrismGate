@@ -66,7 +66,7 @@ jobs:
           pip install playwright
 
       - name: Run Playwright Edge UI E2E tests
-        run: python -m unittest tests.e2e.e2e_access_ui tests.e2e.e2e_history_ui tests.e2e.e2e_home_ui tests.e2e.e2e_model_details tests.e2e.e2e_v1_ui -v
+        run: python -m unittest tests.e2e.e2e_access_ui tests.e2e.e2e_history_ui tests.e2e.e2e_home_ui tests.e2e.e2e_model_details tests.e2e.e2e_v1_ui tests.e2e.e2e_plugin_market -v
 
   secret-scan:
     name: Secret Leak Scan (Gitleaks)

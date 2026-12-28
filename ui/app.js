@@ -1475,6 +1475,7 @@ let stateData = null;
     if (!forceRender && mutatingCount > 0) return;
     stateData = d;
     lastSeq = d.seq;
+    if (typeof window !== 'undefined') window.PrismGatePlugins?.status(d);
 
     const svcs = d.services || [];
     const totalMem = svcs.reduce((acc, s) => acc + (s.running ? (s.mem_mb || 0) : 0), 0).toFixed(1);
@@ -3821,7 +3822,7 @@ curl ${base}/images/tasks/<任务id> \\
   }
 
 
-  async function openTestModal(id, name) {
+  async function openTestModal(id, name, capabilities) {
     currentTestServiceId = id;
     refImagesDataUrls = [];
     renderRefImages();
@@ -3833,6 +3834,18 @@ curl ${base}/images/tasks/<任务id> \\
     const d = await r.json();
     allModels = filterVisibleUiModels(d.models || []);
     modelCounts = d.counts || { all: allModels.length, text: 0, image: 0, video: 0, music: 0, audio: 0 };
+    if (Array.isArray(capabilities)) {
+      allModels = allModels.filter(model => {
+        const kind = id === 'grok2api'
+          ? String(model.id).split('/')[0].toLowerCase()
+          : (model.category === 'audio' ? 'speech' : model.category);
+        return capabilities.includes(kind);
+      });
+      modelCounts = {};
+      for (const model of allModels) {
+        modelCounts[model.category] = (modelCounts[model.category] || 0) + 1;
+      }
+    }
     modelCounts.all = allModels.length;
 
     if (id === 'flow2api' && modelCounts.image > 0) currentCategory = 'image';

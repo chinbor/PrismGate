@@ -11,6 +11,7 @@
 <link rel="stylesheet" href="/history.css?v=20261228muse1" />
 <link rel="stylesheet" href="/access.css?v=20261228muse1" />
 <link rel="stylesheet" href="/model_details.css?v=20261224models" />
+<link rel="preload" as="style" href="/plugins.css?v=20261228plugins1" />
 </head>
 <body>
 
@@ -37,6 +38,7 @@
     </div>
 
     <nav class="desktop-nav" id="desktopNav" aria-label="主导航">
+      <button type="button" id="pluginLaunch" class="btn" hidden>插件</button>
       <button class="desktop-nav-item is-active" type="button" data-view="overview" aria-current="page">概览</button>
       <button class="desktop-nav-item" type="button" id="btnAccountSyncTop" data-view="accounts" title="统一管理 Google 五网关、Grok 多账号与 Muse 多账号托管">账号</button>
       <button class="desktop-nav-item" type="button" data-view="tasks">任务与作品</button>
@@ -947,6 +949,7 @@ print(subprocess.check_output(["nvidia-smi", "--query-gpu=name,memory.total", "-
 <script src="/model_details.js?v=20261224unify"></script>
 <script src="/ops.js?v=20261224ops"></script>
 <script src="/nav.js?v=20261228muse1"></script>
+<script src="/plugins.js?v=20261228plugins1"></script>
 <script>
 if (window.PrismGateNav && typeof window.PrismGateNav.init === 'function') {
   window.PrismGateNav.init();

@@ -139,6 +139,8 @@ def _handler(state):
                 "/model_details.js": "application/javascript",
                 "/ops.js": "application/javascript",
                 "/nav.js": "application/javascript",
+                "/plugins.js": "application/javascript",
+                "/plugins.css": "text/css",
             }
             if path in static:
                 self._send(200, (UI_DIR / path[1:]).read_bytes(), static[path] + "; charset=utf-8")

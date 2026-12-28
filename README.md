@@ -10,6 +10,8 @@
 
 > 纯本机运行的 All-in-One 多模态 **AI 网关总控台 + OpenAI 兼容统一聚合网关 + 本机 MCP Server**（原 `GatewayManager`）。
 
+[插件市场和开发指南](docs/plugin-market.md) · 在桌面端选择「插件市场 → 内置产品 → 离线示例」，可预览 Flow 视频扩展。社区清单和 GitHub 发现仅在手动同步时联网。
+
 ---
 
 ## 这是什么？（一句话看懂）

@@ -1,0 +1,10 @@
+{
+  "id": "flow-video",
+  "name": "Flow 视频",
+  "version": "1.0.0",
+  "protocolVersion": 1,
+  "adapter": "flow",
+  "capabilities": [
+    "video"
+  ]
+}

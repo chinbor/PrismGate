@@ -203,7 +203,7 @@ def _build_handler(state: _MockHistoryState):
                 self._send_bytes(200, html.encode("utf-8"), "text/html; charset=utf-8")
                 return
 
-            if path in ("/style.css", "/app.js", "/nav.js", "/history.css", "/history.js", "/access.css", "/access.js", "/model_details.css", "/model_details.js", "/ops.js"):
+            if path in ("/style.css", "/app.js", "/nav.js", "/plugins.js", "/plugins.css", "/history.css", "/history.js", "/access.css", "/access.js", "/model_details.css", "/model_details.js", "/ops.js"):
                 fpath = UI_DIR / path.lstrip("/")
                 ctype = "text/css; charset=utf-8" if path.endswith(".css") else "application/javascript; charset=utf-8"
                 self._send_bytes(200, fpath.read_bytes(), ctype)

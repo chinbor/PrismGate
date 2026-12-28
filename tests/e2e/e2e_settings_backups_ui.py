@@ -91,6 +91,8 @@ def _make_handler(state: _MockBackupApiState):
         "/model_details.js": "application/javascript",
         "/ops.js": "application/javascript",
         "/nav.js": "application/javascript",
+        "/plugins.js": "application/javascript",
+        "/plugins.css": "text/css",
     }
 
     class Handler(BaseHTTPRequestHandler):

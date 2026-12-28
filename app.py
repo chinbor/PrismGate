@@ -44,6 +44,7 @@ if __name__ == "__main__":
 
 from core import account_probe, account_sync, admin_auth, admin_http_security, analytics, api_keys, asset_store, colab_client, colab_studio, colab_voice_clone, config as gm_config, desktop_shell, diagnostics, health_check_runner, log_manager, model_catalog, model_health, model_tester, openapi, preflight, settings_backup, v1_gateway, v1_http_security
 from core.config import BUNDLE_DIR, gateway_path, load_services
+from core.plugin_registry import Registry
 from core.manager_exit import ManagerExitController
 from core.service_lifecycle import (
     SHUTDOWN_EXIT,
@@ -64,6 +65,7 @@ from core.settings_store import (
 )
 
 MANAGER_DIR = APP_DIR
+PLUGIN_REGISTRY = Registry(os.path.join(MANAGER_DIR, "data", "plugins"))
 WORKSPACE_DIR = MANAGER_DIR
 UI_DIR = os.path.join(BUNDLE_DIR, "ui") if os.path.isdir(os.path.join(BUNDLE_DIR, "ui")) else os.path.join(MANAGER_DIR, "ui")
 LOGO_ICO_PATH = os.path.join(BUNDLE_DIR, "assets", "logo.ico")
@@ -2009,6 +2011,7 @@ class ManagerRequestHandler(BaseHTTPRequestHandler):
 
         if path in (
             "/style.css", "/app.js", "/nav.js",
+            "/plugins.css", "/plugins.js",
             "/access.css", "/access.js",
             "/history.css", "/history.js",
             "/model_details.css", "/model_details.js", "/ops.js",
@@ -2043,6 +2046,13 @@ class ManagerRequestHandler(BaseHTTPRequestHandler):
                 return
 
         if path.startswith("/api/") and not self._guard_management_api(path, "GET"):
+            return
+
+        if path == "/api/plugins":
+            try:
+                self._send_json(PLUGIN_REGISTRY.catalog(SERVICES))
+            except (ValueError, OSError):
+                self._send_json({"error": "插件目录读取失败，请检查本地注册文件"}, status=500)
             return
 
         if path == "/api/status":
@@ -2289,6 +2299,19 @@ class ManagerRequestHandler(BaseHTTPRequestHandler):
                 payload = json.loads(raw)
             except Exception:
                 payload = {}
+
+        if path == "/api/plugins":
+            try:
+                if not isinstance(payload, dict) or length > 2 * 1024 * 1024:
+                    raise ValueError("无效的插件请求")
+                result = PLUGIN_REGISTRY.handle(payload)
+            except ValueError as exc:
+                self._send_json({"error": str(exc)[:160]}, status=400)
+            except Exception:
+                self._send_json({"error": "无法读取插件来源，请检查网络、文件和版本。已安装版本不受影响。"}, status=400)
+            else:
+                self._send_json(result)
+            return
 
         if path == "/api/window/show":
             show_main_window()
@@ -2889,7 +2912,7 @@ def main() -> None:
     try:
         _start_system_tray()
 
-        url = f"http://127.0.0.1:{SERVER_PORT}/"
+        url = f"http://127.0.0.1:{SERVER_PORT}/#plugins"
         start_hidden = "--no-window" in sys.argv
 
         def _set_window(win: Any) -> None:

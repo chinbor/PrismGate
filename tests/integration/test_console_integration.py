@@ -110,12 +110,25 @@ class ConsoleIntegrationTests(unittest.TestCase):
             self.assertTrue(submit({"email": data["email"]}))
             sync.sync_account.assert_called_once_with(data["email"], is_auto_heal=False)
 
+    def test_plugin_registry_offline(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(app, "PLUGIN_REGISTRY", app.Registry(tmp)):
+            result = json.loads(self.get("/api/plugins")[1])
+            self.assertEqual({x["service"] for x in result["products"]}, {s["id"] for s in app.SERVICES})
+            self.assertEqual(result["installed"], [])
+            req = urllib.request.Request(self.base + "/api/plugins", data=b'{"action":"install"}',
+                                         headers={"Content-Type": "application/json"})
+            with self.assertRaises(urllib.error.HTTPError) as ctx:
+                self.opener.open(req, timeout=4)
+            self.assertEqual(ctx.exception.code, 400)
+
     def test_dashboard_loads_versioned_scripts_and_styles(self):
         html = self.get("/")[1].decode()
         paths = re.findall(r'(?:src|href)="(/[^"]+\.(?:js|css)\?v=[^"]+)"', html)
         assets = [path.split("?")[0] for path in paths]
         self.assertIn("/app.js", assets)
         self.assertIn("/nav.js", assets)
+        self.assertIn("/plugins.js", assets)
+        self.assertIn("/plugins.css", assets)
         self.assertIn("/style.css", assets)
         for module in ("history", "access", "model_details"):
             self.assertIn(f"/{module}.css", assets)

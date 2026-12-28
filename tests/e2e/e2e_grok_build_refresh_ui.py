@@ -29,6 +29,8 @@ STATIC = {
     "/model_details.js": "application/javascript",
     "/ops.js": "application/javascript",
     "/nav.js": "application/javascript",
+    "/plugins.js": "application/javascript",
+    "/plugins.css": "text/css",
 }
 
 

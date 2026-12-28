@@ -132,7 +132,7 @@ def _build_handler(state: _MockGatewayState):
             if path in ("/", "/index.html"):
                 self._send_bytes(200, (UI_DIR / "index.html").read_bytes(), "text/html; charset=utf-8")
                 return
-            if path in ("/style.css", "/app.js", "/nav.js", "/access.js", "/access.css",
+            if path in ("/style.css", "/app.js", "/nav.js", "/plugins.js", "/plugins.css", "/access.js", "/access.css",
                         "/history.js", "/history.css", "/model_details.js", "/model_details.css", "/ops.js"):
                 mime = "text/css" if path.endswith(".css") else "application/javascript"
                 self._send_bytes(200, (UI_DIR / path[1:]).read_bytes(), mime + "; charset=utf-8")
