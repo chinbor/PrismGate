@@ -137,7 +137,7 @@ def first_boot(path):
         raise RuntimeError("Requires an isolated GitHub-hosted runner")
     with socket.socket() as check:
         check.bind(("127.0.0.1", 18999))
-    with tempfile.TemporaryDirectory() as directory:
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as directory:
         root = Path(directory)
         with zipfile.ZipFile(path) as archive:
             archive.extractall(root)
@@ -168,6 +168,7 @@ def first_boot(path):
             if proc.poll() is None:
                 subprocess.run(["taskkill", "/PID", str(proc.pid), "/T", "/F"], check=True)
             proc.wait(timeout=15)
+            time.sleep(1.0)
 
 
 if __name__ == "__main__":
