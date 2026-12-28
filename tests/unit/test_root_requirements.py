@@ -47,10 +47,9 @@ class RootRequirementsContractTests(unittest.TestCase):
         self.assertEqual(req["pystray"], (">=", "0.19.5"))
         self.assertEqual(req["pillow"], (">=", "13.0.0"))
 
-    def test_bcrypt_floor_stays_deferred_and_colab_floor_not_raised(self):
+    def test_desktop_bcrypt_floor_updated_and_colab_floor_not_raised(self):
         req = _parse_req_file(ROOT_REQ)
-        self.assertEqual(req["bcrypt"], (">=", "4.2.1"))
-        self.assertNotEqual(req["bcrypt"][1], "5.1.0")
+        self.assertEqual(req["bcrypt"], (">=", "5.1.0"))
         self.assertEqual(req["google-colab-cli"], (">=", "0.1.0"))
 
     def test_flow2api_keeps_isolated_pydantic_and_bcrypt_pins(self):

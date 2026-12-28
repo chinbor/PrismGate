@@ -5,7 +5,7 @@ import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 from core import admin_auth
 
@@ -64,6 +64,23 @@ class AdminAuthTests(unittest.TestCase):
         self.assertIn("C=3", text)
         # 幂等：再次写入相同值不触发修改
         self.assertFalse(admin_auth._upsert_env_file(env_path, {"B": "2", "C": "3"}))
+
+    def test_password_preflight_preserves_all_gateways_without_grok(self):
+        def snapshot():
+            return {p: p.read_bytes() for p in self.ws.rglob("*") if p.is_file()}
+
+        before = snapshot()
+        settings = {}
+        for password in ("a" * 73, "字" * 24 + "x", "bad" + chr(0xd800)):
+            ok, _, ids = admin_auth.apply_admin_auth_settings(str(self.ws), settings, {"password": password})
+            self.assertFalse(ok)
+            self.assertEqual(ids, [])
+        with patch.object(admin_auth, "bcrypt", None):
+            ok, msg, _ = admin_auth.apply_admin_auth_settings(str(self.ws), settings, {"password": "x" * 12})
+            self.assertFalse(ok)
+            self.assertIn("bcrypt", msg)
+        self.assertEqual(settings, {})
+        self.assertEqual(snapshot(), before)
 
     def test_mask_secret(self):
         self.assertEqual(admin_auth._mask_secret(""), "")

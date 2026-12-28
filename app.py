@@ -2448,6 +2448,7 @@ class ManagerRequestHandler(BaseHTTPRequestHandler):
                     return True, "未运行，下次启动生效"
                 return _restart_service_sync(svc)
 
+            previous_auth = dict(_SETTINGS.get("admin_auth") or {})
             ok, msg, _ = admin_auth.apply_admin_auth_settings(
                 WORKSPACE_DIR,
                 _SETTINGS,
@@ -2455,6 +2456,9 @@ class ManagerRequestHandler(BaseHTTPRequestHandler):
                 restart_fn=_restart_if_running,
                 proxy_manager=_ADMIN_PROXY,
             )
+            if not ok and (_SETTINGS.get("admin_auth") or {}) == previous_auth:
+                self._send_json({"ok": False, "message": msg})
+                return
             _GROK_SESSIONS.invalidate_all()
             _MUSE_SESSIONS.invalidate_all()
             if not _patch_settings({"admin_auth": dict(_SETTINGS.get("admin_auth") or {})}):
