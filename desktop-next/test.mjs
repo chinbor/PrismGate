@@ -1,40 +1,15 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { createServer } from 'node:http';
-import { once } from 'node:events';
 import { _electron } from 'playwright-core';
 import { setTimeout as wait } from 'node:timers/promises';
 test('桌面隔离、交互、关窗重连与持久化', async () => {
   const home = mkdtempSync(join(tmpdir(), 'Prism 测试 '));
-  const mock = createServer((req, res) => {
-    if (req.url === '/desktop/session') {
-      res.setHeader('Set-Cookie', 'mock=local; HttpOnly');
-      res.end();
-      return;
-    }
-    if (req.headers.cookie !== 'mock=local' || req.headers.origin !== 'http://' + req.headers.host) {
-      res.writeHead(403);
-      res.end('{}');
-      return;
-    }
-    const data = {
-      status: { services: [{ id: 'flow2api', running: true, account: { total: 2, state: 'ok' } }] },
-      'account-sync': { state: { accounts: [] } },
-      models: { models: [{ id: 'fixture'.repeat(30), category: 'video' }] },
-      'v1-gateway/keys': { keys: [] },
-      'v1-gateway/tasks': { tasks: [] },
-      'v1-gateway/analytics': { analytics: { summary: { last_30d: { total: 0 } }, by_kind: {} } },
-    };
-    res.end(JSON.stringify(data[req.url.slice(5).split('?')[0]] || { ok: true }));
-  }).listen(0, '127.0.0.1');
-  await once(mock, 'listening');
   const env = {
     ...process.env,
     NODE_ENV: 'test',
-    TEST_GATEWAY_PORT: String(mock.address().port),
     PRISMGATE_NEXT_HOME: home,
   };
   const launch = () =>
@@ -76,8 +51,6 @@ test('桌面隔离、交互、关窗重连与持久化', async () => {
       for (const t of [
         '插件',
         '概览',
-        '账号',
-        '模型',
         '路由策略',
         '任务与作品',
         '用量统计',
@@ -89,13 +62,16 @@ test('桌面隔离、交互、关窗重连与持久化', async () => {
         await page.waitForFunction(() => !document.body.textContent.includes('正在读取本机数据'));
         assert.equal(await page.locator('h1').innerText(), t === '插件' ? '产品插件' : t);
         assert.equal(await page.locator('aside [aria-current="page"]').count(), 1);
-        if (t === '账号') await page.getByText('尚未添加账号').waitFor();
-        if (t === '模型') await page.getByText('fixture'.repeat(30)).waitFor();
         if (t === '插件') {
           const search = page.getByPlaceholder('搜索插件');
           await search.fill('no-such-product');
           await page.getByText('没有匹配的插件').waitFor();
           await search.clear();
+          await click('Flow');
+          await page.getByText('尚未添加账号').waitFor();
+          await click('模型能力');
+          await page.getByText('fixture'.repeat(30)).waitFor();
+          await click('← 返回');
         }
         assert.ok(
           await page.locator('.scroll').evaluate((n) => n.scrollWidth <= n.clientWidth + 1),
@@ -103,6 +79,67 @@ test('桌面隔离、交互、关窗重连与持久化', async () => {
         );
       }
     }
+    const rpc = async (action, args = {}) =>
+      (
+        await (
+          await fetch('http://127.0.0.1:' + r.port + '/rpc', {
+            method: 'POST',
+            headers: { Authorization: 'Bearer ' + r.token, 'Content-Type': 'application/json' },
+            body: JSON.stringify({ action, args }),
+          })
+        ).json()
+      ).data;
+    await rpc('alias', { product: 'muse', id: 'fixture', label: '工作账号' });
+    assert.equal((await rpc('accounts', { product: 'muse' }))[0].alias, '工作账号');
+    assert.equal((await rpc('accounts', { product: 'grok' }))[0].alias, '');
+    const port = (await rpc('catalog')).apiPort;
+    const base = 'http://127.0.0.1:' + port + '/v1/';
+    assert.equal((await fetch(base + 'models')).status, 401);
+    const key = await rpc('issueKey', { name: 'test' });
+    const headers = { Authorization: 'Bearer ' + key, 'Content-Type': 'application/json' };
+    const target = 'flow/' + 'fixture'.repeat(30);
+    assert.equal((await rpc('options')).length, 2);
+    assert.equal(
+      await rpc('saveGroup', { name: 'demo', policy: 'priority', targets: ['vids/vid', target] }),
+      true,
+    );
+    assert.equal(await rpc('route', { model: 'group/demo' }), 'vids/vid');
+    assert.ok((await call('execute', {})).error);
+    assert.ok(
+      (await call('saveGroup', { name: 'demo', policy: 'manual', targets: ['unknown/model'] })).error,
+    );
+    const invoke = async () =>
+      await (
+        await fetch(base + 'chat/completions', {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({ model: 'group/demo' }),
+        })
+      ).json();
+    assert.equal((await invoke()).model, 'vids2api/vid');
+    await rpc('saveGroup', { name: 'pinned', policy: 'manual', targets: ['vids/vid', target] });
+    writeFileSync(join(home, 'offline'), '');
+    assert.equal((await invoke()).model, 'flow2api/' + 'fixture'.repeat(30));
+    assert.ok((await call('route', { model: 'group/pinned' })).error);
+    rmSync(join(home, 'offline'));
+    const stream = await fetch(base + 'chat/completions', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ model: 'group/demo', stream: true }),
+    });
+    assert.match(await stream.text(), /DONE/);
+    assert.equal(
+      await rpc('saveGroup', { name: 'demo', policy: 'session', targets: ['vids/vid', target] }),
+      true,
+    );
+    assert.equal((await invoke()).model, (await invoke()).model);
+    assert.ok(
+      (await (await fetch(base + 'models', { headers })).json()).data.some((x) => x.id === 'group/demo'),
+    );
+    assert.equal(await rpc('revoke', { id: (await rpc('keys'))[0].id }), true);
+    assert.equal((await fetch(base + 'models', { headers })).status, 401);
+    assert.equal(await rpc('deleteGroup', { name: 'demo' }), true);
+    assert.ok((await call('route', { model: 'group/demo' })).error);
     await click('安装插件');
     await page.locator('dialog[open]').waitFor();
     await page.keyboard.press('Escape');
@@ -127,7 +164,7 @@ test('桌面隔离、交互、关窗重连与持久化', async () => {
     assert.equal(runtime().pid, pid);
   } finally {
     await app?.windows()[0]?.close();
-    mock.close();
+
     if (pid)
       try {
         process.kill(pid);

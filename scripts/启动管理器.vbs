@@ -10,9 +10,5 @@ If fso.FileExists(electron) And fso.FileExists(desktop & "\dist\main.cjs") Then
     ws.Run """" & electron & """ .", 1, False
     WScript.Quit
 End If
-py = dir & "\.venv\Scripts\pythonw.exe"
-If Not fso.FileExists(py) Then
-    py = "pythonw.exe"
-End If
-ws.CurrentDirectory = dir
-ws.Run """" & py & """ """ & dir & "\app.py""", 0, False
+WScript.Echo "PrismGate desktop missing. Run npm ci and npm run build in desktop-next."
+WScript.Quit 1

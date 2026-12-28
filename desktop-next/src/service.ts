@@ -4,7 +4,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { products, preview, discover } from './packages.js';
-import { gateway } from './bridge.js';
+import { executor } from './executor.js';
+import { router } from './routes.js';
 const home = process.env.PRISMGATE_NEXT_HOME || path.resolve(__dirname, '../.runtime');
 fs.mkdirSync(home, { recursive: true, mode: 0o700 });
 const db = new DatabaseSync(path.join(home, 'gate.sqlite'));
@@ -14,23 +15,43 @@ const read = (id: string) =>
 function save(id: string, value: any) {
   db.prepare('INSERT OR REPLACE INTO config VALUES(?,?)').run(id, JSON.stringify(value));
 }
+const gateway = executor(home);
+const routes = router(gateway, read, save);
+let apiPort = 0;
 const pending = new Map<string, { until: number; item: any; before: any }>();
 async function run(action: string, a: any) {
   const installed = read('plugins') || {};
   const settings = read('settings') || { refresh: 10, start: 1 };
+  if (settings.start === 2) settings.start = 1;
   switch (action) {
     case 'ping':
-      return 'prismgate-next';
+      return 'prismgate-service-v2';
     case 'catalog':
       return {
         products,
+        groups: routes.groups(),
+        apiPort,
         installed: Object.values(installed),
         settings,
         topic: read('topic') || [],
         community: read('community') || [],
       };
+    case 'alias': {
+      if (!products.some((p) => p.id === a.product) || typeof a.label !== 'string' || a.label.length > 48)
+        throw Error('备注最多 48 个字符');
+      const id = 'alias/' + a.product + '/' + String(a.id);
+      save(id, a.label.trim());
+      return true;
+    }
+    case 'accounts': {
+      const list = await gateway(action, a);
+      return list.map((item: any) => ({
+        ...item,
+        alias: read('alias/' + a.product + '/' + String(item.id)) || '',
+      }));
+    }
     case 'settings':
-      if (![5, 10, 30, 60].includes(a.refresh) || ![0, 1, 2].includes(a.start)) throw Error('设置无效');
+      if (![5, 10, 30, 60].includes(a.refresh) || ![0, 1].includes(a.start)) throw Error('设置无效');
       save('settings', { refresh: a.refresh, start: a.start });
       return true;
     case 'discover': {
@@ -76,11 +97,30 @@ async function run(action: string, a: any) {
       save('plugins', installed);
       return true;
     }
-    default:
+    case 'route':
+    case 'options':
+    case 'saveGroup':
+    case 'deleteGroup':
+      return routes.edit(action, a);
+    case 'status':
+    case 'tasks':
+    case 'cancel':
+    case 'usage':
+    case 'keys':
+    case 'revoke':
+    case 'issueKey':
+    case 'models':
+    case 'power':
+    case 'sync':
+    case 'login':
+    case 'poll':
       return gateway(action, a);
+    default:
+      throw Error('未知操作');
   }
 }
 async function start() {
+  apiPort = await routes.listen().catch(() => 0);
   const app = Fastify({ logger: false, bodyLimit: 2097152 });
   const token = randomBytes(32).toString('hex');
   const file = path.join(home, 'runtime.json');

@@ -1,0 +1,56 @@
+import importlib.util
+import os
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import Mock, patch
+
+from core import v1_gateway
+
+
+class ProductWorkerTests(unittest.TestCase):
+    def setUp(self):
+        home = self.enterContext(tempfile.TemporaryDirectory())
+        self.enterContext(patch.dict(os.environ, PRISMGATE_NEXT_HOME=home))
+        self.enterContext(patch.object(v1_gateway, "_TASK_DB_PATH", str(Path(home) / "archive.db")))
+        source = Path(__file__).resolve().parents[2] / "desktop-next/worker.py"
+        spec = importlib.util.spec_from_file_location("product_worker", source)
+        self.worker = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.worker)
+        self.google = Mock()
+        self.worker.client = lambda family: self.google
+        self.worker.grok_client = lambda: self.google
+        self.aid = "sample@example.invalid"
+        self.google.list_state.return_value = {"accounts": [
+            {"email": self.aid, "gateways": {
+                "flow2api": {"enabled": True}, "gemini2api": {"enabled": False},
+            }},
+        ]}
+        self.google.sync_account.return_value = (True, "")
+        self.google.upsert_account.return_value = (True, "")
+        self.google.open_login_browser.return_value = (True, "")
+
+    def test_scope_and_sync(self):
+        self.assertFalse(self.worker.accounts("gemini2api", "accounts", {}))
+        with self.assertRaises(ValueError):
+            self.worker.accounts("gemini2api", "sync", {"id": self.aid})
+        self.worker.accounts("flow2api", "sync", {"id": self.aid})
+        self.google.sync_account.assert_called_once_with(self.aid, only_targets={"flow2api"})
+
+    def test_new_identity_enables_only_selected_plugin(self):
+        self.google.list_emails.return_value = []
+        self.worker.accounts("flow2api", "login", {"id": self.aid, "add": True})
+        flags = self.google.upsert_account.call_args.args[0]
+        self.assertEqual({k for k in flags if flags[k] and k != "email"}, {"sync_flow2api"})
+        self.assertEqual(len(flags), 6)
+
+    def test_link_does_not_clear_existing_products(self):
+        self.google.list_emails.return_value = [self.aid]
+        self.worker.accounts("flow2api", "login", {"id": self.aid, "add": True})
+        self.google.upsert_account.assert_called_once_with({"email": self.aid, "sync_flow2api": True})
+
+    def test_raw_credentials_never_leave_product(self):
+        self.google.dispatch.return_value = {"ok": True, "accounts": [{"id": "sample", "cookie": "hidden"}]}
+        for product in ("grok2api", "muse2api"):
+            item, = self.worker.accounts(product, "accounts", {})
+            self.assertEqual(set(item), {"id", "label", "enabled", "status"})

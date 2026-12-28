@@ -1,4 +1,5 @@
 """在临时工程里执行两个 Windows 启动器，不触碰真实启动项或管理器。"""
+import os
 import shutil
 import subprocess
 import sys
@@ -17,9 +18,17 @@ class WindowsLauncherTests(unittest.TestCase):
             root = Path(tmp).resolve() / "本地 PrismGate"
             (root / "scripts").mkdir(parents=True)
             venv.EnvBuilder(with_pip=False).create(root / ".venv")
-            (root / "app.py").write_text(
-                "import sys, pathlib\n"
-                "pathlib.Path('cwd.txt').write_text(sys.prefix, encoding='utf8')\n",
+            desktop = root / "desktop-next"
+            binary = desktop / "node_modules/electron/dist/electron.exe"
+            binary.parent.mkdir(parents=True)
+            (desktop / "dist").mkdir()
+            (desktop / "dist/main.cjs").touch()
+            # 用临时 Python 启动器接收 Electron 的 "." 参数，验证目标和工作目录。
+            shutil.copy(root / ".venv/Scripts/pythonw.exe", binary)
+            shutil.copy(root / ".venv/pyvenv.cfg", binary.parent)
+            (desktop / "__main__.py").write_text(
+                "import os, pathlib\n"
+                "pathlib.Path('cwd.txt').write_text(str(pathlib.Path.cwd()) if not os.getenv('ELECTRON_RUN_AS_NODE') else 'wrong', encoding='utf8')\n",
                 encoding="utf8",
             )
             for ext, command in [
@@ -28,15 +37,15 @@ class WindowsLauncherTests(unittest.TestCase):
             ]:
                 with self.subTest(ext=ext):
                     launcher = shutil.copy(scripts / f"启动管理器.{ext}", root / "scripts")
-                    subprocess.run([*command, launcher], cwd=tmp, check=True, timeout=20)
-                    marker = root / "cwd.txt"
+                    subprocess.run([*command, launcher], cwd=tmp, env={**os.environ, "ELECTRON_RUN_AS_NODE": "1"}, check=True, timeout=20)
+                    marker = desktop / "cwd.txt"
                     for _ in range(100):
                         if marker.exists() and marker.stat().st_size:
                             break
                         time.sleep(0.1)
                     self.assertEqual(
                         Path(marker.read_text(encoding="utf8")).resolve(),
-                        (root / ".venv").resolve(),
+                        desktop.resolve(),
                     )
                     marker.unlink()
                     time.sleep(0.3)

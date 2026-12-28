@@ -15,27 +15,13 @@ async function call(action: string, args: unknown = {}) {
     headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
     body: JSON.stringify({ action, args }),
     redirect: 'error',
-    signal: AbortSignal.timeout(30000),
+    signal: AbortSignal.timeout(action === 'ping' ? 1500 : 180000),
   });
   return (await r.json()) as any;
 }
 async function ready() {
-  if (process.platform === 'win32' && process.env.NODE_ENV !== 'test') {
-    const cwd = path.resolve(__dirname, '../..');
-    const python = path.join(cwd, '.venv', 'Scripts', 'pythonw.exe');
-    if (fs.existsSync(python)) {
-      const worker = spawn(python, ['app.py', '--service-only'], {
-        cwd,
-        detached: true,
-        stdio: 'ignore',
-        windowsHide: true,
-      });
-      worker.on('error', () => {});
-      worker.unref();
-    }
-  }
   try {
-    if ((await call('ping')).data === 'prismgate-next') return;
+    if ((await call('ping')).data === 'prismgate-service-v2') return;
   } catch {}
   const child = spawn(process.env.npm_node_execpath || 'node', [path.join(__dirname, 'service.cjs')], {
     detached: true,
@@ -48,7 +34,7 @@ async function ready() {
   for (let i = 0; i < 80; i++) {
     await sleep(125);
     try {
-      if ((await call('ping')).data === 'prismgate-next') return;
+      if ((await call('ping')).data === 'prismgate-service-v2') return;
     } catch {}
   }
   throw Error('未能连接独立后台');

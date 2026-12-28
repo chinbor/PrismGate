@@ -29,19 +29,18 @@ async function api(action: string, args: any = {}) {
   if (r.error) throw Error(r.error);
   return r.data;
 }
-const nav = [
-  '概览',
-  '插件',
-  '账号',
-  '模型',
-  '路由策略',
-  '任务与作品',
-  '用量统计',
-  'API 接入',
-  '设置',
-  '插件市场',
-];
-const glyph = [16, 0, 12, 1, 4, 2, 14, 15, 3, 13];
+const pages = [
+  ['overview', '概览', 16],
+  ['plugins', '插件', 0],
+  ['market', '插件市场', 13],
+  ['route', '路由策略', 4],
+  ['tasks', '任务与作品', 2],
+  ['usage', '用量统计', 14],
+  ['keys', 'API 接入', 15],
+  ['settings', '设置', 3],
+] as const;
+const nav = pages.map((x) => x[1]);
+const glyph = pages.map((x) => x[2]);
 const labels: Record<string, string> = {
   text: '对话',
   video: '视频',
@@ -63,6 +62,8 @@ const labels: Record<string, string> = {
   missing: '未登录',
   active: '可用',
   unknown: '未知',
+  pending: '等待浏览器登录',
+  success: '已登录',
 };
 const tr = (v: string) => labels[v] || v || '未知';
 function App() {
@@ -88,8 +89,12 @@ function App() {
     [loading, L] = useState(false),
     [src, A] = useState(0),
     [spec, V] = useState(''),
-    [model, R] = useState('auto/image-best'),
-    [strategy, B] = useState('balanced'),
+    [model, R] = useState(''),
+    [sessionId, setSessionId] = useState(''),
+    [strategy, B] = useState('priority'),
+    [group, G] = useState(''),
+    [targets, H] = useState<string[]>([]),
+    [options, J] = useState<any[]>([]),
     [seq, refresh] = useState(0);
   const products: any[] = cat.products,
     p = products.find((x) => x.id === product),
@@ -156,15 +161,28 @@ function App() {
     document.addEventListener('keydown', key);
     return () => document.removeEventListener('keydown', key);
   }, []);
-  const mode = details
-    ? ['accounts', 'models', 'package'][tab]
-    : ['overview', 'plugins', 'accounts', 'models', 'route', 'tasks', 'usage', 'keys', 'settings', 'market'][
-        page
-      ];
+  useEffect(() => {
+    if (modal !== '登录进度' || !info?.sid || info.status !== 'pending' || loading || err) return;
+    const timer = setTimeout(() => mutate('poll', { product: target.id, sid: info.sid }), 3000);
+    return () => clearTimeout(timer);
+  }, [modal, info, loading, err, target?.id]);
+  const mode = details ? ['accounts', 'models', 'package'][tab] : pages[page][0];
   useEffect(() => {
     let live = true;
     U(null);
     E('');
+    if (mode === 'route') {
+      api('options')
+        .then((x) => {
+          if (live) J(x);
+        })
+        .catch((e) => {
+          if (live) E(e.message);
+        });
+      return () => {
+        live = false;
+      };
+    }
     if (
       !target ||
       !['accounts', 'models', 'tasks', 'usage', 'keys', 'overview'].includes(mode) ||
@@ -213,7 +231,7 @@ function App() {
       if (action === 'install' || action === 'uninstall') setPage(1);
       else refresh((x) => x + 1);
       if (action === 'login' || action === 'poll') {
-        I({ ...d, sid: d.sid || args.sid });
+        I({ ...d, id: args.id, sid: d.status === 'pending' ? d.sid || args.sid : undefined });
         M('登录进度');
       }
     });
@@ -250,17 +268,6 @@ function App() {
       )}
     </Toolbar>
   );
-  const choose = (
-    <Toolbar>
-      <Select compact aria-label="产品" value={product} onChange={(e) => setPage(page, e.target.value)}>
-        {products.map((x) => (
-          <option key={x.id} value={x.id}>
-            {x.name}
-          </option>
-        ))}
-      </Select>
-    </Toolbar>
-  );
   const grid = (stats: any[]) => (
     <div className="stats">
       {stats.map(([k, v]) => (
@@ -287,7 +294,7 @@ function App() {
         {logo(x)}
         <b className="name">{x.name}</b>
         <span className="fill muted">{x.capabilities.map(tr).join('、')}</span>
-        <span className="num">{s?.total == null ? '—' : s.total + ' 个账号'}</span>
+
         <Badge
           good={ok}
           value={!s ? '未连接' : s.pending ? '处理中' : !s.running ? '未运行' : ok ? '运行中' : '需处理'}
@@ -345,7 +352,8 @@ function App() {
           <small>{x.id}</small>
         </span>
         <Badge value={tr(x.status)} good={x.status === 'succeeded'} />
-        {['running', 'queued', 'processing'].includes(x.status) && (
+        {x.archived && <small>历史</small>}
+        {!x.archived && ['running', 'queued', 'processing'].includes(x.status) && (
           <Button onClick={() => confirm('停止本地任务，上游可能仍在执行', 'cancel', { id: x.id })}>
             取消
           </Button>
@@ -384,7 +392,7 @@ function App() {
               ])}
               <Panel inline>
                 <b className="fill">本机网关</b>
-                <code>127.0.0.1:18999/v1</code>
+                <code>{cat.apiPort ? '127.0.0.1:' + cat.apiPort + '/v1' : '接口未启动，请检查端口占用'}</code>
               </Panel>
             </div>
             <Group>最近任务</Group>
@@ -446,24 +454,38 @@ function App() {
       case 'accounts':
         return (
           <>
-            {!details && choose}
             <Group>
               {target.name} · {target.family} 账号托管
             </Group>
             {rows.map((x) => (
               <Row key={x.id}>
                 <span className="avatar">{String(x.label || '?')[0].toUpperCase()}</span>
-                <span className="fill">{x.label}</span>
+                <span className="fill">
+                  {x.alias || x.label}
+                  {x.alias && (
+                    <>
+                      <br />
+                      <small>{x.label}</small>
+                    </>
+                  )}
+                </span>
+                <Button
+                  onClick={() => {
+                    I({ id: x.id });
+                    V(x.alias);
+                    M('账号备注');
+                  }}
+                >
+                  备注
+                </Button>
                 <Badge
                   value={x.enabled === false ? '未启用' : tr(x.status)}
                   good={x.enabled !== false && ['ok', 'active', 'ready'].includes(x.status)}
                 />
-                <Button onClick={() => login(x.id)}>登录</Button>
+                <Button onClick={() => login(x.id)}>重新登录</Button>
                 {target.family === 'Google' && (
                   <Button
-                    onClick={() =>
-                      confirm('同步此账号的所有已启用产品', 'sync', { product: target.id, id: x.id })
-                    }
+                    onClick={() => confirm('仅同步到当前插件', 'sync', { product: target.id, id: x.id })}
                   >
                     同步
                   </Button>
@@ -483,7 +505,6 @@ function App() {
       case 'models':
         return (
           <>
-            {!details && choose}
             {searchBar('搜索模型')}
             {data && !visibleModels.length && <Empty>没有匹配的模型</Empty>}
             {visibleModels.map((x) => (
@@ -493,8 +514,8 @@ function App() {
                 <small>{tr(x.category)}</small>
                 <Button
                   onClick={() => {
-                    R(x.id);
-                    setPage(4);
+                    R(target.id + '/' + x.id);
+                    setPage(3);
                   }}
                 >
                   路由预检
@@ -565,23 +586,104 @@ function App() {
       case 'route':
         return (
           <div className="pad">
+            <Group>路由组</Group>
+            {cat.groups?.map((g: any) => (
+              <Row key={g.name}>
+                <span className="fill">
+                  <b>group/{g.name}</b>
+                  <br />
+                  <small>{g.targets.join(' → ')}</small>
+                </span>
+                <Button
+                  onClick={() => {
+                    G(g.name);
+                    H(g.targets);
+                    B(g.policy);
+                    R('group/' + g.name);
+                    U(null);
+                  }}
+                >
+                  编辑
+                </Button>
+                <Button onClick={() => confirm('删除路由组', 'deleteGroup', { name: g.name })}>删除</Button>
+              </Row>
+            ))}
             <Panel>
-              模型或路由别名
-              <Field aria-label="模型或路由别名" value={model} onChange={(e) => R(e.target.value)} />
-              调度策略
+              <Field
+                aria-label="组名"
+                placeholder="组名，如 video"
+                value={group}
+                onChange={(e) => G(e.target.value)}
+              />
               <Select aria-label="调度策略" value={strategy} onChange={(e) => B(e.target.value)}>
-                <option value="balanced">均衡</option>
-                <option value="free">免费优先</option>
+                <option value="priority">按顺序选择首个在线模型</option>
+                <option value="manual">手动固定首项</option>
+                <option value="session">按会话分配 · X-Session-Id</option>
+              </Select>
+              {targets.map((id, i) => (
+                <Row key={id}>
+                  <span className="fill">
+                    {i + 1}　{id}
+                  </span>
+                  {i > 0 && <Button onClick={() => H([id, ...targets.filter((t) => t !== id)])}>置顶</Button>}
+                  <Button onClick={() => H(targets.filter((t) => t !== id))}>移除</Button>
+                </Row>
+              ))}
+              <Select aria-label="添加候选" value="" onChange={(e) => H([...targets, e.target.value])}>
+                <option value="" disabled>
+                  添加候选模型
+                </option>
+                {options
+                  .filter((x) => !targets.includes(x.id))
+                  .map((x) => (
+                    <option key={x.id} value={x.id}>
+                      {x.id} · {tr(x.category)}
+                    </option>
+                  ))}
               </Select>
               <Button
                 variant="primary"
-                onClick={() => work(async () => U(await api('route', { model, strategy })))}
+                disabled={!targets.length || !group || loading}
+                onClick={() =>
+                  work(async () => {
+                    await api('saveGroup', { name: group, policy: strategy, targets });
+                    await reload();
+                    R('group/' + group);
+                    U(null);
+                  })
+                }
+              >
+                {cat.groups?.some((g: any) => g.name === group) ? '更新路由组' : '创建路由组'}
+              </Button>
+            </Panel>
+            <Panel>
+              <Field
+                aria-label="模型或路由别名"
+                placeholder="插件/模型 或 group/组名"
+                value={model}
+                onChange={(e) => {
+                  R(e.target.value);
+                  U(null);
+                }}
+              />
+              <Field
+                aria-label="预检会话"
+                placeholder="X-Session-Id（可选）"
+                value={sessionId}
+                onChange={(e) => {
+                  setSessionId(e.target.value);
+                  U(null);
+                }}
+              />
+              <Button
+                disabled={!model}
+                onClick={() => work(async () => U(await api('route', { model, session: sessionId })))}
               >
                 预检路由
               </Button>
-              <p className="muted">只检查当前请求，不修改全局策略，也不会发起生成。</p>
+              <p className="muted">仅检查在线模型。会话标识留空时使用默认会话。请求发出后不会自动重试。</p>
+              {typeof data === 'string' && <b>{data}</b>}
             </Panel>
-            {typeof data === 'string' && <Panel>{data}</Panel>}
           </div>
         );
       case 'tasks':
@@ -634,7 +736,9 @@ function App() {
                   </Button>
                 </div>
                 <p>
-                  <code>http://127.0.0.1:18999/v1</code>
+                  <code>
+                    {cat.apiPort ? 'http://127.0.0.1:' + cat.apiPort + '/v1' : '接口未启动，请检查端口占用'}
+                  </code>
                 </p>
                 Bearer 鉴权 · 仅本机访问
               </Panel>
@@ -664,7 +768,7 @@ function App() {
                 value={cat.settings.start}
                 onChange={(e) => mutate('settings', { ...cat.settings, start: +e.target.value })}
               >
-                {nav.slice(0, 3).map((n, i) => (
+                {nav.slice(0, 2).map((n, i) => (
                   <option key={n} value={i}>
                     {n}
                   </option>
@@ -698,10 +802,10 @@ function App() {
           <img width="31" src="logo.svg" />
           PrismGate
         </Button>
-        {[0, 1, 9, 2, 3, 4, 5, 6, 7, 8].map((i) => (
+        {pages.map((_, i) => (
           <React.Fragment key={i}>
             {i === 0 && <div className="caption">工作区</div>}
-            {i === 6 && (
+            {i === 5 && (
               <>
                 <div className="fill" />
                 <div className="caption">管理</div>
@@ -880,6 +984,22 @@ function App() {
                 确认安装
               </Button>
             </>
+          ) : modal === '账号备注' ? (
+            <>
+              <Field
+                aria-label="账号备注"
+                maxLength={48}
+                value={spec}
+                onChange={(e) => V(e.target.value)}
+                placeholder="仅当前插件可见，留空清除"
+              />
+              <Button
+                variant="primary"
+                onClick={() => mutate('alias', { product: target.id, id: info.id, label: spec })}
+              >
+                保存备注
+              </Button>
+            </>
           ) : modal === '添加 Google 账号' ? (
             <>
               <Field value={spec} onChange={(e) => V(e.target.value)} placeholder="Google 邮箱" />
@@ -893,6 +1013,11 @@ function App() {
           ) : modal === '登录进度' ? (
             <>
               <p>{tr(info.status)}</p>
+              {target.family === 'Google' && (
+                <Button variant="primary" onClick={() => mutate('sync', { product: target.id, id: info.id })}>
+                  已登录，同步到 {target.name}
+                </Button>
+              )}
               {info.sid && (
                 <Button onClick={() => mutate('poll', { product: target.id, sid: info.sid })}>
                   检查登录结果
