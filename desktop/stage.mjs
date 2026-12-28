@@ -7,7 +7,7 @@ if (!process.argv[2] || process.platform !== 'win32' || process.arch !== 'x64')
 const dest = resolve(process.argv[2]);
 const desktop = import.meta.dirname;
 const electron = join(desktop, 'node_modules/electron/dist');
-for (const name of ['resources/app', 'runtime', 'desktop/dist', 'desktop/products']) {
+for (const name of ['resources/app', 'runtime', 'desktop/dist', 'plugins']) {
   mkdirSync(join(dest, name), { recursive: true });
 }
 cpSync(electron, dest, {
@@ -38,10 +38,11 @@ for (const file of [
 ]) {
   copyFileSync(join(desktop, file), join(dest, 'desktop', file));
 }
-for (const entry of readdirSync(join(desktop, 'products'), { withFileTypes: true })) {
+const pluginsDir = resolve(desktop, '../plugins');
+for (const entry of readdirSync(pluginsDir, { withFileTypes: true })) {
   if (!entry.isDirectory()) continue;
   const id = entry.name;
-  mkdirSync(join(dest, 'desktop/products', id));
+  mkdirSync(join(dest, 'plugins', id), { recursive: true });
   for (const file of ['package.json', 'prism-plugin.json'])
-    copyFileSync(join(desktop, 'products', id, file), join(dest, 'desktop/products', id, file));
+    copyFileSync(join(pluginsDir, id, file), join(dest, 'plugins', id, file));
 }

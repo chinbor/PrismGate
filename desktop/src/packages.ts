@@ -5,6 +5,7 @@ import { list } from 'tar';
 import { gunzipSync } from 'node:zlib';
 
 const root = path.resolve(__dirname, '..');
+const pluginsRoot = path.resolve(root, '../plugins');
 const preferredOrder = ['flow', 'flowmusic', 'aistudio', 'gemini', 'vids', 'colab', 'grok', 'muse'];
 const allowedCapabilities = ['text', 'image', 'video', 'music', 'speech', 'audio', 'web', 'build'];
 
@@ -19,7 +20,7 @@ function check(ok: unknown, msg = '插件包格式错误'): asserts ok {
 }
 
 function discoverBuiltinIds(): string[] {
-  const dir = path.join(root, 'products');
+  const dir = pluginsRoot;
   const found = fs
     .readdirSync(dir, { withFileTypes: true })
     .filter((d) => d.isDirectory() && fs.existsSync(path.join(dir, d.name, 'prism-plugin.json')))
@@ -124,7 +125,7 @@ function parse(p: any, builtin = false) {
 }
 
 export const products: any[] = ids.map((id) => {
-  const m = parse(pair(path.join(root, 'products', id)), true);
+  const m = parse(pair(path.join(pluginsRoot, id)), true);
   check(m.id === id);
   return m;
 });

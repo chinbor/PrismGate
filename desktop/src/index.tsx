@@ -97,6 +97,7 @@ function App() {
     [product, Prod] = useState('flow'),
     [tab, T] = useState(0),
     [filter, F] = useState(false),
+    [capFilter, setCapFilter] = useState(''),
     [details, D] = useState(false),
     [data, U] = useState<any>(null),
     [modal, M] = useState(''),
@@ -167,6 +168,7 @@ function App() {
     T(0);
     Q('');
     F(false);
+    setCapFilter('');
     U(null);
     M('');
     E('');
@@ -417,11 +419,17 @@ function App() {
       ))}
     </div>
   );
+  function matchesCapability(caps: string[]) {
+    if (!capFilter) return true;
+    if (capFilter === 'audio') return caps.includes('audio') || caps.includes('speech');
+    return caps.includes(capFilter);
+  }
   function matchesProduct(x: any) {
     const s = state(x);
     const accNeedAttention = ['warn', 'missing'].includes(s?.account?.state);
     return (
-      match(x.name + x.id + x.capabilities.map(tr).join('')) &&
+      match(x.name + x.id + (x.family || '') + x.capabilities.map(tr).join('')) &&
+      matchesCapability(x.capabilities || []) &&
       (!filter || !s?.running || accNeedAttention || ['warn', 'err'].includes(s.state))
     );
   }
@@ -451,56 +459,90 @@ function App() {
     );
   }
   const extensions = cat.installed.filter(
-    (x: any) => !filter && match(x.current.name + x.current.packageName),
+    (x: any) =>
+      !filter &&
+      match(x.current.name + x.current.packageName + (x.current.family || '')) &&
+      matchesCapability(x.current.capabilities || []),
   );
+  const families = Array.from(
+    new Set([
+      ...products.map((x) => x.family || '其他'),
+      ...extensions.map((x: any) => x.current.family || '扩展平台'),
+    ]),
+  );
+  const capFilters = [
+    ['', '全部能力'],
+    ['text', '对话'],
+    ['image', '图像'],
+    ['video', '视频'],
+    ['music', '音乐'],
+    ['audio', '音频 / 语音'],
+  ] as const;
   const productSections = (
     <>
-      {['Google', 'Grok', 'Muse'].map((f) => {
-        const rows = products
-          .filter((x) => x.family === f)
+      {page === 1 && !details && (
+        <div className="toolbar pt-0">
+          {capFilters.map(([code, label]) => (
+            <Button
+              key={code || 'all'}
+              size="sm"
+              variant={capFilter === code ? 'primary' : 'default'}
+              onClick={() => setCapFilter(code)}
+            >
+              {label}
+            </Button>
+          ))}
+        </div>
+      )}
+      {families.map((f) => {
+        const builtinRows = products
+          .filter((x) => (x.family || '其他') === f)
           .map(renderProduct)
           .filter(Boolean);
-        return rows.length ? (
+        const extRows = extensions
+          .filter((x: any) => (x.current.family || '扩展平台') === f)
+          .map(({ current: c, enabled }: any) => {
+            const s = state(c);
+            const acc = s?.account ? accountBadgeTone(s.account) : null;
+            return (
+              <Row key={c.id} onClick={() => setPage(1, c.id, true)}>
+                {logo(products.find((x) => x.id === c.adapter))}
+                <span className="fill font-medium text-ink">
+                  {c.name} · {c.version}
+                  {c.runtime?.type === 'openai-http' && (
+                    <span className="ml-2">
+                      <Tag accent>外部 HTTP 运行时</Tag>
+                    </span>
+                  )}
+                </span>
+                <span className="r wrap gap-1">
+                  {(c.capabilities || []).map((cap: string) => (
+                    <Tag key={cap}>{tr(cap)}</Tag>
+                  ))}
+                </span>
+                {acc && <Badge good={acc.good} value={acc.text} />}
+                <Badge value={enabled ? '已启用' : '已停用'} good={enabled} />
+                <span className="text-muted">
+                  <Icon i={7} size={14} />
+                </span>
+              </Row>
+            );
+          });
+        const totalRows = builtinRows.length + extRows.length;
+        return totalRows ? (
           <section key={f}>
             <Group>
               <span>{f}</span>
-              <span className="text-muted font-mono">{rows.length}</span>
+              <span className="text-muted font-mono">{totalRows}</span>
             </Group>
-            {rows}
+            {builtinRows}
+            {extRows}
           </section>
         ) : null;
       })}
       {!extensions.length && !products.some(matchesProduct) && (
         <Empty>{filter ? '没有需要处理的插件' : '没有匹配的插件'}</Empty>
       )}
-      {extensions.length > 0 && (
-        <Group>
-          <span>已安装扩展</span>
-          <span className="text-muted font-mono">{extensions.length}</span>
-        </Group>
-      )}
-      {extensions.map(({ current: c, enabled }: any) => {
-        const s = state(c);
-        const acc = s?.account ? accountBadgeTone(s.account) : null;
-        return (
-          <Row key={c.id} onClick={() => setPage(1, c.id, true)}>
-            {logo(products.find((x) => x.id === c.adapter))}
-            <span className="fill font-medium text-ink">
-              {c.name} · {c.version}
-              {c.runtime?.type === 'openai-http' && (
-                <span className="ml-2">
-                  <Tag accent>外部 HTTP 运行时</Tag>
-                </span>
-              )}
-            </span>
-            {acc && <Badge good={acc.good} value={acc.text} />}
-            <Badge value={enabled ? '已启用' : '已停用'} good={enabled} />
-            <span className="text-muted">
-              <Icon i={7} size={14} />
-            </span>
-          </Row>
-        );
-      })}
     </>
   );
   const list = (

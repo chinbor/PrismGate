@@ -43,7 +43,7 @@ engine._TASK_DB_PATH = DB = str(HOME / "tasks.db")
 
 
 def _load_builtin_manifests():
-    products_dir = Path(__file__).resolve().parent / "products"
+    products_dir = Path(__file__).resolve().parents[1] / "plugins"
     manifests = {}
     if products_dir.is_dir():
         for child in sorted(products_dir.iterdir()):
