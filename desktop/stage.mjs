@@ -39,10 +39,7 @@ for (const file of [
   copyFileSync(join(desktop, file), join(dest, 'desktop', file));
 }
 const pluginsDir = resolve(desktop, '../plugins');
-for (const entry of readdirSync(pluginsDir, { withFileTypes: true })) {
-  if (!entry.isDirectory()) continue;
-  const id = entry.name;
-  mkdirSync(join(dest, 'plugins', id), { recursive: true });
-  for (const file of ['package.json', 'prism-plugin.json'])
-    copyFileSync(join(pluginsDir, id, file), join(dest, 'plugins', id, file));
-}
+cpSync(pluginsDir, join(dest, 'plugins'), {
+  recursive: true,
+  filter: (src) => !src.includes('__pycache__') && !src.endsWith('.pyc'),
+});

@@ -13,5 +13,6 @@
     "audio",
     "speech",
     "music"
-  ]
+  ],
+  "entry": "driver.py"
 }

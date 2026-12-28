@@ -23,7 +23,12 @@ function discoverBuiltinIds(): string[] {
   const dir = pluginsRoot;
   const found = fs
     .readdirSync(dir, { withFileTypes: true })
-    .filter((d) => d.isDirectory() && fs.existsSync(path.join(dir, d.name, 'prism-plugin.json')))
+    .filter(
+      (d) =>
+        d.isDirectory() &&
+        !d.name.startsWith('_') &&
+        fs.existsSync(path.join(dir, d.name, 'prism-plugin.json')),
+    )
     .map((d) => d.name);
   return found.sort((a, b) => {
     const ia = preferredOrder.indexOf(a);
@@ -85,6 +90,7 @@ function parse(p: any, builtin = false) {
     'service',
     'accountDriver',
     'runtime',
+    ...(builtin ? ['entry'] : []),
   ]);
   check(
     Object.keys(m).every((k) => allowedKeys.has(k)) &&

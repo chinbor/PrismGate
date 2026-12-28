@@ -163,6 +163,13 @@ test('桌面隔离、交互、关窗重连与持久化', async () => {
     await page.locator('aside .menu').filter({ hasText: '插件' }).first().click();
     await page.getByText('未登录').first().waitFor();
     await page.getByText('1/1 可用').first().waitFor();
+    // 验证 Colab 插件内建 A100 网页打开 / 本地导入 Notebook 指引
+    await click('Google Colab');
+    await page.getByText('在 Colab 网页打开 A100 Notebook').waitFor();
+    await page.getByText('定位本地 .ipynb 文件').waitFor();
+    await click('模型能力');
+    await page.getByRole('button', { name: '网页打开 Notebook' }).first().waitFor();
+    await click('← 返回');
     // 验证模型在线试运行
     await click('Flow');
     await click('模型能力');

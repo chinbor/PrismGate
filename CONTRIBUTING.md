@@ -29,14 +29,14 @@ npm start --prefix desktop
 
 | 场景 | 位置 | 边界 |
 | --- | --- | --- |
-| 内置产品插件清单（npm 包规范） | `plugins/<产品>/` | 含 `package.json` 与 `prism-plugin.json`，动态扫描注册 |
+| 内置产品插件包（独立驱动） | `plugins/<产品>/` | 含 `package.json`、`prism-plugin.json` 与 `driver.py`，宿主动态加载 |
 | Electron 桌面、独立后台、路由与托盘 | `desktop/` | React + TypeScript + Tailwind CSS 4 + Fastify + SQLite + `worker.py` |
 | 模型能力、账号托管、任务持久化与 Colab | `core/` | 按业务职责拆分，经 `desktop/worker.py` 私有管道调用 |
 | MCP 本地工具服务 | `mcp_server.py` | 默认连接 `http://127.0.0.1:18998`，使用 `GM_API_KEY_FILE` 鉴权 |
 | 单个内置网关的适配 | `gateways/<名称>/` | 随网关分发的启停脚本留在各自目录 |
 | 启动、巡检、打包、校验与清单生成 | `scripts/` | 仓库级工具从脚本位置定位根目录 |
 | 回归测试 | `tests/unit/`、`tests/integration/`、`tests/e2e/`、`desktop/test.mjs` | 覆盖 Python 核心逻辑、Electron UI 与便携包验收 |
-| 使用说明与设计 | `docs/` | [架构索引](docs/architecture.md)与[插件市场指南](docs/plugin-market.md) |
+| 使用说明与设计 | `docs/` | [系统架构与插件协议](docs/architecture.md)与[离线能力清单](docs/inventory.md) |
 | CI、发版与巡检调度 | `.github/workflows/` | PR 自动跑 Python + Electron UI + Gitleaks，打 `v*` Tag 自动发布 Windows 便携版 |
 
 例如新增视频参数时，先在 `core/model_catalog.py` 描述模型能力，在 `core/v1_gateway.py` 归一化输入，再覆盖未知参数、默认值及 HTTP 请求。控制台和 MCP 若消费该字段，一起验证。保持协议通用，避免绑定某个客户端。
@@ -69,14 +69,10 @@ python scripts/check.py --e2e
 
 | 工具 | 入口 | 使用方式 |
 | --- | --- | --- |
-| Codex、Pi、OpenCode、Cursor、Windsurf、Cline、Kiro | `AGENTS.md` | 使用客户端的项目规则支持 |
-| Claude Code | [CLAUDE.md](CLAUDE.md) | 显式导入主指南，可用 `/memory` 核对 |
-| Gemini CLI、Antigravity | [GEMINI.md](GEMINI.md) | Gemini CLI 支持导入，其他客户端也可直接读取主指南 |
-| GitHub Copilot | [.github/copilot-instructions.md](.github/copilot-instructions.md) | 仓库级提示 |
-| JetBrains Junie | [.junie/AGENTS.md](.junie/AGENTS.md) | 项目指南 |
-| Continue | [.continue/rules/prismgate.md](.continue/rules/prismgate.md) | 项目规则 |
-| TRAE | [.trae/rules/project_rules.md](.trae/rules/project_rules.md) | 项目规则 |
-| Aider | [.aider.conf.yml](.aider.conf.yml) | 将主指南作为只读上下文 |
+| Codex、Cursor、Windsurf、Cline、TRAE、OpenCode | [AGENTS.md](AGENTS.md) | 主流 Agent 标准项目规范入口 |
+| Claude Code | [CLAUDE.md](CLAUDE.md) | 显式导入 `AGENTS.md`，可用 `/memory` 核对 |
+| Gemini CLI、Antigravity | [GEMINI.md](GEMINI.md) | 导入 `AGENTS.md` |
+| GitHub Copilot | [.github/copilot-instructions.md](.github/copilot-instructions.md) | 仓库级 Copilot 指引 |
 
 更改协作规则时先更新主指南。入口文件只负责导入或引导读取。客户端版本、工作区信任设置和组织策略可能影响自动加载。无法自动读取时，手动把主指南加入上下文。
 

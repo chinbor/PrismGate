@@ -1,5 +1,5 @@
 import { installTray } from './tray.js';
-import { app, BrowserWindow, clipboard, dialog, ipcMain, session } from 'electron';
+import { app, BrowserWindow, clipboard, dialog, ipcMain, session, shell } from 'electron';
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
@@ -100,6 +100,31 @@ else {
             if (result.error || !result.data) return { error: '密钥创建失败，请检查客户端名称和服务状态' };
             clipboard.writeText(result.data);
             return { data: true };
+          }
+          if (action === 'openUrl') {
+            const raw = String(args?.url || '').trim();
+            let parsed: URL;
+            try {
+              parsed = new URL(raw);
+            } catch {
+              return { error: '链接格式无效' };
+            }
+            if (parsed.protocol !== 'https:') return { error: '仅允许打开 HTTPS 链接' };
+            await shell.openExternal(parsed.toString());
+            return { data: true };
+          }
+          if (action === 'revealFile') {
+            const rel = String(args?.path || '').trim().replace(/\\/g, '/');
+            if (!rel || rel.includes('..') || !rel.startsWith('notebooks/') || !rel.endsWith('.ipynb')) {
+              return { error: '仅允许定位 notebooks 目录下的 .ipynb 文件' };
+            }
+            const full = path.resolve(portableRoot, rel);
+            if (!full.startsWith(path.resolve(portableRoot, 'notebooks')) || !fs.existsSync(full)) {
+              return { error: '未找到本地 Notebook 文件' };
+            }
+            shell.showItemInFolder(full);
+            clipboard.writeText(full);
+            return { data: full };
           }
           if (action === 'folder') {
             const result = await dialog.showOpenDialog(win!, { properties: ['openDirectory'] });

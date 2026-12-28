@@ -9,5 +9,6 @@
   "adapter": "flowmusic",
   "capabilities": [
     "music"
-  ]
+  ],
+  "entry": "driver.py"
 }

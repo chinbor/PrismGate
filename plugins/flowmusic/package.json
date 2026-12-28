@@ -3,7 +3,8 @@
   "version": "1.0.0",
   "private": true,
   "files": [
-    "prism-plugin.json"
+    "prism-plugin.json",
+    "driver.py"
   ],
   "prismGate": {
     "manifest": "./prism-plugin.json"

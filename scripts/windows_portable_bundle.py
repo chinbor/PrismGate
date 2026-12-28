@@ -54,8 +54,11 @@ REQUIRED_PYTHON_FILES = {
 }
 REQUIRED_STAGE_FILES = (
     "PrismGate.exe",
+    "plugins/_shared/protocol.py",
     "plugins/flow/prism-plugin.json",
+    "plugins/flow/driver.py",
     "plugins/colab/prism-plugin.json",
+    "plugins/colab/driver.py",
     "config/services.json",
     "config/settings.example.json",
     "core/__init__.py",

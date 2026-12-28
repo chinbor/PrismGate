@@ -4,5 +4,9 @@
   "private": true,
   "prismGate": {
     "manifest": "prism-plugin.json"
-  }
+  },
+  "files": [
+    "prism-plugin.json",
+    "driver.py"
+  ]
 }

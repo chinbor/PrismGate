@@ -17,7 +17,7 @@ def main():
     parser.add_argument("--e2e", action="store_true", help="额外执行 Windows 端到端测试")
     args = parser.parse_args()
     python = sys.executable
-    run(python, "-m", "compileall", "-q", "mcp_server.py", "desktop/worker.py", "core", "scripts", "tests")
+    run(python, "-m", "compileall", "-q", "mcp_server.py", "desktop/worker.py", "plugins", "core", "scripts", "tests")
     run(python, "scripts/generate_inventory.py", "--check")
     run(python, "-m", "unittest", "discover", "-s", "tests", "-t", ".", "-p", "test_*.py", "-v")
     if args.e2e:

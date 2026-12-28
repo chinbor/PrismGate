@@ -816,6 +816,48 @@ function App() {
               </Row>
             ))}
             {data && rows.length === 0 && <Empty>尚未添加账号</Empty>}
+            {Array.isArray(state(target)?.guides) &&
+              state(target).guides.map((g: any) => (
+                <div key={g.id} className="pad">
+                  <Panel>
+                    <div className="text-sm font-medium text-ink">{g.title}</div>
+                    <p className="mt-1 text-xs text-soft leading-relaxed">{g.description}</p>
+                    <div className="r gap-2 mt-2.5 wrap">
+                      {g.url && (
+                        <Button
+                          size="sm"
+                          variant="primary"
+                          onClick={async () => {
+                            try {
+                              await api('openUrl', { url: g.url });
+                              showToast('已在浏览器打开 Colab Notebook');
+                            } catch (e: any) {
+                              E(e.message);
+                            }
+                          }}
+                        >
+                          {g.urlLabel || '在网页中打开'}
+                        </Button>
+                      )}
+                      {g.localFile && (
+                        <Button
+                          size="sm"
+                          onClick={async () => {
+                            try {
+                              await api('revealFile', { path: g.localFile });
+                              showToast('已在资源管理器定位文件，路径已复制');
+                            } catch (e: any) {
+                              E(e.message);
+                            }
+                          }}
+                        >
+                          {g.localLabel || '定位本地文件'}
+                        </Button>
+                      )}
+                    </div>
+                  </Panel>
+                </div>
+              ))}
             <div className="info-bar">
               {isHttpExt
                 ? `外部 OpenAI 兼容运行时（${target.runtime.baseUrl}），API Key 仅保存在本机 SQLite，不回显明文。`
@@ -834,10 +876,28 @@ function App() {
               <Row key={x.id}>
                 {logo(target)}
                 <span className="fill font-mono text-xs text-ink">{x.id}</span>
+                {x.computeTier && <Tag>{x.computeTier}</Tag>}
                 <Tag>{tr(x.category)}</Tag>
-                <Button size="sm" onClick={() => openModelTest(x.id)}>
-                  试运行
-                </Button>
+                {x.notebookUrl ? (
+                  <Button
+                    size="sm"
+                    variant="primary"
+                    onClick={async () => {
+                      try {
+                        await api('openUrl', { url: x.notebookUrl });
+                        showToast('已在浏览器打开 A100 Notebook，连接后网关将自动复用');
+                      } catch (e: any) {
+                        E(e.message);
+                      }
+                    }}
+                  >
+                    网页打开 Notebook
+                  </Button>
+                ) : (
+                  <Button size="sm" onClick={() => openModelTest(x.id)}>
+                    试运行
+                  </Button>
+                )}
                 <Button
                   size="sm"
                   onClick={() => {

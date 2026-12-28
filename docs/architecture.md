@@ -1,133 +1,125 @@
-# PrismGate 架构与模块索引
+# PrismGate 系统架构与插件协议
 
-开发与验证步骤见 [贡献指南](../CONTRIBUTING.md)。能力数量以[生成清单](inventory.md)为准。
-
-## 1. 核心职责
-
-`PrismGate` 运行在 `http://127.0.0.1:18999`，承担三套紧密配合的职责：
-1. **本机 All-in-One 2API 网关总控台（`/api/*` + `ui/` + `gateways/`）**：内置并统一管理 **7 个**本地网关——含 **5 个 Google 账号托管网关**（`AIStudio2API`、`Gemini2API`、`FlowMusic2API`、`Flow2API`、`Vids2API`）与 **2 个独立账号网关**（`Muse2API` / `muse2api`、`Grok2API` / `grok2api`）——的启停、看门狗自愈、日志裁剪、环境自检（`/api/preflight`）、本地代理自动探测（`/api/proxy/detect`）、Google 账号池自动续登、后台免密代理、Colab 算力池与空闲防烧 CU 守护。
-2. **统一多模态聚合网关（`/v1/*` + `mcp_server.py`）**：把 **7 个**底层网关（5 个 Google 服务 + Muse AI + Grok）的异构接口与商业模型 + **13 个 Colab 开源算力虚拟模型（`colab/*`，CPU 0 CU 4 个 + T4 8 个 + A100 1 个分层；已包含在 `GET /v1/models` 目录中，不再重复相加）** 收敛成一套 OpenAI 风格 + 异步任务协议（提供 `/openapi.json` OpenAPI 3.0.3 规范），并通过声明 **11 个工具**（含能力查询、路由预检、统计分析、任务查询/取消及 `transcribe_audio`）的本机 MCP Server `1.2.0` 供外部插件与本机所有 AI Agent 统一调用（离线自动清单见 `docs/inventory.md`）。
-3. **自动化持续演进闭环（`.github/workflows/` + `scripts/daily_radar.py`）**：每日通过 `synced_sha...main` 基线增量追踪 **7 个**上游仓库 + 本仓全量 Issues/PRs/评论 + 可扩展社媒反馈源，自动刷新看板 Issue 并推送离线排队 Webhook 给 T3 Code / 任意 ADE 客户端；打 `v*` Tag 自动构建内置嵌入式 Python 3.12 的 Windows 开箱即用客户端安装包。
+本文档面向人类开发者与 AI Agent 共同阅读，描述 PrismGate 当前的真实分层架构、插件解耦协议、数据流与安全边界。离线服务、模型与 MCP 工具的精确计数由 `scripts/generate_inventory.py` 自动维护，见 [inventory.md](inventory.md)。
 
 ---
 
-### 从请求定位代码
+## 1. 总体分层架构
 
-- 控制台由 `ui/index.html` 加载各功能脚本，访问 `app.py` 的 `/api/*` 路由。Google 账号状态从 `core/account_sync.py` 跟到 `ui/access.js`，Grok 多账号从 `core/grok_accounts.py`、`core/grok_web_login.py` 跟到同一账号托管面板，任务查询从 `core/task_history.py` 跟到 `ui/history.js`。
-- 外部客户端和 `mcp_server.py` 通过 `/v1/*` 进入聚合层。模型描述在 `core/model_catalog.py`，路由与参数处理在 `core/v1_gateway.py`，异步任务由 `core/v1_task_store.py` 持久化。
-- `core/config.py` 区分程序目录和打包资源目录。源码版从 `scripts/` 启动，便携版直接启动可执行文件。可写配置和数据库跟随程序目录，打包后不能写到临时解压目录。
+```mermaid
+flowchart TB
+  subgraph UI["Electron 桌面端 (desktop/src/main.ts, tray.ts, index.tsx)"]
+    Win["React 19 + Tailwind 4 渲染层 (Sandbox)"]
+    Tray["系统托盘 (单击直开主窗 / 右键菜单)"]
+    IPC["Preload IPC 桥 (contextIsolation)"]
+  end
 
-## 2. 目录与模块职责清单
+  subgraph Daemon["独立常驻后台 (desktop/src/service.ts, routes.ts, packages.ts)"]
+    RPC["内部控制面 RPC (127.0.0.1 随机端口 + Bearer Token)"]
+    V1["统一外部 API 网关 (127.0.0.1:18998/v1)"]
+    DB["SQLite 配置与路由库 (gate.sqlite)"]
+    HTTPExt["外部插件 HTTP 转发器 (openai-http)"]
+  end
 
-```text
-PrismGate/
-├── app.py                        # HTTP 服务器入口（:18999）、/api/* 与 /v1/* 路由分发、pywebview 桌面窗口与系统托盘、后台守护线程
-├── mcp_server.py                 # 零依赖本机 MCP Server 1.2.0（stdio JSON-RPC 2.0，11 个工具，直连 127.0.0.1:18999）
-├── .gitleaks.toml                # Gitleaks 密钥扫描精准误报豁免配置
-├── CHANGELOG.md                  # 人工维护的版本里程碑变更日志
-├── assets/                       # 图标与品牌资源
-├── config/
-│   ├── services.json                 # 7 个内置网关元数据（5 个 Google 网关 + Muse2API + Grok2API；端口、启停脚本、日志路径、默认体检模型）
-│   ├── radar-sources.json            # Daily Radar 巡检配置（7 个上游 main 基线 synced_sha、watch_paths、本仓与社媒源）
-│   └── settings.example.json         # 默认配置模板（不含真实密钥）
-├── gateways/                     # 内置 7 个 2API 网关纯净源码（运行态数据/日志/二进制在 .gitignore 忽略）
-│   ├── AIStudio2API/             # (:2048,  Go)     Google AI Studio 网关
-│   ├── Gemini2API/               # (:8007,  Go)     Gemini Web 网关
-│   ├── FlowMusic2API/            # (:8008,  Go)     Lyria 音乐网关
-│   ├── Flow2API/                 # (:8009,  Python) Google Flow 生图/视频/延长网关（优先解析 runtime/python）
-│   ├── Vids2API/                 # (:8687,  Python) Google Vids 免打码生图/视频/语音网关（优先解析 runtime/python）
-│   ├── muse2api/                 # (:18610, Python) Muse AI 网关（独立账号，优先解析 runtime/python）
-│   └── Grok2API/                 # (:8010,  Go)     Grok Web/Build 网关（独立账号，构建时获取；Console 仅兼容历史解析）
-├── core/                         # 核心业务模块
-│   ├── task_queue.py             # 有界排队、并发限制与按客户端轮转（含零耗时安全估算）
-│   ├── layout.py                 # 目录升级、备份、恢复（含 cp1252 控制台 UTF-8 输出兼容）
-│   ├── task_history.py           # 任务历史查询、参数预览和重试
-│   ├── asset_store.py            # >256KB 大文件 data: 媒体自动落盘（data/assets/）与安全读取索引
-│   ├── v1_http_security.py       # /v1 白名单 CORS、可信媒体绝对地址解析与受保护下载校验
-│   ├── api_keys.py               # 多子 API Key（pgk-*）SHA-256 哈希存储、吊销与 client_id 队列分组绑定
-│   ├── analytics.py              # 近 N 天真实任务统计分析（成功率、模态分布、自动容灾次数）
-│   ├── diagnostics.py            # 一键导出自动脱敏诊断包
-│   ├── openapi.py                # OpenAPI 3.0.3 规范生成（GET /openapi.json）
-│   ├── config.py                 # 常量、便携路径（兼容源码与 PyInstaller sys.frozen）、gateway_path() 与 services.json 加载
-│   ├── preflight.py              # 首次启动环境自检（内置 Python、7 网关完整性、Chrome、代理、端口）与本机代理端口自动探测
-│   ├── v1_gateway.py             # /v1 聚合核心：auto/* 智能路由、候选链容灾、参数归一化、前置校验、TTS/ASR
-│   ├── v1_task_store.py          # /v1 异步任务 SQLite 轻量持久化层（显式 conn.close() 兼容 Windows 文件锁）
-│   ├── colab_client.py           # 多账号 Google Colab CLI 授权、算力 CU 汇总、脚本执行与空闲自动释放守护
-│   ├── colab_voice_clone.py      # Colab F5-TTS 开源语音克隆 Worker（/v1/audio/speech model="colab/voice-clone"）
-│   ├── colab_studio.py           # Colab 无限画布多媒体工具箱（13 个 colab/* 虚拟模型，CPU 0 CU + T4 + A100 分层 + Drive 缓存）
-│   ├── model_catalog.py          # 7 网关模型抓取、缓存、去重、三维能力画像（15 细分能力 + S/A/B/Legacy 梯队 + supported_params）
-│   ├── grok_adapter.py           # Grok2API 渠道前缀、默认 Web、对话/生图/视频/TTS/ASR 适配与健康探测
-│   ├── grok_accounts.py          # Grok 多账号托管：仅 Web/Build 可导入刷新；Console 本地拒绝并保留历史解析
-│   ├── model_tester.py           # 底层多模态适配执行器（openai_chat / gemini_native / flow / muse / grok），负责协议转换与媒体提取
-│   ├── model_health.py           # model-health.json 健康账本、404/410 下架识别、3~5 分钟内存短熔断、model-lifecycle.json 动态上下架
-│   ├── health_check_runner.py    # 后台低速巡检调度器（按当前主力 S 级模型动态体检）
-│   ├── account_probe.py          # 7 网关账号健康探测、Google 订阅等级（Free/Plus/Pro/Ultra）权威聚合与 Flow2API 等级回写
-│   ├── account_sync.py           # 基于持久化 Chrome Profile 的一键/后台自动续登与 5 个 Google 网关同步（含冷却、串行锁与冲突保护）
-│   ├── admin_auth.py             # 统一后台凭据同步（.env / TOML / SQLite bcrypt）与 Flow/FlowMusic/Vids 本机免密反代（:18991/:18992/:18993）
-│   ├── desktop_shell.py          # 桌面窗口、pystray 系统托盘与单实例唤醒（GUI 依赖懒加载）
-│   ├── manager_exit.py           # 非阻塞彻底退出控制器（隔离托盘、窗口与子进程清理）
-│   ├── service_lifecycle.py      # 关窗隐藏与彻底退出状态机
-│   ├── product_status.py         # 产品级运行/路由/账号健康状态聚合
-│   ├── muse_accounts.py          # Muse2API 独立账号状态、免插件导入/续登与保活管理
-│   ├── muse_web_login.py         # Muse 按账号隔离的独立持久化浏览器免插件网页登录管理
-│   ├── muse_admin_http.py        # Muse2API 本机管理代理桥接
-│   ├── settings_store.py         # 设置持久化读写封装
-│   ├── settings_backup.py        # 设置自动备份与恢复管理
-│   ├── safe_backup.py            # 脱敏安全备份工具
-│   └── log_manager.py            # 事件环形缓冲与网关大日志自动裁剪
-├── ui/                           # 原生零构建前端控制台（新增资源须同步加入 app.py 静态白名单）
-│   ├── index.html                # 主控台、环境自检、系统/代理设置、账号同步、Colab 模板、聚合监控与折叠式运维工具栏
-│   ├── app.js / style.css        # 主控台状态同步、模型测试、主题切换与基础样式
-│   ├── access.js / access.css    # Google 账号池同步、逐网关重试与 Colab 算力台交互
-│   ├── history.js / history.css  # 异步任务历史分页、详情与重试交互
-│   ├── model_details.js / .css   # 模型能力详情抽屉
-│   ├── nav.js                    # 控制台一级导航与状态联动（静态资源版本 20261226ps9）
-│   └── ops.js                    # 折叠式运维工具栏（路由预检 / 30 天统计 / 子 API Key / 导出脱敏诊断包）
-├── scripts/
-│   ├── check.py                  # 本地、CI 与发布共用检查入口
-│   ├── 启动管理器.ps1 / .vbs      # Windows 源码版启动器
-│   ├── daily_radar.py            # 插件化多源巡检雷达（Compare API 基线增量、全量分页 Issues/评论、65KB 防 422、--mark-synced）
-│   ├── build-windows-go-gateways.ps1 # 固定源码提交构建 Windows Go 网关（AIStudio2API / Gemini2API / FlowMusic2API）
-│   ├── windows_portable_bundle.py    # Windows 便携包白名单暂存、打包与 ZIP 契约校验
-│   ├── windows_portable_deps.py      # 便携嵌入式 Python 3.12 运行时依赖与 import 隔离校验
-│   ├── portable_sitecustomize.py     # 便携运行时受控 sys.path 初始化
-│   └── generate_inventory.py     # 离线可复现能力清单生成与漂移校验（services.json / COLAB_VIRTUAL_MODELS / AUTO_ALIASES / mcp_server.TOOLS）
-├── docs/
-│   ├── inventory.md              # 自动生成的服务、Colab 虚拟模型、自动路由与 MCP 工具离线清单（CI 校验漂移）
-│   ├── daily-triage-prompt.md    # 跨 ADE（T3 Code / Claude Code / Codex / Cursor）通用每日分诊提示词
-│   └── images/                   # 脱敏高清界面截图（dashboard.png / v1-gateway.png）
-├── .github/
-│   ├── ISSUE_TEMPLATE/           # bug_report / feature_request / config.yml
-│   ├── pull_request_template.md  # PR 核查模板
-│   ├── release.yml               # GitHub Release 自动分类配置
-│   ├── dependabot.yml            # 依赖更新巡检配置
-│   └── workflows/
-│       ├── ci.yml                # 并发控制 + Windows 单测/语法/清单漂移/核心 E2E + Playwright Edge UI E2E + Gitleaks
-│       ├── release-windows.yml   # 自动编译 Go 网关 + PyInstaller + 嵌入 Python 3.12（剔除 playwright）+ 冒烟测试 + 发布 Release
-│       └── daily-radar.yml       # 每日 07:17 UTC+8 巡检看板刷新 + Artifact 归档 + Webhook 推送
-└── tests/                        # unit/、integration/、e2e/
+  subgraph Host["零产品耦合插件宿主 (desktop/worker.py)"]
+    Loader["动态插件加载器 (扫描 plugins/*/prism-plugin.json)"]
+    Engine["/v1 任务队列、子密钥鉴权、资产归属、日志与备份 (core/*)"]
+  end
+
+  subgraph Plugins["独立自包含产品插件包 (plugins/*)"]
+    P1["Google 生态 5 插件 (flow / flowmusic / aistudio / gemini / vids)"]
+    P2["Google Colab 插件 (colab · 13 个开源算力模型 + A100 Notebook 指引)"]
+    P3["Grok 插件 (grok · 独立浏览器多账号)"]
+    P4["Muse 插件 (muse · 独立浏览器多账号)"]
+  end
+
+  subgraph Gateways["底层本地子网关 (gateways/*)"]
+    GW["7 个 2API 子网关 (Go / Python)"]
+  end
+
+  Win --> IPC --> RPC
+  Tray --> IPC
+  RPC --> DB
+  RPC --> Loader
+  V1 --> HTTPExt
+  V1 --> Engine
+  Loader --> Plugins
+  Plugins --> GW
+  Engine --> GW
 ```
 
-> **运行态文件** 由 `data/`、`logs/` 及各内置网关独立管理。详见[任务调度和备份恢复](queue-and-storage.md)。
+### 核心设计原则
+1. **前后台解耦**：桌面端退出后，独立 Node 后台（`service.cjs`）和底层子网关继续运行；再次启动桌面端自动通过 `runtime.json` 复用已有后台实例。
+2. **宿主零产品耦合**：`desktop/worker.py` 不直接导入或分支判断任何具体产品（无 `google` / `colab` / `grok` / `muse` 硬编码），所有产品状态、模型目录、试运行、服务启停、账号托管和指引卡片均通过插件驱动协议动态分发。
+3. **内外插件双安全模型**：
+   - **内置产品插件**（`plugins/<id>/`）：受仓库信任的独立包，通过 `entry: "driver.py"` 实现统一驱动接口。
+   - **外部市场插件**（npm / GitHub / 本地目录）：严格禁止 `entry` 字段与脚本执行，仅允许声明式裁剪或 `adapter: "openai-http"` + `runtime.baseUrl` 标准 HTTP 协议接入。
 
 ---
 
-## 3. `/v1` 聚合层与 Colab 工具箱设计约定
+## 2. 独立插件包结构与驱动协议 v1
 
-### 3.1 智能路由别名（`auto/*`）与 6 种策略
-在 `core/v1_gateway.py` 的 `_AUTO_ALIAS_MAP` 维护，遵循 **「免积分主力优先 → 耗积分高阶兜底」** 原则，结合短熔断、近 7 天 SQLite 预热指标与单模型精确可用账号数（`available_accounts`）自动过滤；支持通过请求头 `X-Routing-Strategy` 或 `/api/v1-gateway/route-preview` 选择 `balanced`、`free`、`fast`、`quality`、`stable`、`cost` 6 种策略，并落盘返回简明中文 `routing_reason`：
-- `auto/chat-best` / `auto/chat-fast`：旗舰 / 轻量文本与多模态对话
-- `auto/image-best`：通用生图与参考图编辑（传 `images` 自动进入图生图）。聚合生图接口只接受 `images`/`image`，不把 `reference_image` 当作别名
-- `auto/video-best` / `auto/video-ref`：通用生视频 / 多图主体参考生视频
-- `auto/music-best` / `auto/tts-best`：音乐作曲 / 语音配音
+### 2.1 目录结构
+仓库根目录 `plugins/` 下每个子目录均为独立标准 npm 包（以 `_` 开头的 `_shared/` 为共享协议底座）：
 
-### 3.2 Colab 开源算力虚拟模型（`colab/*`，共 13 个，CPU + T4 + A100 分层）
-由 `core/colab_studio.py` 与 `core/colab_voice_clone.py` 提供，自动曝光在 `GET /v1/models`（已包含在目录总数中，不再重复相加；完整表见 `docs/inventory.md`）：
-- **免费 CPU（0 CU 消耗，4 个）**：`colab/video-to-gif`（高清循环 GIF）、`colab/kokoro-tts`（82M 极速旁白）、`colab/whisper-srt`（字/句级 SRT 字幕）、`colab/stem-split`（Demucs 人声/伴奏分离）
-- **经济 T4（8 个）**：`colab/voice-clone`（F5-TTS 音色克隆）、`colab/talking-sonic`（Sonic + RealESRGAN 超分数字人口播）、`colab/music-acestep`（带歌词人声歌曲）、`colab/sdxl-lightning`（4 步极速生图/LoRA）、`colab/ltx-video`（2B 极速分镜视频）、`colab/upscale-rife`（1080p/2K 超分+补帧）、`colab/foley`（MMAudio 画面拟音）、`colab/rmbg`（透明 PNG 抠图）
-- **高阶 A100（1 个）**：`colab/talking-minimax-h3`（ComfyUI v3 + MiniMax-H3 精品数字人口播，自动复用在线 A100）
+```text
+plugins/
+├── _shared/
+│   ├── protocol.py        # PluginContext、BasePluginDriver、通用状态汇总与启停工具
+│   └── google_driver.py   # Google 生态 5 插件共享的 Chrome Profile 账号同步驱动基类
+├── flow/
+│   ├── package.json       # 标准 npm 元信息（prismGate.manifest）
+│   ├── prism-plugin.json  # 插件协议清单（含 family / capabilities / service / entry）
+│   └── driver.py          # 实现 create_driver(ctx) -> BasePluginDriver
+├── flowmusic/             # 独立开启 FlowMusic 前台续签重试
+├── aistudio/
+├── gemini/
+├── vids/
+├── colab/                 # 13 个开源算力模型 + A100 网页端/本地 Notebook 导入指引
+├── grok/                  # 独立 GrokAccounts 驱动（默认开放 Web / Build）
+└── muse/                  # 独立 MuseAccounts 驱动
+```
 
-### 3.3 参数归一化、容灾与动态生命周期
-- **画幅自动换算**：OpenAI `size` 自动归一化为 `aspect_ratio`。视频普通参考图走 `images`/`image`；`first_frame`/`last_frame` 只对目录显式声明的 Flow I2V 生效，不从 `max_images` 或协议名推导。非 Flow I2V 模型应使用 `images`。同时支持 `negative_prompt`、`n`、`video_media_id`、`reference_audio`、`lyrics`、`lora`、`boomerang` 等参数。`supports_audio` 表示输出音频，`supports_reference_audio` / `reference_audio` 才表示参考音频输入。本机参考音频短引用只在显式 Colab `stem-split`、`voice-clone`、`talking-sonic`、`talking-minimax-h3` 上按同主体校验后于内存展开。
-- **持久化与大文件资产**：由 `core/v1_task_store.py` 写入 `data/databases/v1-tasks.db`；超过 256KB 的 `data:` 媒体由 `core/asset_store.py` 自动转存至 `data/assets/`，对外 `/v1` 响应统一返回可信绝对地址（`<public_base>/v1/assets/{id}`，兼容历史 `/api/v1-gateway/assets/{id}` 相对路径与旧读取入口），HTTP 读取严格遵循 `/v1` 请求头鉴权（不以本机 `Host` 或首页访问授予会话），桌面端通过 `pywebview` 进程内桌面桥实现页内预览与受控保存；重启时自动从 SQLite 预热近 7 天模型成功率与耗时指标，遗留未完成任务标 `failed`。
-- **错误三分类**：`model_health.classify_error` 识别 `deprecated`（含 HTTP `404` / `410 Gone`，7 天自动隐藏并定期复探）、`requires_pro`/`requires_ultra`（按在线账号池订阅等级动态显隐）、`transient`（3~5 分钟内存短熔断）。
+### 2.2 清单字段（`prism-plugin.json`）
+
+| 字段 | 必填 | 说明 |
+| :--- | :--- | :--- |
+| `id` | 是 | 唯一插件标识（小写字母/数字/短横线） |
+| `version` | 是 | SemVer 版本号，必须与 `package.json` 一致 |
+| `protocolVersion` | 是 | 固定为 `1` |
+| `name` | 是 | 界面展示名称 |
+| `family` | 否 | 生态/厂商分组名（界面按此字段动态分组，默认 `扩展平台`） |
+| `service` | 否 | 对应底层服务 ID（默认 `<id>2api`） |
+| `adapter` | 是 | 内置插件同 `id`；外部插件为内置插件 ID 或 `"openai-http"` |
+| `capabilities` | 是 | 能力数组：`text` / `image` / `video` / `music` / `speech` / `audio` / `web` / `build` |
+| `entry` | 仅内置 | 驱动入口文件（如 `"driver.py"`）；外部扩展严禁使用此字段 |
+| `runtime` | 外部 HTTP | `{"type": "openai-http", "baseUrl": "https://..."}`（禁止包含凭据） |
+
+### 2.3 驱动接口（`BasePluginDriver`）
+每个内置插件的 `driver.py` 导出 `create_driver(ctx: PluginContext) -> BasePluginDriver`，实现以下标准方法：
+
+- `status() -> dict`：返回 `{ id, running, account: { total, ready, warn, disabled, state, summary }, guides? }`。
+- `guides() -> list[dict]`：返回插件自带的运维指引卡片（如 Colab A100 受 CLI 503 限制时提供一键网页打开 `MiniMax_H3_A100.ipynb` 与定位本地 `.ipynb` 文件），前端通用渲染。
+- `models() -> list[dict]`：返回模型列表（支持附带 `computeTier`、`notebookUrl` 等元信息）。
+- `test_model(model, prompt) -> dict`：执行单模型在线试运行。
+- `power(op: "start" | "stop") -> bool`：启停本地子网关或管理会话。
+- `accounts(op, args)`：支持 `accounts` / `login` / `sync` / `poll` / `submitCode` / `toggleAccount` / `removeAccount`；原始凭据严禁透传到返回值。
+- `prepare_execute()`：`/v1` 请求执行前的轻量准备钩子（如绑定 Colab 客户端）。
+
+---
+
+## 3. 核心业务流与存储边界
+
+### 3.1 请求路由与 `/v1` 接口
+- 统一入口：`http://127.0.0.1:18998/v1/*`（`models`、`chat/completions`、`images/generations`、`images/tasks`、`videos`、`audio/tasks`、`audio/speech`、`audio/transcriptions`、`tasks/:id/cancel`、`assets/:id`）。
+- 鉴权：仅接受 `Authorization: Bearer <subkey>`（通过 `core/api_keys.py` 校验，返回归属 `principal`），跨密钥无法互查/取消任务或下载资产。
+- 路由组：`group/<name>` 支持 `priority`（按顺序取首个在线模型）、`manual`（固定首项）、`session`（按 `X-Session-Id` 一致性哈希）。
+- 幂等与落盘：支持 `Idempotency-Key` 防重复入队；任务状态独立保存在 `$PRISMGATE_NEXT_HOME/tasks.db`（同时对历史任务库保持只读兼容）。
+
+### 3.2 关键目录与安全红线
+- **运行态目录**：桌面端运行态默认位于便携目录 `data/desktop/service` 或 `$PRISMGATE_NEXT_HOME`，包含 `gate.sqlite`、`tasks.db`、`runtime.json`（权限 `0600`）。
+- **IPC 安全**：Electron 渲染进程开启 `contextIsolation: true`、`sandbox: true`、`nodeIntegration: false`；`openUrl` 仅允许 `https://`，`revealFile` 仅允许定位仓库 `notebooks/*.ipynb`。
+- **脱敏要求**：日志查看器（`core/log_manager.py`）与配置备份（`core/settings_backup.py`）均默认脱敏，不包含真实 Cookie、API Key 或令牌。
+
+### 3.3 服务与能力基准
+当前仓库包含 **7 个底层本地 2API 网关**（其中 **5 个 Google 账号托管服务** + **2 个独立账号服务** Grok2API / muse2api）、**13 个 Colab 开源算力虚拟模型**（`colab/*`）及 **11 个本机 MCP 工具**（含 `transcribe_audio`），完整明细以自动生成的 [inventory.md](inventory.md) 为准。

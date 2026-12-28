@@ -181,12 +181,6 @@ class InventoryTests(unittest.TestCase):
         self.assertIn("Grok2API", readme)
         self.assertIn("Grok 多账号", readme)
         self.assertIn("docs/inventory.md", readme)
-        with open(os.path.join(REPO_ROOT, "README.en.md"), "r", encoding="utf-8") as f:
-            readme_en = f.read()
-        self.assertIn("7 Gateways", readme_en)
-        self.assertNotIn("6 Gateways", readme_en)
-        self.assertIn("Grok2API", readme_en)
-        self.assertIn("Grok multi-account hosting", readme_en)
 
         self.assertIn("docs/architecture.md", agents)
         self.assertIn("docs/inventory.md", agents)

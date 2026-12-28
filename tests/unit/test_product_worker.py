@@ -6,6 +6,7 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 from core import v1_gateway
+from plugins._shared.protocol import summarize_accounts
 
 
 class ProductWorkerTests(unittest.TestCase):
@@ -18,12 +19,16 @@ class ProductWorkerTests(unittest.TestCase):
         self.worker = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(self.worker)
         self.google = Mock()
-        self.worker.client = lambda family: self.google
-        self.worker.grok_client = lambda: self.google
+        self.grok = Mock()
+        self.muse = Mock()
+        self.worker.shared_state["google_client_factory"] = lambda: self.google
+        self.worker.shared_state["grok_client_factory"] = lambda: self.grok
+        self.worker.shared_state["muse_client_factory"] = lambda: self.muse
         self.aid = "sample@example.invalid"
         self.google.list_state.return_value = {"accounts": [
             {"email": self.aid, "gateways": {
                 "flow2api": {"enabled": True}, "gemini2api": {"enabled": False},
+                "flowmusic2api": {"enabled": True},
             }},
         ]}
         self.google.sync_account.return_value = (True, "")
@@ -36,6 +41,12 @@ class ProductWorkerTests(unittest.TestCase):
             self.worker.accounts("gemini2api", "sync", {"id": self.aid})
         self.worker.accounts("flow2api", "sync", {"id": self.aid})
         self.google.sync_account.assert_called_once_with(self.aid, only_targets={"flow2api"})
+
+    def test_flowmusic_plugin_enables_interactive_retry_independently(self):
+        self.worker.accounts("flowmusic2api", "sync", {"id": self.aid})
+        self.google.sync_account.assert_called_once_with(
+            self.aid, only_targets={"flowmusic2api"}, interactive_flowmusic_retry=True
+        )
 
     def test_new_identity_enables_only_selected_plugin(self):
         self.google.list_emails.return_value = []
@@ -50,7 +61,8 @@ class ProductWorkerTests(unittest.TestCase):
         self.google.upsert_account.assert_called_once_with({"email": self.aid, "sync_flow2api": True})
 
     def test_raw_credentials_never_leave_product(self):
-        self.google.dispatch.return_value = {"ok": True, "accounts": [{"id": "sample", "cookie": "hidden"}]}
+        self.grok.dispatch.return_value = {"ok": True, "accounts": [{"id": "sample", "cookie": "hidden"}]}
+        self.muse.dispatch.return_value = {"ok": True, "accounts": [{"id": "sample", "cookie": "hidden"}]}
         for product in ("grok2api", "muse2api"):
             item, = self.worker.accounts(product, "accounts", {})
             self.assertEqual(set(item), {"id", "label", "enabled", "status"})
@@ -60,23 +72,32 @@ class ProductWorkerTests(unittest.TestCase):
         self.google.upsert_account.assert_called_once_with({"email": self.aid, "sync_flow2api": False})
 
     def test_grok_and_muse_toggle_and_remove(self):
-        self.google.dispatch.return_value = {"ok": True}
+        self.grok.dispatch.return_value = {"ok": True}
+        self.muse.dispatch.return_value = {"ok": True}
         self.assertTrue(self.worker.accounts("grok2api", "toggleAccount", {"id": "g1", "enabled": False}))
-        self.google.dispatch.assert_called_with("toggle", {"id": "g1", "enabled": False})
+        self.grok.dispatch.assert_called_with("toggle", {"id": "g1", "enabled": False})
         self.assertTrue(self.worker.accounts("muse2api", "toggleAccount", {"id": "m1", "enabled": True}))
-        self.google.dispatch.assert_called_with("enable", {"id": "m1", "enabled": True})
+        self.muse.dispatch.assert_called_with("enable", {"id": "m1", "enabled": True})
         self.assertTrue(self.worker.accounts("grok2api", "removeAccount", {"id": "g1"}))
-        self.google.dispatch.assert_called_with("delete", {"id": "g1"})
+        self.grok.dispatch.assert_called_with("delete", {"id": "g1"})
         self.assertTrue(self.worker.accounts("muse2api", "removeAccount", {"id": "m1"}))
-        self.google.dispatch.assert_called_with("delete", {"id": "m1"})
+        self.muse.dispatch.assert_called_with("delete", {"id": "m1"})
 
-    def test_status_includes_account_summary_and_dynamic_manifests(self):
+    def test_decoupled_plugin_drivers_and_colab_a100_notebook_guide(self):
         self.assertEqual(len(self.worker.MANIFESTS), 8)
-        self.assertIn("flow2api", self.worker.GOOGLE)
-        self.assertEqual(self.worker.SERVICE_DRIVER["colab"], "colab")
-        self.assertEqual(self.worker.SERVICE_DRIVER["grok2api"], "grok")
-        self.assertEqual(self.worker.SERVICE_DRIVER["muse2api"], "muse")
-        summary = self.worker._summarize_account_list([
+        self.assertEqual(len(self.worker.DRIVERS), 8)
+        for sid in ("flow2api", "flowmusic2api", "aistudio2api", "gemini2api", "vids2api", "colab", "grok2api", "muse2api"):
+            self.assertIn(sid, self.worker.DRIVERS)
+        colab_driver = self.worker.get_driver("colab")
+        guides = colab_driver.guides()
+        self.assertEqual(len(guides), 1)
+        self.assertIn("MiniMax_H3_A100.ipynb", guides[0]["url"])
+        self.assertEqual(guides[0]["localFile"], "notebooks/MiniMax_H3_A100.ipynb")
+        models = colab_driver.models()
+        a100_models = [m for m in models if m.get("computeTier") == "A100"]
+        self.assertTrue(a100_models)
+        self.assertIn("MiniMax_H3_A100.ipynb", a100_models[0].get("notebookUrl", ""))
+        summary = summarize_accounts([
             {"id": "a", "enabled": True, "status": "ok"},
             {"id": "b", "enabled": True, "status": "warn"},
         ])

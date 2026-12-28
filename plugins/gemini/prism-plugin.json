@@ -10,5 +10,6 @@
   "capabilities": [
     "text",
     "image"
-  ]
+  ],
+  "entry": "driver.py"
 }

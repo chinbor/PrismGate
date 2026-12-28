@@ -10,5 +10,6 @@
   "capabilities": [
     "web",
     "build"
-  ]
+  ],
+  "entry": "driver.py"
 }
