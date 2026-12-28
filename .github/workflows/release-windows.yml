@@ -44,7 +44,8 @@ jobs:
       - name: Install Python build dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install -r requirements.txt -r gateways/muse2api/requirements.txt pyinstaller
+          pip install -r requirements.txt pyinstaller
+          pip install -r gateways/muse2api/requirements.txt
           choco install ffmpeg --no-progress -y
 
       - name: Check syntax, inventory and offline tests
