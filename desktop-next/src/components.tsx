@@ -1,8 +1,8 @@
 import React, { useRef, useEffect } from 'react';
 import { icons, paths } from './icons.js';
-export function Icon({ i }: { i: number }) {
+export function Icon({ i, size = 15 }: { i: number; size?: number }) {
   return (
-    <svg width="16" height="16" viewBox="0 0 24 24">
+    <svg width={size} height={size} viewBox="0 0 24 24">
       <path
         d={paths[i]}
         fill="none"
@@ -14,31 +14,31 @@ export function Icon({ i }: { i: number }) {
     </svg>
   );
 }
-export function Logo({ i }: { i: number }) {
-  return (
+export function Logo({ i, size = 20, boxed = true }: { i: number; size?: number; boxed?: boolean }) {
+  const svg = (
     <svg
-      width="24"
-      height="24"
+      width={size}
+      height={size}
       viewBox="0 0 48 48"
       fill="currentColor"
       dangerouslySetInnerHTML={{ __html: icons[i] || '' }}
     />
   );
+  return boxed ? <span className="logo-box">{svg}</span> : svg;
+}
+export function Tag({ children, accent }: { children: React.ReactNode; accent?: boolean }) {
+  return <span className={accent ? 'tag accent' : 'tag'}>{children}</span>;
 }
 export function Badge({ value, good }: { value: string; good: boolean }) {
+  const tone = good
+    ? 'success'
+    : value === '失败' || value === '异常' || value === '离线'
+      ? 'danger'
+      : value === '已停用' || value === '已取消' || value === '未运行' || value === '未连接' || value === '未启用'
+        ? 'neutral'
+        : 'warn';
   return (
-    <span
-      className={
-        'status ' +
-        (good
-          ? 'success'
-          : value === '失败' || value === '异常'
-            ? 'danger'
-            : value === '已停用' || value === '已取消' || value === '未运行'
-              ? 'neutral'
-              : 'warn')
-      }
-    >
+    <span className={'status ' + tone}>
       <i className="dot" />
       {value}
     </span>
@@ -64,16 +64,19 @@ type Children = { children: React.ReactNode };
 type Btn = React.ButtonHTMLAttributes<HTMLButtonElement>;
 export function Button({
   variant = 'default',
+  size = 'md',
   ...props
-}: Btn & { variant?: 'default' | 'primary' | 'danger' | 'ghost' | 'brand' }) {
-  return <button type="button" className={variant === 'brand' ? 'brand' : 'btn ' + variant} {...props} />;
+}: Btn & { variant?: 'default' | 'primary' | 'danger' | 'ghost' | 'brand'; size?: 'md' | 'sm' }) {
+  const cls =
+    variant === 'brand' ? 'brand' : 'btn ' + variant + (size === 'sm' ? ' sm' : '');
+  return <button type="button" className={cls} {...props} />;
 }
 export function NavItem({ active, ...props }: Btn & { active: boolean }) {
   return <button type="button" className="menu" aria-current={active ? 'page' : undefined} {...props} />;
 }
 export function Row({ children, onClick }: Children & { onClick?: () => void }) {
   return onClick ? (
-    <button className="line" onClick={onClick}>
+    <button type="button" className="line" onClick={onClick}>
       {children}
     </button>
   ) : (
@@ -81,7 +84,7 @@ export function Row({ children, onClick }: Children & { onClick?: () => void }) 
   );
 }
 export function Panel({ children, inline }: Children & { inline?: boolean }) {
-  return <div className={inline ? 'panel r' : 'panel'}>{children}</div>;
+  return <div className={inline ? 'panel r split wrap' : 'panel'}>{children}</div>;
 }
 export function PageHeader({ children }: Children) {
   return <div className="heading">{children}</div>;
@@ -106,14 +109,34 @@ export function Notice({ children }: Children) {
     </div>
   );
 }
-export function Field(props: React.InputHTMLAttributes<HTMLInputElement>) {
-  return <input className="field" aria-label={props.placeholder} {...props} />;
+export function Field({
+  label,
+  ...props
+}: React.InputHTMLAttributes<HTMLInputElement> & { label?: string }) {
+  const input = <input className="field" aria-label={props['aria-label'] || label || props.placeholder} {...props} />;
+  return label ? (
+    <label className="field-group">
+      <span className="field-label">{label}</span>
+      {input}
+    </label>
+  ) : (
+    <div className="mb-3">{input}</div>
+  );
 }
 export function Select({
   compact,
+  label,
   ...props
-}: React.SelectHTMLAttributes<HTMLSelectElement> & { compact?: boolean }) {
-  return <select className={compact ? 'field compact' : 'field'} {...props} />;
+}: React.SelectHTMLAttributes<HTMLSelectElement> & { compact?: boolean; label?: string }) {
+  const sel = <select className={compact ? 'field compact' : 'field'} {...props} />;
+  return label ? (
+    <label className="field-group">
+      <span className="field-label">{label}</span>
+      {sel}
+    </label>
+  ) : (
+    <div className={compact ? '' : 'mb-3'}>{sel}</div>
+  );
 }
 export function SearchBox({
   value,
@@ -126,7 +149,7 @@ export function SearchBox({
 }) {
   return (
     <label className="search">
-      <Icon i={6} />
+      <Icon i={6} size={14} />
       <input
         type="search"
         aria-label={placeholder}
@@ -147,9 +170,9 @@ export function Modal({ title, close, children }: Children & { title: string; cl
   }, [title]);
   return (
     <dialog ref={dialog} aria-labelledby="modalTitle" onCancel={close} className="dialog">
-      <div className="flex items-center justify-between gap-3 mb-4">
+      <div className="flex items-center justify-between gap-3 mb-4 pb-3 border-b border-edge">
         <h2 id="modalTitle">{title}</h2>
-        <Button variant="ghost" onClick={close}>
+        <Button variant="ghost" size="sm" onClick={close}>
           关闭
         </Button>
       </div>
