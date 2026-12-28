@@ -81,15 +81,11 @@ else {
       });
       win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
       win.webContents.on('will-navigate', (e) => e.preventDefault());
-      const showTray = installTray(win, entry, call);
+      installTray(win, call);
       ipcMain.handle('gate', async (event, action, args) => {
         if (event.senderFrame !== win?.webContents.mainFrame || event.senderFrame?.url !== entry)
           return { error: '来源无效' };
         try {
-          if (action === 'showTray') {
-            await showTray();
-            return { data: true };
-          }
           if (action === 'issueKey') {
             const choice = await dialog.showMessageBox(win!, {
               type: 'question',

@@ -9,30 +9,68 @@ import sqlite3
 import subprocess
 import sys
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 from functools import lru_cache
 from pathlib import Path
 
 if __name__ == "__main__" or os.environ.get("NODE_ENV") == "test":
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from core import account_sync, admin_auth, analytics, api_keys, asset_store, layout, model_catalog, v1_gateway as engine
+from core import (
+    account_sync,
+    admin_auth,
+    analytics,
+    api_keys,
+    asset_store,
+    layout,
+    log_manager,
+    model_catalog,
+    model_tester,
+    settings_backup,
+    v1_gateway as engine,
+)
 from core.config import APP_DIR, PROXY_URL, load_services
 from core.grok_accounts import GrokAccounts
 from core.muse_accounts import MuseAccounts
 from core.product_credentials import POWERSHELL_EXE, grok_credentials, service_key
+from core.settings_store import SettingsStore
 
 HOME = Path(os.environ["PRISMGATE_NEXT_HOME"])
 ARCHIVE = Path(engine._TASK_DB_PATH)
 engine._TASK_DB_PATH = DB = str(HOME / "tasks.db")
-GOOGLE = {"flow2api", "flowmusic2api", "aistudio2api", "gemini2api", "vids2api"}
-SERVICES = {s["id"]: s for s in load_services() if s["id"] in GOOGLE | {"grok2api", "muse2api"}}
+
+
+def _load_builtin_manifests():
+    products_dir = Path(__file__).resolve().parent / "products"
+    manifests = {}
+    if products_dir.is_dir():
+        for child in sorted(products_dir.iterdir()):
+            mf = child / "prism-plugin.json"
+            if mf.is_file():
+                data = json.loads(mf.read_text("utf-8"))
+                sid = data.get("service") or (data["id"] + "2api")
+                manifests[sid] = data
+    return manifests
+
+
+MANIFESTS = _load_builtin_manifests()
+GOOGLE = {sid for sid, m in MANIFESTS.items() if m.get("accountDriver", "google") == "google"}
+SERVICE_DRIVER = {sid: m.get("accountDriver", "google") for sid, m in MANIFESTS.items()}
+SERVICES = {s["id"]: s for s in load_services() if s["id"] in MANIFESTS}
 catalog = list(SERVICES.values())
-account_locks = {family: threading.Lock() for family in ("google", "muse2api", "grok2api")}
+account_locks = {driver: threading.Lock() for driver in set(SERVICE_DRIVER.values()) | {"google", "grok", "muse"}}
 output_lock = threading.Lock()
+_account_summary_cache = {}
+_account_summary_lock = threading.Lock()
+_SUMMARY_TTL_SEC = 15.0
+
+
+def settings_path():
+    return layout.location(APP_DIR, "settings.json")
 
 
 def settings():
-    path = Path(layout.location(APP_DIR, "settings.json"))
+    path = Path(settings_path())
     return json.loads(path.read_text("utf-8-sig")) if path.exists() else {}
 
 
@@ -44,8 +82,8 @@ def client(family):
             os.path.dirname(layout.location(APP_DIR, "account-profiles.json")), APP_DIR, PROXY_URL,
             lambda sid: proxy._ensure_session(sid).get("token", ""),
         )
-    if family == "muse2api":
-        return MuseAccounts(api_key_getter=lambda: service_key(family), workspace_dir=APP_DIR)
+    if family in ("muse", "muse2api"):
+        return MuseAccounts(api_key_getter=lambda: service_key("muse2api"), workspace_dir=APP_DIR)
     raise ValueError("未知账号类型")
 
 
@@ -58,14 +96,78 @@ def grok_client():
     return grok
 
 
+def _invalidate_account_summary(sid=None):
+    with _account_summary_lock:
+        if sid is None:
+            _account_summary_cache.clear()
+        else:
+            _account_summary_cache.pop(sid, None)
+
+
+def _summarize_account_list(items):
+    total = len(items)
+    if total == 0:
+        return dict(total=0, ready=0, warn=0, disabled=0, state="missing", summary="未登录")
+    ready = 0
+    warn = 0
+    disabled = 0
+    for x in items:
+        if x.get("enabled") is False:
+            disabled += 1
+            continue
+        st = str(x.get("status") or "").lower()
+        if st in ("ok", "active", "ready", "valid", "healthy", "success", ""):
+            ready += 1
+        else:
+            warn += 1
+    if warn > 0:
+        state = "warn"
+        summary = f"{ready}/{total} 可用 · {warn} 需处理"
+    elif ready > 0:
+        state = "ok"
+        summary = f"{ready}/{total} 可用"
+    else:
+        state = "warn"
+        summary = f"0/{total} 可用"
+    return dict(total=total, ready=ready, warn=warn, disabled=disabled, state=state, summary=summary)
+
+
+def account_summary(sid, is_running):
+    now = time.monotonic()
+    with _account_summary_lock:
+        cached = _account_summary_cache.get(sid)
+        if cached and now - cached[0] < _SUMMARY_TTL_SEC:
+            return cached[1]
+    driver = SERVICE_DRIVER.get(sid, "google")
+    if driver != "google" and not is_running:
+        return dict(total=0, ready=0, warn=0, disabled=0, state="unknown", summary="服务未运行")
+    try:
+        with account_locks[driver]:
+            items = accounts(sid, "accounts", {})
+        result = _summarize_account_list(items)
+    except Exception:
+        result = dict(total=0, ready=0, warn=0, disabled=0, state="unknown", summary="待检测")
+    with _account_summary_lock:
+        _account_summary_cache[sid] = (now, result)
+    return result
+
+
 def accounts(sid, op, args):
     aid = args.get("id", "")
-    if sid in GOOGLE:
+    driver = SERVICE_DRIVER.get(sid, "google" if sid in GOOGLE else sid)
+    if driver == "google":
         google = client("google")
         if op == "accounts":
-            return [dict(id=x["email"], label=x["email"], enabled=True,
-                         status=x["gateways"][sid].get("state") or x.get("last_status"))
-                    for x in google.list_state()["accounts"] if x.get("gateways", {}).get(sid, {}).get("enabled")]
+            out = []
+            for x in google.list_state()["accounts"]:
+                gw = x.get("gateways", {}).get(sid, {})
+                if not gw.get("enabled"):
+                    continue
+                st = gw.get("state")
+                if not st or st == "unknown":
+                    st = "warn" if gw.get("needs_action") else (gw.get("sync_status") or x.get("last_status") or "unknown")
+                out.append(dict(id=x["email"], label=x["email"], enabled=True, status=st))
+            return out
         aid = str(aid).strip().lower()
         if not re.fullmatch(r"[^@\s]+@[^@\s]+", aid):
             raise ValueError("请填写有效邮箱")
@@ -73,6 +175,7 @@ def accounts(sid, op, args):
             flags = {} if aid in google.list_emails() else {"sync_" + k: False for k in GOOGLE}
             if not google.upsert_account({**flags, "email": aid, "sync_" + sid: True})[0]:
                 raise ValueError("保存账号失败")
+            _invalidate_account_summary(sid)
         if aid not in {x["id"] for x in accounts(sid, "accounts", {})}:
             raise ValueError("请先在此插件添加账号")
         if op == "login" and google.open_login_browser(aid)[0]:
@@ -80,15 +183,17 @@ def accounts(sid, op, args):
         if op == "sync":
             flags = {"interactive_flowmusic_retry": True} if sid == "flowmusic2api" else {}
             if google.sync_account(aid, only_targets={sid}, **flags)[0]:
+                _invalidate_account_summary(sid)
                 return True
         if op == "removeAccount" and google.upsert_account({"email": aid, "sync_" + sid: False})[0]:
+            _invalidate_account_summary(sid)
             return True
         raise ValueError("操作失败，请检查浏览器登录状态")
     action_map = {
         "accounts": "list",
         "login": "web-login-start",
         "poll": "web-login-poll",
-        "toggleAccount": "toggle" if sid == "grok2api" else "enable",
+        "toggleAccount": "toggle" if driver == "grok" else "enable",
         "removeAccount": "delete",
     }
     action = action_map[op]
@@ -100,14 +205,15 @@ def accounts(sid, op, args):
         payload = {"id": aid}
     else:
         payload = {}
-    result = (grok_client() if sid == "grok2api" else client(sid)).dispatch(action, payload)
+    result = (grok_client() if driver == "grok" else client(driver)).dispatch(action, payload)
     if not result.get("ok"):
-        if sid == "grok2api":
+        if driver == "grok":
             grok_client.cache_clear()
         raise ValueError("插件账号操作失败")
     if op == "accounts":
         return [dict(id=x["id"], label=x.get("label") or x.get("email") or str(x["id"]),
                      status=x.get("status"), enabled=x.get("enabled")) for x in result["accounts"]]
+    _invalidate_account_summary(sid)
     if op in ("toggleAccount", "removeAccount"):
         return True
     return dict(status=result.get("status", "pending"), sid=result.get("session_id"))
@@ -141,11 +247,64 @@ def tasks():
     return sorted(rows, key=lambda x: x["created"], reverse=True)[:50]
 
 
+def task_detail(task_id):
+    row = engine._lookup_task(task_id)
+    archived = False
+    if not row and ARCHIVE.exists():
+        with closing(sqlite3.connect(ARCHIVE.as_uri() + "?mode=ro", uri=True)) as conn:
+            conn.row_factory = sqlite3.Row
+            rec = conn.execute("SELECT * FROM v1_tasks WHERE id=?", (task_id,)).fetchone()
+            if rec:
+                row = dict(rec)
+                archived = True
+    if not row:
+        raise ValueError("找不到该任务")
+    media = row.get("media")
+    if isinstance(media, str):
+        try:
+            media = json.loads(media)
+        except Exception:
+            media = {}
+    media = media if isinstance(media, dict) else {}
+    return dict(
+        id=row.get("id"),
+        kind=row.get("kind"),
+        status=row.get("status"),
+        model=row.get("model"),
+        prompt=row.get("prompt") or "",
+        error=row.get("error") or "",
+        created=row.get("created_at"),
+        archived=archived,
+        images=list(media.get("images") or []),
+        videos=list(media.get("videos") or []),
+        audios=list(media.get("audios") or []),
+    )
+
+
+def _power_service(svc, op):
+    verb = {"start": "start_target", "stop": "stop_target"}[op]
+    cmd = [POWERSHELL_EXE, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
+           os.path.join(APP_DIR, svc[verb])]
+    proc = subprocess.Popen(cmd, cwd=os.path.join(APP_DIR, svc["folder"]), stdin=subprocess.DEVNULL,
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                            creationflags=subprocess.CREATE_NO_WINDOW)
+    if verb == "stop_target" and proc.wait(timeout=20):
+        raise ValueError("停止插件失败")
+    _invalidate_account_summary(svc["id"])
+    return True
+
+
 def handle(op, a):
     if op == "status":
-        return [dict(id=s["id"], running=running(s)) for s in catalog]
+        items = []
+        for s in catalog:
+            is_run = running(s)
+            items.append(dict(id=s["id"], running=is_run, account=account_summary(s["id"], is_run)))
+        return items
     if op == "tasks":
         return tasks()
+    if op == "taskDetail":
+        return task_detail(a["id"])
     if op == "cancel":
         if not engine.cancel_task(a["id"])[0]:
             raise ValueError("任务无法取消")
@@ -172,6 +331,28 @@ def handle(op, a):
             return None
         found = asset_store.resolve_asset_path(root, DB, a["id"])
         return [str(found[0]), found[1]] if found else None
+    if op == "logs":
+        target = str(a.get("service") or "manager")
+        return log_manager.read_service_logs(target, catalog, APP_DIR, max_lines=160)
+    if op == "backups":
+        return settings_backup.list_backups(settings_path())
+    if op == "createBackup":
+        sp = settings_path()
+        store = SettingsStore(sp)
+        store.load()
+        return settings_backup.create_backup(sp, store, {})
+    if op == "powerAll":
+        verb = a.get("op")
+        if verb not in ("start", "stop"):
+            raise ValueError("操作无效")
+        for s in catalog:
+            is_run = running(s)
+            if (verb == "start" and not is_run) or (verb == "stop" and is_run):
+                try:
+                    _power_service(s, verb)
+                except Exception:
+                    pass
+        return True
     if op == "clientUsage":
         days = max(1, min(365, int(a["days"])))
         with closing(sqlite3.connect(DB)) as conn:
@@ -219,17 +400,19 @@ def handle(op, a):
         return [dict(id=m["id"], category=m.get("category")) for m in
                 model_catalog.list_service_models(sid, catalog, service_key)["models"]
                 if not m["id"].lower().startswith("console/")]
+    if op == "testModel":
+        t0 = time.monotonic()
+        res = model_tester.run_model_test(
+            {"service_id": sid, "model": a.get("model", ""), "prompt": a.get("prompt", "")},
+            catalog,
+            service_key,
+        )
+        res["elapsed_ms"] = int((time.monotonic() - t0) * 1000)
+        return res
     if op == "power":
-        verb = {"start": "start_target", "stop": "stop_target"}[a["op"]]
-        cmd = [POWERSHELL_EXE, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
-               os.path.join(APP_DIR, svc[verb])]
-        proc = subprocess.Popen(cmd, cwd=os.path.join(APP_DIR, svc["folder"]), stdin=subprocess.DEVNULL,
-                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                                creationflags=subprocess.CREATE_NO_WINDOW)
-        if verb == "stop_target" and proc.wait(timeout=20):
-            raise ValueError("停止插件失败")
-        return True
-    with account_locks["google" if sid in GOOGLE else sid]:
+        return _power_service(svc, a["op"])
+    driver = SERVICE_DRIVER.get(sid, "google" if sid in GOOGLE else sid)
+    with account_locks[driver]:
         return accounts(sid, op, a)
 
 

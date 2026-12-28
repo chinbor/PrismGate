@@ -3,8 +3,11 @@ import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { list } from 'tar';
 import { gunzipSync } from 'node:zlib';
+
 const root = path.resolve(__dirname, '..');
-export const ids = ['flow', 'flowmusic', 'aistudio', 'gemini', 'vids', 'grok', 'muse'];
+const preferredOrder = ['flow', 'flowmusic', 'aistudio', 'gemini', 'vids', 'grok', 'muse'];
+const allowedCapabilities = ['text', 'image', 'video', 'music', 'speech', 'audio', 'web', 'build'];
+
 export function pair(dir: string) {
   const read = (f: string) => fs.readFileSync(path.join(dir, f), 'utf8');
   return { package: read('package.json'), manifest: read('prism-plugin.json') };
@@ -14,6 +17,41 @@ const gitPattern = /^https:\/\/github\.com\/([\w-]+\/[\w.-]+?)(?:\.git)?(?:#([\w
 function check(ok: unknown, msg = '插件包格式错误'): asserts ok {
   if (!ok) throw Error(msg);
 }
+
+function discoverBuiltinIds(): string[] {
+  const dir = path.join(root, 'products');
+  const found = fs
+    .readdirSync(dir, { withFileTypes: true })
+    .filter((d) => d.isDirectory() && fs.existsSync(path.join(dir, d.name, 'prism-plugin.json')))
+    .map((d) => d.name);
+  return found.sort((a, b) => {
+    const ia = preferredOrder.indexOf(a);
+    const ib = preferredOrder.indexOf(b);
+    if (ia !== -1 && ib !== -1) return ia - ib;
+    if (ia !== -1) return -1;
+    if (ib !== -1) return 1;
+    return a.localeCompare(b);
+  });
+}
+
+export const ids = discoverBuiltinIds();
+
+function validateRuntime(runtime: any) {
+  check(runtime && typeof runtime === 'object' && runtime.type === 'openai-http', '不支持的插件运行时类型');
+  check(typeof runtime.baseUrl === 'string' && runtime.baseUrl.length <= 300, '运行时地址无效');
+  let parsed: URL;
+  try {
+    parsed = new URL(runtime.baseUrl);
+  } catch {
+    throw Error('运行时地址格式错误');
+  }
+  check(['http:', 'https:'].includes(parsed.protocol) && !parsed.username && !parsed.password, '运行时地址不允许包含凭据');
+  return {
+    type: 'openai-http' as const,
+    baseUrl: parsed.origin + parsed.pathname.replace(/\/+$/, ''),
+  };
+}
+
 function parse(p: any, builtin = false) {
   check(
     typeof p.package === 'string' &&
@@ -35,33 +73,62 @@ function parse(p: any, builtin = false) {
       m.protocolVersion === 1,
     '版本不匹配',
   );
+  const allowedKeys = new Set([
+    'id',
+    'version',
+    'protocolVersion',
+    'name',
+    'adapter',
+    'capabilities',
+    'family',
+    'service',
+    'accountDriver',
+    'runtime',
+  ]);
   check(
-    Object.keys(m).length === 6 &&
+    Object.keys(m).every((k) => allowedKeys.has(k)) &&
       typeof m.id === 'string' &&
       /^[a-z][a-z0-9-]{1,62}$/.test(m.id) &&
-      ids.includes(m.adapter) &&
       typeof m.name === 'string' &&
       m.name.length > 0 &&
       m.name.length <= 48,
   );
+  const isHttpRuntime = !builtin && m.adapter === 'openai-http';
+  check(isHttpRuntime || ids.includes(m.adapter), '不支持的产品适配器');
   check(builtin ? m.id === m.adapter : !ids.includes(m.id), '内置产品不可覆盖');
   check(
     Array.isArray(m.capabilities) &&
-      m.capabilities.length &&
+      m.capabilities.length > 0 &&
       new Set(m.capabilities).size === m.capabilities.length,
   );
-  if (!builtin)
+  if (isHttpRuntime) {
+    check(
+      m.capabilities.every((c: string) => allowedCapabilities.includes(c)),
+      '包含不支持的能力类型',
+    );
+    m.runtime = validateRuntime(m.runtime);
+  } else if (!builtin) {
     check(
       m.capabilities.every((c: string) => products.find((x) => x.id === m.adapter)?.capabilities.includes(c)),
       '不支持的产品能力',
     );
-  return { ...m, packageName: meta.name, sha256: createHash('sha256').update(p.manifest).digest('hex') };
+  }
+  return {
+    ...m,
+    family: typeof m.family === 'string' && m.family.trim() ? m.family.trim() : isHttpRuntime ? '扩展平台' : 'Google',
+    service: typeof m.service === 'string' && m.service.trim() ? m.service.trim() : m.id + '2api',
+    accountDriver: typeof m.accountDriver === 'string' ? m.accountDriver : isHttpRuntime ? 'api-key' : 'google',
+    packageName: meta.name,
+    sha256: createHash('sha256').update(p.manifest).digest('hex'),
+  };
 }
+
 export const products: any[] = ids.map((id) => {
   const m = parse(pair(path.join(root, 'products', id)), true);
   check(m.id === id);
-  return { ...m, service: id + '2api', family: ['muse', 'grok'].includes(id) ? m.name : 'Google' };
+  return m;
 });
+
 async function get(url: string, max = 262144) {
   const r = await fetch(url, { redirect: 'error', signal: AbortSignal.timeout(15000) });
   if (!r.ok || !r.body) throw Error('来源暂不可用 HTTP ' + r.status);

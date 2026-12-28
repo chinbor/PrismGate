@@ -1,3 +1,4 @@
+import { createServer } from 'node:http';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -157,20 +158,82 @@ test('桌面隔离、交互、关窗重连与持久化', async () => {
     assert.equal((await call('rollback', { id: 'flow-video' })).data, true);
     assert.ok((await call('preview', { kind: 'folder', package: '{}', manifest: '{}' })).error);
     assert.deepEqual(errors, []);
-    const popup = app.waitForEvent('window');
-    await page.getByLabel('打开托盘面板').click();
-    const tray = await popup;
-    tray.setDefaultTimeout(6000);
-    await tray.getByText('2 / 7 在线').waitFor();
-    await tray.screenshot({ path: join(tmpdir(), 'prismgate-tray.png') });
-    assert.ok((await tray.evaluate(() => window.gate.call('keys'))).error);
-    await tray.getByText('Flow', { exact: true }).click();
-    await page.getByText('登录账号', { exact: true }).waitFor();
-    await app.evaluate(({ BrowserWindow }) =>
-      BrowserWindow.getAllWindows()
-        .find((w) => !w.webContents.getURL().endsWith('?tray'))
-        .close(),
-    );
+    // 验证产品列表直接展示账号状态摘要
+    await page.locator('aside .menu').filter({ hasText: '插件' }).first().click();
+    await page.getByText('未登录').first().waitFor();
+    await page.getByText('1/1 可用').first().waitFor();
+    // 验证模型在线试运行
+    await click('Flow');
+    await click('模型能力');
+    await page.getByRole('button', { name: '试运行' }).first().click();
+    await page.getByRole('button', { name: '开始试运行' }).click();
+    await page.getByText('测试成功').waitFor();
+    await page.keyboard.press('Escape');
+    await click('← 返回');
+    // 验证外部 OpenAI HTTP 运行时插件：安装 -> 添加 API Key 账号 -> 拉取模型 -> v1 转发
+    const mockUpstream = createServer((req, res) => {
+      if (req.url === '/v1/models') {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ object: 'list', data: [{ id: 'ext-chat-1', category: 'text' }] }));
+        return;
+      }
+      if (req.url === '/v1/chat/completions') {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            id: 'chatcmpl-ext',
+            model: 'ext-chat-1',
+            auth: req.headers.authorization || '',
+            choices: [{ message: { role: 'assistant', content: 'from-ext-runtime' } }],
+          }),
+        );
+        return;
+      }
+      res.writeHead(404).end();
+    });
+    await new Promise((r) => mockUpstream.listen(0, '127.0.0.1', r));
+    try {
+      const extPort = mockUpstream.address().port;
+      const extPreview = await rpc('preview', {
+        kind: 'folder',
+        package: JSON.stringify({
+          name: '@prismgate/plugin-mock-http',
+          version: '1.0.0',
+          prismGate: { manifest: 'prism-plugin.json' },
+        }),
+        manifest: JSON.stringify({
+          id: 'mock-http',
+          version: '1.0.0',
+          protocolVersion: 1,
+          name: 'Mock HTTP',
+          adapter: 'openai-http',
+          capabilities: ['text'],
+          runtime: { type: 'openai-http', baseUrl: `http://127.0.0.1:${extPort}/v1` },
+        }),
+      });
+      assert.equal(await rpc('install', { ticket: extPreview.ticket }), true);
+      await rpc('login', { product: 'mock-http', label: '测试 Key', apiKey: 'sk-mock-secret' });
+      const extAccounts = await rpc('accounts', { product: 'mock-http' });
+      assert.equal(extAccounts.length, 1);
+      assert.equal(extAccounts[0].apiKey, undefined);
+      const extModels = await rpc('models', { product: 'mock-http' });
+      assert.equal(extModels[0].id, 'ext-chat-1');
+      const k2 = await rpc('issueKey', { name: 'ext-client' });
+      const extResp = await (
+        await fetch(base + 'chat/completions', {
+          method: 'POST',
+          headers: { Authorization: 'Bearer ' + k2, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ model: 'mock-http/ext-chat-1', messages: [{ role: 'user', content: 'hi' }] }),
+        })
+      ).json();
+      assert.equal(extResp.model, 'ext-chat-1');
+      assert.equal(extResp.auth, 'Bearer sk-mock-secret');
+      assert.equal(await rpc('uninstall', { id: 'mock-http' }), true);
+    } finally {
+      mockUpstream.close();
+    }
+    // 验证关闭主窗口隐藏到托盘，二次启动直接唤醒主窗口
+    await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].close());
     assert.equal(
       await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().some((w) => w.isVisible())),
       false,

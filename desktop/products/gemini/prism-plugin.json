@@ -3,6 +3,9 @@
   "version": "1.0.0",
   "protocolVersion": 1,
   "name": "Gemini",
+  "family": "Google",
+  "service": "gemini2api",
+  "accountDriver": "google",
   "adapter": "gemini",
   "capabilities": [
     "text",

@@ -69,3 +69,16 @@ class ProductWorkerTests(unittest.TestCase):
         self.google.dispatch.assert_called_with("delete", {"id": "g1"})
         self.assertTrue(self.worker.accounts("muse2api", "removeAccount", {"id": "m1"}))
         self.google.dispatch.assert_called_with("delete", {"id": "m1"})
+
+    def test_status_includes_account_summary_and_dynamic_manifests(self):
+        self.assertEqual(len(self.worker.MANIFESTS), 7)
+        self.assertIn("flow2api", self.worker.GOOGLE)
+        self.assertEqual(self.worker.SERVICE_DRIVER["grok2api"], "grok")
+        self.assertEqual(self.worker.SERVICE_DRIVER["muse2api"], "muse")
+        summary = self.worker._summarize_account_list([
+            {"id": "a", "enabled": True, "status": "ok"},
+            {"id": "b", "enabled": True, "status": "warn"},
+        ])
+        self.assertEqual(summary["state"], "warn")
+        self.assertEqual(summary["ready"], 1)
+        self.assertEqual(summary["warn"], 1)

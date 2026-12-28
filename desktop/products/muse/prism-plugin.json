@@ -3,6 +3,9 @@
   "version": "1.0.0",
   "protocolVersion": 1,
   "name": "Muse",
+  "family": "Muse",
+  "service": "muse2api",
+  "accountDriver": "muse",
   "adapter": "muse",
   "capabilities": [
     "image",

@@ -8,6 +8,12 @@ type Group = { name: string; policy: 'priority' | 'manual' | 'session'; targets:
 type Run = ReturnType<typeof executor>;
 export function router(run: Run, read: (id: string) => any, save: (id: string, v: any) => void) {
   const groups = (): Group[] => read('groups') || [];
+  function httpPlugins() {
+    const installed = read('plugins') || {};
+    return Object.values(installed).filter(
+      (x: any) => x?.enabled && x?.current?.runtime?.type === 'openai-http',
+    ) as any[];
+  }
   async function models(targets?: string[]) {
     const status = await run('status');
     const lists = await Promise.all(
@@ -23,7 +29,40 @@ export function router(run: Run, read: (id: string) => any, save: (id: string, v
           }));
         }),
     );
-    return lists.flat() as { id: string; model: string; category: string }[];
+    const httpLists = await Promise.all(
+      httpPlugins()
+        .filter((x) => !targets || targets.some((id) => id.startsWith(x.current.id + '/')))
+        .map(async (x) => {
+          const accs: any[] = read('ext-accounts/' + x.current.id) || [];
+          const active = accs.find((a) => a.enabled !== false);
+          if (!active) return [];
+          const r = await fetch(x.current.runtime.baseUrl + '/models', {
+            headers: active.apiKey ? { Authorization: 'Bearer ' + active.apiKey } : {},
+            signal: AbortSignal.timeout(5000),
+          }).catch(() => null);
+          if (!r?.ok) return [];
+          const body = (await r.json().catch(() => ({}))) as any;
+          const items = Array.isArray(body?.data) ? body.data : [];
+          const defaultCap = x.current.capabilities[0] || 'text';
+          return items
+            .filter((m: any) => typeof m?.id === 'string')
+            .map((m: any) => ({
+              id: x.current.id + '/' + m.id,
+              model: m.id,
+              category: typeof m.category === 'string' ? m.category : defaultCap,
+              runtime: {
+                baseUrl: x.current.runtime.baseUrl,
+                apiKey: active.apiKey,
+              },
+            }));
+        }),
+    );
+    return [...lists.flat(), ...httpLists.flat()] as {
+      id: string;
+      model: string;
+      category: string;
+      runtime?: { baseUrl: string; apiKey: string };
+    }[];
   }
   async function select(ref: string, session: string) {
     if (typeof ref !== 'string' || ref.length > 512) throw Error('模型名称无效');
@@ -142,6 +181,35 @@ export function router(run: Run, read: (id: string) => any, save: (id: string, v
         }
         const choice = await select(ref, req.headers['x-session-id'] || 'default').catch(() => null);
         if (!choice) return reply.code(503).send({ error: '没有在线的候选模型' });
+        if (choice.runtime) {
+          try {
+            const upstream = await fetch(choice.runtime.baseUrl + '/' + url, {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                ...(choice.runtime.apiKey ? { Authorization: 'Bearer ' + choice.runtime.apiKey } : {}),
+              },
+              body: JSON.stringify({ ...body, model: choice.model }),
+              signal: AbortSignal.timeout(120000),
+            });
+            const ct = upstream.headers.get('content-type') || 'application/json';
+            if (ct.includes('text/event-stream') && upstream.body) {
+              reply.hijack();
+              reply.raw.writeHead(upstream.status, { 'content-type': ct, 'cache-control': 'no-store' });
+              for await (const chunk of upstream.body as any) reply.raw.write(chunk);
+              reply.raw.end();
+              return;
+            }
+            const raw = Buffer.from(await upstream.arrayBuffer());
+            return reply.code(upstream.status).type(ct).send(raw);
+          } catch {
+            if (reply.sent) {
+              reply.raw.destroy();
+              return;
+            }
+            return reply.code(502).send({ error: '外部插件请求失败' });
+          }
+        }
         try {
           const result = await run(
             'execute',

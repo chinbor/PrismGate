@@ -1,6 +1,5 @@
 @import 'tailwindcss' source(none);
 @source "./index.tsx";
-@source "./TrayPanel.tsx";
 @source "./components.tsx";
 @theme {
   --font-sans: 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', system-ui, sans-serif;
@@ -336,5 +335,18 @@
   }
   .toast {
     @apply fixed bottom-11 left-1/2 -translate-x-1/2 z-50 px-4 py-2 rounded-lg bg-hover border border-edge-strong text-ink text-xs font-medium shadow-xl pointer-events-none;
+  }
+  .log-box {
+    @apply font-mono text-[11.5px] leading-5 bg-base border border-edge rounded-control p-3 max-h-64 overflow-auto whitespace-pre-wrap break-all text-soft;
+  }
+  .media-grid {
+    @apply grid grid-cols-1 sm:grid-cols-2 gap-2.5 my-3;
+  }
+  .media-card {
+    @apply rounded-control border border-edge bg-base p-2 flex flex-col gap-2;
+  }
+  .media-card img,
+  .media-card video {
+    @apply w-full max-h-56 object-contain rounded bg-black/40;
   }
 }

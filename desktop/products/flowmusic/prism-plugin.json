@@ -3,6 +3,9 @@
   "version": "1.0.0",
   "protocolVersion": 1,
   "name": "Flow Music",
+  "family": "Google",
+  "service": "flowmusic2api",
+  "accountDriver": "google",
   "adapter": "flowmusic",
   "capabilities": [
     "music"

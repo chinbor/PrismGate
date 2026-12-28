@@ -3,6 +3,9 @@
   "version": "1.0.0",
   "protocolVersion": 1,
   "name": "AI Studio",
+  "family": "Google",
+  "service": "aistudio2api",
+  "accountDriver": "google",
   "adapter": "aistudio",
   "capabilities": [
     "text",

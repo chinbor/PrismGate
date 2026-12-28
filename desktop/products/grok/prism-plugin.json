@@ -3,6 +3,9 @@
   "version": "1.0.0",
   "protocolVersion": 1,
   "name": "Grok",
+  "family": "Grok",
+  "service": "grok2api",
+  "accountDriver": "grok",
   "adapter": "grok",
   "capabilities": [
     "web",

@@ -13,12 +13,25 @@ worker.running = lambda s: s["id"] == "flow2api" or (
 worker.model_catalog.list_service_models = lambda sid, *_: {
     "models": [{"id": "fixture" * 30 if sid == "flow2api" else "vid", "category": "video"}]
 }
-worker.accounts = lambda sid,*args: [] if sid=="flow2api" else [{"id":"fixture","label":"test"}]
+worker.accounts = lambda sid, *args: [] if sid == "flow2api" else [{"id": "fixture", "label": "test", "status": "ok", "enabled": True}]
 worker.engine.proxy_chat_completions = lambda body, *_: (
     {"stream_iter": lambda: iter([b"data: [DONE]\n\n"])}
     if body.get("stream") else {"status": 200, "body": {"model": body["model"]}}
 )
 worker.engine.images_generations = worker.engine.create_task = lambda *_args, **_kwargs: {"status": 403, "body": {}}
+worker.model_tester.run_model_test = lambda payload, *_: {
+    "ok": True,
+    "text": "测试响应: " + str(payload.get("prompt", "")),
+    "images": [],
+    "videos": [],
+    "audios": [],
+}
+worker.log_manager.read_service_logs = lambda target, *_, **__: {
+    "ok": True,
+    "text": f"=== {target} 日志 ===\n[INFO] fixture ok",
+}
+worker.settings_backup.list_backups = lambda _sp: {"ok": True, "backups": []}
+worker.settings_backup.create_backup = lambda _sp, _store, _payload: {"ok": True, "backup_id": "fixture001"}
 worker.subprocess.Popen = lambda *_args, **_kwargs: None
 worker.engine.list_tasks = lambda **kw: [dict(id='interrupted', status='failed', kind='video',
     model='muse', created_at=123, error='网关管理器已重启，任务中断：执行中断，上游结果未知')]

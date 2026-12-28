@@ -1,4 +1,3 @@
-import { TrayPanel } from './TrayPanel.js';
 import React, { useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import {
@@ -24,7 +23,6 @@ import {
 declare global {
   interface Window {
     gate: {
-      tray: (action: string, target?: string) => Promise<any>;
       navigate: (fn: (page: string) => void) => () => void;
       call: (action: string, args?: unknown) => Promise<any>;
     };
@@ -66,6 +64,7 @@ const labels: Record<string, string> = {
   warn: '注意',
   err: '异常',
   missing: '未登录',
+  disabled: '已停用',
   active: '可用',
   unknown: '未知',
   pending: '等待浏览器登录',
@@ -75,6 +74,15 @@ const labels: Record<string, string> = {
   session: '会话粘性',
 };
 const tr = (v: string) => labels[v] || v || '未知';
+
+function accountBadgeTone(acc?: any) {
+  if (!acc) return { text: '检测中', good: false };
+  return {
+    text: acc.summary || '未知',
+    good: acc.state === 'ok',
+  };
+}
+
 function App() {
   const [cat, setCat] = useState<any>({
       products: [],
@@ -99,22 +107,43 @@ function App() {
     [loading, L] = useState(false),
     [src, A] = useState(0),
     [spec, V] = useState(''),
+    [secretInput, setSecretInput] = useState(''),
     [model, R] = useState(''),
     [sessionId, setSessionId] = useState(''),
     [strategy, B] = useState('priority'),
     [group, G] = useState(''),
     [targets, H] = useState<string[]>([]),
     [options, J] = useState<any[]>([]),
+    [testPrompt, setTestPrompt] = useState('你好，请简要介绍一下自己'),
+    [testResult, setTestResult] = useState<any>(null),
+    [logService, setLogService] = useState('manager'),
+    [logText, setLogText] = useState(''),
+    [backups, setBackups] = useState<any[]>([]),
     [seq, refresh] = useState(0);
 
   const products: any[] = cat.products,
     p = products.find((x) => x.id === product),
     state = (x: any) => services.find((s) => s.id === x.service);
   const ext = cat.installed.find((x: any) => x.current.id === product);
-  const target = p || products.find((x) => x.id === ext?.current.adapter);
-  const logo = (x: any, boxed = true) => <Logo i={products.indexOf(x)} boxed={boxed} />;
+  const isHttpExt = ext?.current?.runtime?.type === 'openai-http';
+  const target = isHttpExt ? ext.current : p || products.find((x) => x.id === ext?.current.adapter);
+  const logo = (x: any, boxed = true) => {
+    const idx = products.indexOf(x);
+    if (idx >= 0) return <Logo i={idx} boxed={boxed} />;
+    return (
+      <span className="logo-box text-accent-bright">
+        <Icon i={0} size={18} />
+      </span>
+    );
+  };
   const title = details ? ext?.current.name || p?.name : nav[page];
-  const runningCount = services.filter((x) => x.running).length;
+  const runningCount = services.filter((x) => products.some((pr) => pr.service === x.id) && x.running).length;
+  const totalReadyAccounts = services.reduce((acc, s) => acc + Number(s.account?.ready || 0), 0);
+  const totalAccounts = services.reduce((acc, s) => acc + Number(s.account?.total || 0), 0);
+  const warnProductsCount = products.filter((x) => {
+    const s = state(x);
+    return !s?.running || ['warn', 'missing'].includes(s?.account?.state);
+  }).length;
   const match = (s: string) => s.toLowerCase().includes(q.trim().toLowerCase());
 
   const showToast = (msg: string) => {
@@ -149,7 +178,7 @@ function App() {
     () =>
       window.gate.navigate((id) => {
         if (id === 'tasks') setPage(4);
-        else if (products.some((p) => p.id === id)) setPage(1, id, true);
+        else if (products.some((item) => item.id === id)) setPage(1, id, true);
       }),
     [products],
   );
@@ -220,6 +249,19 @@ function App() {
         live = false;
       };
     }
+    if (mode === 'settings') {
+      Promise.all([
+        api('logs', { service: logService }).catch(() => ({ text: '' })),
+        api('backups').catch(() => ({ backups: [] })),
+      ]).then(([lg, bk]) => {
+        if (!live) return;
+        setLogText(lg?.text || '');
+        setBackups(Array.isArray(bk?.backups) ? bk.backups : []);
+      });
+      return () => {
+        live = false;
+      };
+    }
     if (
       !target ||
       !['accounts', 'models', 'tasks', 'usage', 'keys', 'overview'].includes(mode) ||
@@ -243,7 +285,7 @@ function App() {
       live = false;
       if (timer) clearInterval(timer);
     };
-  }, [mode, product, seq, ext?.enabled, target?.id]);
+  }, [mode, product, seq, ext?.enabled, target?.id, logService]);
   async function work(fn: () => Promise<void>) {
     if (loading) return;
     L(true);
@@ -269,12 +311,14 @@ function App() {
     rollback: '插件已回滚',
     toggle: '插件状态已更新',
     power: '服务指令已发送',
+    powerAll: '批量服务指令已发送',
     sync: '账号同步已完成',
     toggleAccount: '账号状态已更新',
     removeAccount: '账号已移除',
     cancel: '已请求停止本地任务',
     deleteGroup: '路由组已删除',
     settings: '偏好设置已保存',
+    createBackup: '已创建安全配置备份',
   };
   function mutate(action: string, args: any = {}) {
     work(async () => {
@@ -285,9 +329,11 @@ function App() {
       M('');
       if (action === 'install' || action === 'uninstall') setPage(1);
       else refresh((x) => x + 1);
-      if (action === 'login' || action === 'poll') {
+      if ((action === 'login' || action === 'poll') && !isHttpExt) {
         I({ ...d, id: args.id, sid: d.status === 'pending' ? d.sid || args.sid : undefined });
         M('登录进度');
+      } else if (action === 'login' && isHttpExt) {
+        showToast('API Key 账号已保存');
       } else if (d && toastMap[action]) {
         showToast(toastMap[action]);
       }
@@ -307,21 +353,56 @@ function App() {
     V(s);
     M('安装插件');
   }
-  function login(id = '') {
+  function login(id = '', label = '') {
+    if (isHttpExt) {
+      I({ id });
+      V(label);
+      setSecretInput('');
+      M('配置 API Key 账号');
+      return;
+    }
     if (target.family === 'Google' && !id) {
       V('');
       M('添加 Google 账号');
     } else mutate('login', { product: target.id, id });
+  }
+  function openTaskDetail(id: string) {
+    work(async () => {
+      const detail = await api('taskDetail', { id });
+      I(detail);
+      M('任务与作品详情');
+    });
+  }
+  function openModelTest(modelId: string) {
+    I({ model: modelId });
+    setTestResult(null);
+    M('模型在线试运行');
   }
   const searchBar = (ph: string, showFilter = false) => (
     <Toolbar>
       <SearchBox value={q} placeholder={ph} onChange={Q} />
       <span className="fill" />
       {showFilter && (
-        <Button variant={filter ? 'primary' : 'default'} onClick={() => F(!filter)}>
-          <Icon i={8} size={14} />
-          {filter ? '显示全部' : '待处理'}
-        </Button>
+        <>
+          <Button
+            size="sm"
+            disabled={!online || loading}
+            onClick={() => confirm('启动所有未运行的内置产品网关', 'powerAll', { op: 'start' })}
+          >
+            全部启动
+          </Button>
+          <Button
+            size="sm"
+            disabled={!online || loading}
+            onClick={() => confirm('停止所有运行中的产品网关（可能中断进行中任务）', 'powerAll', { op: 'stop' })}
+          >
+            全部停止
+          </Button>
+          <Button variant={filter ? 'primary' : 'default'} onClick={() => F(!filter)}>
+            <Icon i={8} size={14} />
+            {filter ? '显示全部' : '待处理'}
+          </Button>
+        </>
       )}
     </Toolbar>
   );
@@ -338,14 +419,16 @@ function App() {
   );
   function matchesProduct(x: any) {
     const s = state(x);
+    const accNeedAttention = ['warn', 'missing'].includes(s?.account?.state);
     return (
       match(x.name + x.id + x.capabilities.map(tr).join('')) &&
-      (!filter || !s?.running || ['warn', 'err'].includes(s.state))
+      (!filter || !s?.running || accNeedAttention || ['warn', 'err'].includes(s.state))
     );
   }
   function renderProduct(x: any) {
     const s = state(x),
       ok = Boolean(s?.running && !['warn', 'err'].includes(s.state));
+    const acc = accountBadgeTone(s?.account);
     if (!matchesProduct(x)) return null;
     return (
       <Row key={x.id} onClick={() => setPage(1, x.id, true)}>
@@ -356,6 +439,7 @@ function App() {
             <Tag key={c}>{tr(c)}</Tag>
           ))}
         </span>
+        {s && <Badge good={acc.good} value={acc.text} />}
         <Badge
           good={ok}
           value={!s ? '未连接' : s.pending ? '处理中' : !s.running ? '未运行' : ok ? '运行中' : '需处理'}
@@ -395,18 +479,28 @@ function App() {
           <span className="text-muted font-mono">{extensions.length}</span>
         </Group>
       )}
-      {extensions.map(({ current: c, enabled }: any) => (
-        <Row key={c.id} onClick={() => setPage(1, c.id, true)}>
-          {logo(products.find((x) => x.id === c.adapter))}
-          <span className="fill font-medium text-ink">
-            {c.name} · {c.version}
-          </span>
-          <Badge value={enabled ? '已启用' : '已停用'} good={enabled} />
-          <span className="text-muted">
-            <Icon i={7} size={14} />
-          </span>
-        </Row>
-      ))}
+      {extensions.map(({ current: c, enabled }: any) => {
+        const s = state(c);
+        const acc = s?.account ? accountBadgeTone(s.account) : null;
+        return (
+          <Row key={c.id} onClick={() => setPage(1, c.id, true)}>
+            {logo(products.find((x) => x.id === c.adapter))}
+            <span className="fill font-medium text-ink">
+              {c.name} · {c.version}
+              {c.runtime?.type === 'openai-http' && (
+                <span className="ml-2">
+                  <Tag accent>外部 HTTP 运行时</Tag>
+                </span>
+              )}
+            </span>
+            {acc && <Badge good={acc.good} value={acc.text} />}
+            <Badge value={enabled ? '已启用' : '已停用'} good={enabled} />
+            <span className="text-muted">
+              <Icon i={7} size={14} />
+            </span>
+          </Row>
+        );
+      })}
     </>
   );
   const list = (
@@ -420,7 +514,7 @@ function App() {
     .filter((x) => match((x.model || '') + ' ' + x.id + ' ' + tr(x.status)))
     .slice(0, page === 0 ? 5 : 50)
     .map((x) => (
-      <Row key={x.id}>
+      <Row key={x.id} onClick={() => openTaskDetail(x.id)}>
         <span className="logo-box text-soft">
           <Icon i={2} size={16} />
         </span>
@@ -440,7 +534,10 @@ function App() {
           <Button
             size="sm"
             variant="danger"
-            onClick={() => confirm('停止本地任务，上游可能仍在执行', 'cancel', { id: x.id })}
+            onClick={(e) => {
+              e.stopPropagation();
+              confirm('停止本地任务，上游可能仍在执行', 'cancel', { id: x.id });
+            }}
           >
             取消
           </Button>
@@ -455,6 +552,7 @@ function App() {
           (x) =>
             match(x.id) &&
             (!ext ||
+              isHttpExt ||
               pack.capabilities.includes(
                 target.id === 'grok'
                   ? x.id.split('/')[0].toLowerCase()
@@ -474,13 +572,13 @@ function App() {
           <>
             <div className="pad">
               {statGrid([
+                ['运行中', online ? runningCount : '—', online ? `共 ${products.length} 个内置产品` : '等待后台连接'],
                 [
-                  '运行中',
-                  online ? runningCount : '—',
-                  online ? `共 ${products.length} 个内置产品` : '等待后台连接',
+                  '可用账号',
+                  online ? `${totalReadyAccounts}/${totalAccounts}` : '—',
+                  warnProductsCount ? `${warnProductsCount} 个插件待处理` : '全部插件状态正常',
                 ],
-                ['已安装扩展', cat.installed.length, 'npm / Git / 本地声明包'],
-                ['最近任务', data?.length ?? '—', '含当前库与历史只读记录'],
+                ['最近任务', data?.length ?? '—', '点击任意任务可查看作品与详情'],
               ])}
               <Panel>
                 <div className="r split wrap">
@@ -597,7 +695,7 @@ function App() {
           <>
             <Group>
               <span>
-                {target.name} · {target.family} 账号托管
+                {target.name} · {isHttpExt ? 'API Key 账号池' : `${target.family} 账号托管`}
               </span>
               <span className="text-muted font-mono">{rows.length}</span>
             </Group>
@@ -615,7 +713,7 @@ function App() {
                 </span>
                 <Badge
                   value={x.enabled === false ? '未启用' : tr(x.status)}
-                  good={x.enabled !== false && ['ok', 'active', 'ready'].includes(x.status)}
+                  good={x.enabled !== false && ['ok', 'active', 'ready', 'valid', 'healthy'].includes(x.status)}
                 />
                 <Button
                   size="sm"
@@ -627,10 +725,10 @@ function App() {
                 >
                   备注
                 </Button>
-                <Button size="sm" onClick={() => login(x.id)}>
-                  重新登录
+                <Button size="sm" onClick={() => login(x.id, x.label)}>
+                  {isHttpExt ? '更新密钥' : '重新登录'}
                 </Button>
-                {target.family === 'Google' ? (
+                {!isHttpExt && target.family === 'Google' ? (
                   <>
                     <Button
                       size="sm"
@@ -680,9 +778,11 @@ function App() {
             ))}
             {data && rows.length === 0 && <Empty>尚未添加账号</Empty>}
             <div className="info-bar">
-              {target.family === 'Google'
-                ? '同一 Google 身份可关联多个产品；新增账号默认仅关联当前插件，手动同步不会改写其他插件状态。'
-                : '每个账号使用独立浏览器会话环境，互不串号。'}
+              {isHttpExt
+                ? `外部 OpenAI 兼容运行时（${target.runtime.baseUrl}），API Key 仅保存在本机 SQLite，不回显明文。`
+                : target.family === 'Google'
+                  ? '同一 Google 身份可关联多个产品；新增账号默认仅关联当前插件，手动同步不会改写其他插件状态。'
+                  : '每个账号使用独立浏览器会话环境，互不串号。'}
             </div>
           </>
         );
@@ -696,6 +796,9 @@ function App() {
                 {logo(target)}
                 <span className="fill font-mono text-xs text-ink">{x.id}</span>
                 <Tag>{tr(x.category)}</Tag>
+                <Button size="sm" onClick={() => openModelTest(x.id)}>
+                  试运行
+                </Button>
                 <Button
                   size="sm"
                   onClick={() => {
@@ -721,7 +824,9 @@ function App() {
                       <b className="text-ink text-sm">{pack.packageName}</b>
                       <Tag accent>v{pack.version}</Tag>
                     </div>
-                    <small>{ext ? '声明式扩展包' : '内置核心产品插件'}</small>
+                    <small>
+                      {isHttpExt ? '外部 OpenAI HTTP 运行时插件' : ext ? '声明式扩展包' : '内置核心产品插件'}
+                    </small>
                   </div>
                 </div>
                 {!ext && (
@@ -745,6 +850,14 @@ function App() {
                   </div>
                 </div>
               </div>
+              {pack.runtime?.baseUrl && (
+                <>
+                  <small>上游运行时地址</small>
+                  <div className="code-bar">
+                    <code className="fill">{pack.runtime.baseUrl}</code>
+                  </div>
+                </>
+              )}
               <small>清单摘要（SHA-256）</small>
               <div className="code-bar">
                 <code className="fill">{pack.sha256}</code>
@@ -1087,39 +1200,98 @@ function App() {
       case 'settings':
         return (
           <div className="pad">
+            <div className="grid-2">
+              <Panel>
+                <div className="panel-title mb-3">工作区偏好</div>
+                <Select
+                  label="启动默认页面"
+                  aria-label="启动页面"
+                  value={cat.settings.start}
+                  onChange={(e) => mutate('settings', { ...cat.settings, start: +e.target.value })}
+                >
+                  {nav.slice(0, 2).map((n, i) => (
+                    <option key={n} value={i}>
+                      {n}
+                    </option>
+                  ))}
+                </Select>
+                <Select
+                  label="网关状态刷新间隔"
+                  aria-label="网关状态刷新间隔"
+                  value={cat.settings.refresh}
+                  onChange={(e) => mutate('settings', { ...cat.settings, refresh: +e.target.value })}
+                >
+                  {[5, 10, 30, 60].map((i) => (
+                    <option key={i} value={i}>
+                      {i} 秒
+                    </option>
+                  ))}
+                </Select>
+              </Panel>
+              <Panel>
+                <div className="r split mb-2">
+                  <div>
+                    <div className="panel-title">配置安全备份</div>
+                    <small>仅备份非敏感配置，不含账号凭据与密钥</small>
+                  </div>
+                  <Button
+                    size="sm"
+                    variant="primary"
+                    disabled={loading}
+                    onClick={() => mutate('createBackup')}
+                  >
+                    创建备份
+                  </Button>
+                </div>
+                {backups.length ? (
+                  <div className="mt-2 rounded-control border border-edge bg-base/60 overflow-hidden">
+                    {backups.slice(0, 5).map((b: any) => (
+                      <div
+                        key={b.id || b.backup_id}
+                        className="flex items-center justify-between px-3 py-2 border-b last:border-b-0 border-edge text-xs"
+                      >
+                        <code className="text-ink">{(b.id || b.backup_id || '').slice(0, 12)}</code>
+                        <small>{b.created_at || b.timestamp || '已归档'}</small>
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <p className="muted text-xs mt-2">暂无安全备份记录。</p>
+                )}
+              </Panel>
+            </div>
             <Panel>
-              <div className="panel-title mb-3">工作区偏好</div>
-              <Select
-                label="启动默认页面"
-                aria-label="启动页面"
-                value={cat.settings.start}
-                onChange={(e) => mutate('settings', { ...cat.settings, start: +e.target.value })}
-              >
-                {nav.slice(0, 2).map((n, i) => (
-                  <option key={n} value={i}>
-                    {n}
-                  </option>
-                ))}
-              </Select>
-              <Select
-                label="网关状态刷新间隔"
-                aria-label="网关状态刷新间隔"
-                value={cat.settings.refresh}
-                onChange={(e) => mutate('settings', { ...cat.settings, refresh: +e.target.value })}
-              >
-                {[5, 10, 30, 60].map((i) => (
-                  <option key={i} value={i}>
-                    {i} 秒
-                  </option>
-                ))}
-              </Select>
+              <div className="r split wrap mb-3">
+                <div>
+                  <div className="panel-title">服务日志</div>
+                  <small>自动脱敏展示近期事件与网关日志</small>
+                </div>
+                <div className="r">
+                  <Select
+                    compact
+                    aria-label="选择日志来源"
+                    value={logService}
+                    onChange={(e) => setLogService(e.target.value)}
+                  >
+                    <option value="manager">管家事件</option>
+                    {products.map((pr) => (
+                      <option key={pr.service} value={pr.service}>
+                        {pr.name}
+                      </option>
+                    ))}
+                  </Select>
+                  <Button size="sm" onClick={() => refresh((x) => x + 1)}>
+                    刷新日志
+                  </Button>
+                </div>
+              </div>
+              <pre className="log-box">{logText || '暂无日志内容。'}</pre>
             </Panel>
             <Panel>
-              <div className="panel-title">独立本机后台</div>
+              <div className="panel-title">系统托盘与独立后台</div>
               <p className="muted">
-                关闭桌面窗口后，独立 Node
-                服务与已启动的产品网关将继续在后台运行；插件目录、路由组、账号备注与偏好保存在本机 SQLite WAL
-                数据库。
+                关闭主窗口默认隐藏到系统托盘，单击托盘图标可直接回到主窗口；右键托盘可彻底退出桌面端。独立 Node
+                服务与已启动的产品网关继续在后台运行。
               </p>
             </Panel>
           </div>
@@ -1149,19 +1321,14 @@ function App() {
             </NavItem>
           </React.Fragment>
         ))}
-        <button
-          aria-label="打开托盘面板"
-          title="打开托盘面板"
-          className="local r split"
-          onClick={() => api('showTray')}
-        >
+        <div className="local r split">
           <Badge good={online} value={online ? '网关在线' : '网关离线'} />
           {online && (
             <span className="font-mono text-[11px] text-muted">
               {runningCount}/{products.length}
             </span>
           )}
-        </button>
+        </div>
       </aside>
       <div className="main">
         <header>
@@ -1203,6 +1370,12 @@ function App() {
               <div className="r gap-2">
                 <h1>{mode === 'plugins' ? '产品插件' : title}</h1>
                 {details && target && <Tag>{target.family}</Tag>}
+                {details && target && state(target)?.account && (
+                  <Badge
+                    good={accountBadgeTone(state(target).account).good}
+                    value={accountBadgeTone(state(target).account).text}
+                  />
+                )}
               </div>
             </div>
             {mode === 'plugins' && <Button onClick={() => M('选择产品')}>添加账号</Button>}
@@ -1266,7 +1439,7 @@ function App() {
         <footer>
           <span className="fill">
             {products.length} 个产品 · {cat.installed.length} 个扩展
-            {online ? ` · ${runningCount} 个网关运行中` : ''}
+            {online ? ` · ${runningCount} 个网关运行中 · ${totalReadyAccounts}/${totalAccounts} 可用账号` : ''}
           </span>
           <span>{loading ? '正在处理…' : 'PrismGate · 本机工作区'}</span>
         </footer>
@@ -1301,7 +1474,12 @@ function App() {
             </>
           ) : modal === '快速前往' ? (
             <>
-              <Field autoFocus value={q} placeholder="搜索页面和产品" onChange={(e) => Q(e.target.value)} />
+              <Field
+                autoFocus
+                value={q}
+                placeholder="搜索页面和产品"
+                onChange={(e) => Q(e.target.value)}
+              />
               <div className="max-h-80 overflow-auto">
                 {nav.map(
                   (x, i) =>
@@ -1346,7 +1524,9 @@ function App() {
                   onChange={(e) => V(e.target.value)}
                 />
               )}
-              <Notice>只读取包声明，不执行包内脚本。请勿填写凭据。</Notice>
+              <Notice>
+                支持内置能力裁剪包与 OpenAI 兼容 HTTP 运行时插件，只读取包声明，不执行包内脚本。
+              </Notice>
               <div className="dialog-footer">
                 <Button variant="ghost" onClick={() => M('')}>
                   取消
@@ -1370,8 +1550,10 @@ function App() {
                   </span>
                 </div>
                 <div className="kv-item">
-                  <small>适配产品</small>
-                  <span className="text-xs text-ink">{info.item.adapter}</span>
+                  <small>适配器 / 运行时</small>
+                  <span className="text-xs text-ink">
+                    {info.item.runtime?.type === 'openai-http' ? 'OpenAI HTTP 独立运行时' : info.item.adapter}
+                  </span>
                 </div>
               </div>
               <div className="r wrap gap-1.5 mb-2">
@@ -1380,6 +1562,9 @@ function App() {
                 ))}
               </div>
               <small className="block mb-1">来源：{info.item.source}</small>
+              {info.item.runtime?.baseUrl && (
+                <small className="block mb-1">上游地址：{info.item.runtime.baseUrl}</small>
+              )}
               <div className="code-bar">
                 <code>
                   {info.item.commit || info.item.integrity || '本地快照'}
@@ -1419,6 +1604,41 @@ function App() {
                 </Button>
               </div>
             </>
+          ) : modal === '配置 API Key 账号' ? (
+            <>
+              <Field
+                label="账号名称"
+                value={spec}
+                onChange={(e) => V(e.target.value)}
+                placeholder="如主账号、团队 Key"
+              />
+              <Field
+                label="API Key"
+                type="password"
+                value={secretInput}
+                onChange={(e) => setSecretInput(e.target.value)}
+                placeholder="sk-..."
+              />
+              <div className="dialog-footer">
+                <Button variant="ghost" onClick={() => M('')}>
+                  取消
+                </Button>
+                <Button
+                  variant="primary"
+                  disabled={!spec.trim() || !secretInput.trim() || loading}
+                  onClick={() =>
+                    mutate('login', {
+                      product: target.id,
+                      id: info?.id || '',
+                      label: spec.trim(),
+                      apiKey: secretInput.trim(),
+                    })
+                  }
+                >
+                  保存账号
+                </Button>
+              </div>
+            </>
           ) : modal === '添加 Google 账号' ? (
             <>
               <Field
@@ -1449,13 +1669,153 @@ function App() {
                   </Button>
                 )}
                 {target.family === 'Google' && (
-                  <Button
-                    variant="primary"
-                    onClick={() => mutate('sync', { product: target.id, id: info.id })}
-                  >
+                  <Button variant="primary" onClick={() => mutate('sync', { product: target.id, id: info.id })}>
                     已登录，同步到 {target.name}
                   </Button>
                 )}
+              </div>
+            </>
+          ) : modal === '模型在线试运行' ? (
+            <>
+              <div className="code-bar">
+                <code className="fill">
+                  {target.id}/{info.model}
+                </code>
+              </div>
+              <Field
+                label="测试提示词"
+                value={testPrompt}
+                onChange={(e) => setTestPrompt(e.target.value)}
+                placeholder="输入提示词进行一次在线测试"
+              />
+              {testResult && (
+                <div className="mt-2">
+                  <div className="r split mb-2">
+                    <Badge good={Boolean(testResult.ok)} value={testResult.ok ? '测试成功' : '测试失败'} />
+                    {typeof testResult.elapsed_ms === 'number' && <small>{testResult.elapsed_ms} ms</small>}
+                  </div>
+                  {testResult.error && <Notice>{testResult.error}</Notice>}
+                  {testResult.text && <pre className="log-box">{testResult.text}</pre>}
+                  {testResult.images?.length > 0 && (
+                    <div className="media-grid">
+                      {testResult.images.map((u: string, idx: number) => (
+                        <div className="media-card" key={idx}>
+                          <img src={u} alt="生成结果" />
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                  {testResult.videos?.length > 0 && (
+                    <div className="media-grid">
+                      {testResult.videos.map((u: string, idx: number) => (
+                        <div className="media-card" key={idx}>
+                          <video src={u} controls />
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                  {testResult.audios?.length > 0 && (
+                    <div className="my-2">
+                      {testResult.audios.map((u: string, idx: number) => (
+                        <audio key={idx} src={u} controls className="w-full" />
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+              <div className="dialog-footer">
+                <Button variant="ghost" onClick={() => M('')}>
+                  关闭
+                </Button>
+                <Button
+                  variant="primary"
+                  disabled={!testPrompt.trim() || loading}
+                  onClick={() =>
+                    work(async () => {
+                      const res = await api('testModel', {
+                        product: target.id,
+                        model: info.model,
+                        prompt: testPrompt.trim(),
+                      });
+                      setTestResult(res);
+                    })
+                  }
+                >
+                  {loading ? '运行中…' : '开始试运行'}
+                </Button>
+              </div>
+            </>
+          ) : modal === '任务与作品详情' ? (
+            <>
+              <div className="kv-grid">
+                <div className="kv-item">
+                  <small>模型</small>
+                  <span className="text-xs font-mono text-ink">{info.model || tr(info.kind)}</span>
+                </div>
+                <div className="kv-item">
+                  <small>状态</small>
+                  <div className="mt-0.5">
+                    <Badge good={info.status === 'succeeded'} value={tr(info.status)} />
+                  </div>
+                </div>
+              </div>
+              <small>任务 ID</small>
+              <div className="code-bar">
+                <code className="fill">{info.id}</code>
+                <Button size="sm" variant="ghost" onClick={() => copyText(info.id, '任务 ID 已复制')}>
+                  复制
+                </Button>
+              </div>
+              {info.prompt && (
+                <>
+                  <small>提示词</small>
+                  <pre className="log-box my-2">{info.prompt}</pre>
+                </>
+              )}
+              {info.error && <Notice>{info.error}</Notice>}
+              {info.images?.length > 0 && (
+                <div className="media-grid">
+                  {info.images.map((u: string, idx: number) => (
+                    <div className="media-card" key={idx}>
+                      <img src={u} alt="任务图片" />
+                      <Button size="sm" variant="ghost" onClick={() => copyText(u, '链接已复制')}>
+                        复制链接
+                      </Button>
+                    </div>
+                  ))}
+                </div>
+              )}
+              {info.videos?.length > 0 && (
+                <div className="media-grid">
+                  {info.videos.map((u: string, idx: number) => (
+                    <div className="media-card" key={idx}>
+                      <video src={u} controls />
+                      <Button size="sm" variant="ghost" onClick={() => copyText(u, '链接已复制')}>
+                        复制链接
+                      </Button>
+                    </div>
+                  ))}
+                </div>
+              )}
+              {info.audios?.length > 0 && (
+                <div className="my-2">
+                  {info.audios.map((u: string, idx: number) => (
+                    <div className="media-card mb-2" key={idx}>
+                      <audio src={u} controls className="w-full" />
+                      <Button size="sm" variant="ghost" onClick={() => copyText(u, '链接已复制')}>
+                        复制链接
+                      </Button>
+                    </div>
+                  ))}
+                </div>
+              )}
+              {!info.images?.length && !info.videos?.length && !info.audios?.length && !info.error && (
+                <p className="muted text-xs mt-2">暂无可预览的媒体作品。</p>
+              )}
+              <div className="dialog-footer">
+                <Button variant="primary" onClick={() => M('')}>
+                  完成
+                </Button>
               </div>
             </>
           ) : (
@@ -1478,4 +1838,4 @@ function App() {
     </section>
   );
 }
-createRoot(document.getElementById('root')!).render(location.search === '?tray' ? <TrayPanel /> : <App />);
+createRoot(document.getElementById('root')!).render(<App />);
