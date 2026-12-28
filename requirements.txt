@@ -3,4 +3,4 @@ pywebview>=6.2.1
 pystray>=0.19.5
 Pillow>=13.0.0
 bcrypt>=5.1.0
-google-colab-cli>=0.1.0
+google-colab-cli>=0.8.1
