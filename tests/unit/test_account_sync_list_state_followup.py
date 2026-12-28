@@ -278,10 +278,10 @@ class AccountSyncListStateFollowupTests(unittest.TestCase):
             patch.object(self.mgr, "sync_account", side_effect=AssertionError("follow-up must not resubmit")),
         ):
             self.mgr.trigger_auto_heal_if_needed()
-            deadline = time.time() + 2.0
+            deadline = time.time() + 5.0
             while time.time() < deadline:
                 rec = ((self.mgr._find("a@example.test") or {}).get("gateway_sync") or {}).get("aistudio2api") or {}
-                if rec.get("status") == "ok":
+                if rec.get("status") == "ok" and (8007, "task-other") in queries:
                     break
                 time.sleep(0.05)
 

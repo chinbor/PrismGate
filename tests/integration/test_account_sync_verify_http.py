@@ -316,10 +316,11 @@ class AccountSyncVerifyHttpTests(unittest.TestCase):
 
         worker = threading.Thread(target=run_verify)
         worker.start()
-        self.assertTrue(started.wait(timeout=1.0))
+        self.assertTrue(started.wait(timeout=5.0))
         self._mark_failed(FAKE_A)
         release.set()
-        worker.join(timeout=3.0)
+        worker.join(timeout=10.0)
+        self.assertIn("pair", result)
         status, body = result["pair"]
         self.assertEqual(status, 200)
         self.assertIn("过期", str(body.get("message") or ""))

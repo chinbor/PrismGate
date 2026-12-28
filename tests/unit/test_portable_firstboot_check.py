@@ -390,6 +390,8 @@ class PortableFirstbootCheckTests(unittest.TestCase):
         env = os.environ.copy()
         env.pop("GITHUB_ACTIONS", None)
         env["PRISMGATE_CI_FIRSTBOOT"] = "1"
+        env["PYTHONIOENCODING"] = "utf-8"
+        env["PYTHONUTF8"] = "1"
         proc = subprocess.run(
             [sys.executable, str(SCRIPT), "--zip", "missing.zip", "--mode", "no-window"],
             capture_output=True,

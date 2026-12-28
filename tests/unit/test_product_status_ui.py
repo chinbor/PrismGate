@@ -588,7 +588,7 @@ class ProductStatusUiTests(unittest.TestCase):
         for name, match in versions.items():
             self.assertIsNotNone(match, f"缺少 {name} 版本号")
         unique = {match.group(1) for match in versions.values()}
-        self.assertEqual(unique, {"20261226ps9"})
+        self.assertEqual(unique, {"20261228muse1"})
 
     def test_home_and_hosting_read_product_status_without_legacy_override(self) -> None:
         fixtures = _build_fixtures()

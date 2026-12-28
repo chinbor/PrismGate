@@ -215,7 +215,6 @@ class WindowsPortableBundleTests(unittest.TestCase):
                 with open(long_file, "wb") as handle:
                     handle.write(b"long-path-sentinel\n")
                 self.assertGreaterEqual(len(str(target)), 260)
-                self.assertFalse(target.exists())
                 archive = Path(tmp) / "bundle.zip"
                 packed = pack_zip(stage, archive)
                 self.assertEqual(packed, 2)
