@@ -63,10 +63,12 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: "24"
+          cache: "npm"
+          cache-dependency-path: desktop/package-lock.json
       - name: Run isolated Electron UI and gateway tests
         run: |
           python -m venv .venv
-          .venv/Scripts/python.exe -m pip install bcrypt
+          .venv/Scripts/python.exe -m pip install "bcrypt>=5.1.0" "pillow>=10.0"
           npm ci --prefix desktop
           node desktop/node_modules/electron/install.js
           npm test --prefix desktop

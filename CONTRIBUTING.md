@@ -4,7 +4,7 @@
 
 ## 在 Windows 上准备环境
 
-在自己的 Fork 中创建功能分支。`main` 受保护：禁止直接推送和强制推送，合并前必须开 Pull Request 并通过全部 CI。当前仓库由单人维护，审查人数为 0，作者可以在 CI 通过后自行合并；GitHub 仍不允许给自己的 PR 点批准。有第二位维护者后，再把审查人数改回至少 1 人。下列命令从仓库根目录运行，使用 Python 3.12 和 Node.js 20 或 22。前端无需安装 npm 包。只跑离线检查时可跳过桌面依赖。
+在自己的 Fork 中创建功能分支。`main` 受保护：禁止直接推送和强制推送，合并前必须开 Pull Request 并通过全部 CI。当前仓库由单人维护，审查人数为 0，作者可以在 CI 通过后自行合并；GitHub 仍不允许给自己的 PR 点批准。有第二位维护者后，再把审查人数改回至少 1 人。下列命令从仓库根目录运行，使用 Python 3.12 和 Node.js 24。
 
 ```powershell
 git switch -c fix/short-description
@@ -12,29 +12,32 @@ py -3.12 -m venv .venv
 .\.venv\Scripts\python.exe scripts/check.py
 ```
 
-要调试桌面程序，先确认本机 18999 端口空闲。配置仅在首次运行前复制，保留已有账号与设置。
+要调试 Electron 桌面工作区与独立本机后台，先确认本机 18998 端口空闲。配置仅在首次运行前复制，保留已有账号与设置。
 
 ```powershell
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
-python -m core.layout migrate
+.\.venv\Scripts\python.exe -m core.layout migrate
 if (!(Test-Path data/settings.json)) { Copy-Item config/settings.example.json data/settings.json }
-.\.venv\Scripts\python.exe app.py
+npm ci --prefix desktop
+node desktop/node_modules/electron/install.js
+npm start --prefix desktop
 ```
 
-开发时在终端看报错，日常启动也可以双击 `scripts/启动管理器.vbs`。关闭窗口会隐藏到托盘。需要退出时使用托盘菜单。若旧快捷方式指向根目录的启动脚本，请改指向 `scripts/` 中的同名文件。旧版由管理器创建的 VBS 自启项可在控制台关闭后重新开启。各内置网关的运行时、账号和编译产物独立准备，离线检查不需要登录。
+日常启动也可以运行 `scripts/启动管理器.ps1` 或双击 `scripts/启动管理器.vbs`。关闭主窗口默认隐藏到系统托盘，单击托盘直接打开主窗口，右键托盘可退出桌面端（保留独立后台与已启动的产品网关）。各内置网关的运行时、账号和编译产物独立准备，离线检查不需要登录。
 
 ## 文件放在哪里
 
 | 场景 | 位置 | 边界 |
 | --- | --- | --- |
-| 增加路由或 MCP 工具 | `app.py`、`mcp_server.py` | 入口负责协议转换，复用业务逻辑 |
-| 模型能力、账号同步、任务持久化 | `core/` | 优先使用标准库，按业务职责拆分 |
-| 控制台交互与样式 | `ui/` | 功能脚本与样式同名，检查 HTML 引用 |
+| 内置产品插件清单（npm 包规范） | `plugins/<产品>/` | 含 `package.json` 与 `prism-plugin.json`，动态扫描注册 |
+| Electron 桌面、独立后台、路由与托盘 | `desktop/` | React + TypeScript + Tailwind CSS 4 + Fastify + SQLite + `worker.py` |
+| 模型能力、账号托管、任务持久化与 Colab | `core/` | 按业务职责拆分，经 `desktop/worker.py` 私有管道调用 |
+| MCP 本地工具服务 | `mcp_server.py` | 默认连接 `http://127.0.0.1:18998`，使用 `GM_API_KEY_FILE` 鉴权 |
 | 单个内置网关的适配 | `gateways/<名称>/` | 随网关分发的启停脚本留在各自目录 |
-| 启动、巡检、校验、生成文档 | `scripts/` | 仓库级工具从脚本位置定位根目录 |
-| 回归测试 | `tests/unit/`、`tests/integration/`、`tests/e2e/` | 依据测试跨越的边界选择目录 |
-| 使用说明与设计 | `docs/` | [架构索引](docs/architecture.md)可按模块查找实现 |
-| 包装、发布、巡检调度 | `.github/workflows/` | CI 和发布调用同一检查入口 |
+| 启动、巡检、打包、校验与清单生成 | `scripts/` | 仓库级工具从脚本位置定位根目录 |
+| 回归测试 | `tests/unit/`、`tests/integration/`、`tests/e2e/`、`desktop/test.mjs` | 覆盖 Python 核心逻辑、Electron UI 与便携包验收 |
+| 使用说明与设计 | `docs/` | [架构索引](docs/architecture.md)与[插件市场指南](docs/plugin-market.md) |
+| CI、发版与巡检调度 | `.github/workflows/` | PR 自动跑 Python + Electron UI + Gitleaks，打 `v*` Tag 自动发布 Windows 便携版 |
 
 例如新增视频参数时，先在 `core/model_catalog.py` 描述模型能力，在 `core/v1_gateway.py` 归一化输入，再覆盖未知参数、默认值及 HTTP 请求。控制台和 MCP 若消费该字段，一起验证。保持协议通用，避免绑定某个客户端。
 
@@ -90,7 +93,7 @@ python scripts/check.py --e2e
 
 - **`/api/status` 热路径禁忌**：`get_fast_status()` 及其回调链不能做同步 HTTP 请求、查外部命令或扫 Chrome Profile（例如 `ColabClient` 需调用 `AccountSyncManager.list_emails()` 而非 `list_state()`），否则在网关离线或冷启动时会造成数秒阻塞。
 - **英文 Windows / CI 兼容性**：CLI 输出中文前调用 `sys.stdout.reconfigure(encoding="utf-8", errors="replace")`（避开 `cp1252` 崩溃）；测试路径断言统一 `.resolve()`（避开 `RUNNER~1` 短路径差异）；Playwright 断言异步文案必须用 `wait_for_function` 等待。
-- **静态资源与白名单**：在 `ui/` 新增 `.js` / `.css` 后，必须加入 `app.py` 的静态文件白名单并在 `ui/index.html` 中携带 `?v=` 查询参数。
+- **Electron 与独立后台隔离**：渲染进程强制启用 `contextIsolation` 与 `sandbox`，主进程启动子进程前清理 `ELECTRON_RUN_AS_NODE`，`desktop/src/` 变更需同时通过 `npm test --prefix desktop`。
 - **Gitleaks 误报处理**：仅在 `.gitleaks.toml` 用 `commits + paths + regexes` 精准豁免已核实的假阳性（如 DOM 按钮 ID），禁止全局放宽或关闭扫描。
 
 ## 送审前

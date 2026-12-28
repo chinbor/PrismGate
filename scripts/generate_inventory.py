@@ -133,9 +133,15 @@ def collect_inventory(
 
         proxy_targets = admin_auth.PROXY_TARGETS
     if gateway_entrypoints is None:
-        from core import preflight
-
-        gateway_entrypoints = preflight._GATEWAY_ENTRYPOINTS
+        gateway_entrypoints = {
+            "aistudio2api": ("aistudio2api.exe", "main.go"),
+            "gemini2api": ("gemini2api.exe", "main.go"),
+            "flowmusic2api": ("flowmusic2api.exe", "main.go"),
+            "flow2api": ("main.py",),
+            "vids2api": ("main.py",),
+            "muse2api": ("app.py",),
+            "grok2api": ("grok2api.exe", "main.go"),
+        }
     if colab_models is None:
         from core import colab_studio
 

@@ -2,7 +2,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from core import api_keys, openapi
+from core import api_keys
 
 
 class Batch6PlatformTests(unittest.TestCase):
@@ -29,9 +29,3 @@ class Batch6PlatformTests(unittest.TestCase):
         self.assertTrue(api_keys.revoke_key(self.db_path, created["id"]))
         self.assertIsNone(api_keys.verify_key(self.db_path, raw))
         self.assertFalse(api_keys.revoke_key(self.db_path, created["id"]))
-
-    def test_openapi_spec_contains_core_endpoints(self):
-        spec = openapi.build_openapi_spec(port=18999)
-        self.assertEqual(spec["openapi"], "3.0.3")
-        for path in ("/v1/models", "/v1/images/tasks", "/api/v1-gateway/capabilities", "/api/v1-gateway/analytics", "/api/v1-gateway/diagnostics"):
-            self.assertIn(path, spec["paths"])

@@ -43,8 +43,8 @@ def _version_tuple(text: str) -> tuple[int, ...]:
 class RootRequirementsContractTests(unittest.TestCase):
     def test_desktop_floors_match_verified_combo(self):
         req = _parse_req_file(ROOT_REQ)
-        self.assertEqual(req["pywebview"], (">=", "6.2.1"))
-        self.assertEqual(req["pystray"], (">=", "0.19.5"))
+        self.assertNotIn("pywebview", req)
+        self.assertNotIn("pystray", req)
         self.assertEqual(req["pillow"], (">=", "13.0.0"))
 
     def test_desktop_bcrypt_floor_updated_and_colab_floor_not_raised(self):
@@ -83,8 +83,6 @@ class RootRequirementsContractTests(unittest.TestCase):
         except ImportError:  # pragma: no cover
             self.skipTest("importlib.metadata unavailable")
         floors = {
-            "pywebview": "6.2.1",
-            "pystray": "0.19.5",
             "Pillow": "13.0.0",
         }
         missing = []

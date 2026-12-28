@@ -16,7 +16,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
-from core import account_probe, account_sync, grok_accounts, grok_adapter, grok_admin_http, grok_auto_heal, model_catalog, model_health, v1_gateway
+from core import account_probe, account_sync, grok_accounts, grok_adapter, grok_auto_heal, model_catalog, model_health, v1_gateway
 
 
 def _iso_offset(seconds: float) -> str:
@@ -779,80 +779,6 @@ class GrokChannelAndHealConsistencyTests(unittest.TestCase):
         self.assertEqual(records["10"]["last_heal_outcome"], "web_healed_build_pending")
         self.assertNotIn("11", records)  # 已停用账号不被自动续登
         self.assertEqual(records["12"]["consecutive_failures"], 0)  # 恢复后清零
-
-    def test_grok_admin_http_list_forwards_per_channel_fields(self) -> None:
-        fake_client = MagicMock()
-        fake_client.dispatch.return_value = {
-            "ok": True,
-            "accounts": [{
-                "id": "10",
-                "label": "pair@example.com",
-                "provider": "web",
-                "providers": ["web", "build"],
-                "web_id": "10",
-                "build_id": "11",
-                "status": "warn",
-                "enabled": True,
-                "web_ready": True,
-                "build_ready": False,
-                "web_status": "ok",
-                "build_status": "expired",
-                "web_enabled": True,
-                "build_enabled": True,
-                "web_needs_reauth": False,
-                "build_needs_reauth": True,
-                "build_error": "Build 凭据已过期",
-                "last_heal_at": 1700000000,
-                "last_heal_status": "ok",
-                "last_heal_message": "上次成功",
-                "secret_token": "should-not-pass",
-            }],
-        }
-        sessions = grok_admin_http.GrokAdminSessions(factory=lambda: fake_client)
-        sid = sessions._remember("", fake_client)
-
-        captured: dict = {}
-
-        class _FakeHeaders(dict):
-            def get_content_type(self):
-                return "application/json"
-
-        class _FakeHandler:
-            def __init__(self):
-                body = b"{}"
-                self.headers = _FakeHeaders({
-                    "Host": "127.0.0.1:18999",
-                    "Origin": "http://127.0.0.1:18999",
-                    "Sec-Fetch-Site": "same-origin",
-                    "Content-Length": str(len(body)),
-                    "Cookie": f"{grok_admin_http.GrokAdminSessions.COOKIE}={sid}",
-                })
-                self.rfile = io.BytesIO(body)
-                self.wfile = io.BytesIO()
-                self.server = MagicMock(server_port=18999)
-
-            def send_response(self, status):
-                captured["status"] = status
-
-            def send_header(self, k, v):
-                pass
-
-            def end_headers(self):
-                pass
-
-        handler = _FakeHandler()
-        sessions.handle(handler, "list")
-        self.assertEqual(captured["status"], 200)
-        body = json.loads(handler.wfile.getvalue().decode("utf-8"))
-        row = body["accounts"][0]
-        self.assertEqual(row["web_status"], "ok")
-        self.assertEqual(row["build_status"], "expired")
-        self.assertTrue(row["web_enabled"])
-        self.assertTrue(row["build_enabled"])
-        self.assertFalse(row["web_needs_reauth"])
-        self.assertTrue(row["build_needs_reauth"])
-        self.assertEqual(row["last_heal_message"], "上次成功")
-        self.assertNotIn("secret_token", row)
 
 
 class MuseAccountHealthConsistencyTests(unittest.TestCase):

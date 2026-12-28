@@ -9,7 +9,6 @@ import unittest
 from unittest.mock import patch
 
 from core import muse_accounts, muse_web_login
-from core.muse_admin_http import MuseAdminSessions
 
 
 class _FakeWebLoginManager:
@@ -179,10 +178,6 @@ class MuseWebLoginUnitTests(unittest.TestCase):
         self.assertFalse(res["ok"])
         self.assertEqual(res["status_code"], 400)
         self.assertEqual(fake_mgr.started, [])
-
-    def test_http_actions_include_web_login_routes(self) -> None:
-        for act in ("web-login-start", "web-login-poll", "web-login-cancel"):
-            self.assertIn(act, MuseAdminSessions.ACTIONS)
 
 
 if __name__ == "__main__":

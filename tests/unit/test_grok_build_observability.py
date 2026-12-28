@@ -12,7 +12,6 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest.mock import MagicMock, patch
 from urllib.parse import parse_qs, urlparse
 
-from core import grok_admin_http
 from core.grok_accounts import GrokAccounts, _group_accounts, _public_account
 
 FAKE_PASSWORD = "fake-admin-pass-obs"
@@ -260,57 +259,6 @@ class GrokBuildObservabilityTests(unittest.TestCase):
         self.assertIs(grouped["10"]["build_needs_reauth"], True)
         self.assertEqual(grouped["10"]["web_status"], "ok")
         self.assertIsNone(grouped["20"]["build_refresh_due_at"])
-
-        fake_client = MagicMock()
-        fake_client.dispatch.return_value = listed
-        sessions = grok_admin_http.GrokAdminSessions(factory=lambda: fake_client)
-        sid = sessions._remember("", fake_client)
-        captured: dict = {}
-
-        class _FakeHeaders(dict):
-            def get_content_type(self):
-                return "application/json"
-
-        class _FakeHandler:
-            def __init__(self):
-                body = b"{}"
-                self.headers = _FakeHeaders({
-                    "Host": "127.0.0.1:18999",
-                    "Origin": "http://127.0.0.1:18999",
-                    "Sec-Fetch-Site": "same-origin",
-                    "Content-Length": str(len(body)),
-                    "Cookie": f"{grok_admin_http.GrokAdminSessions.COOKIE}={sid}",
-                })
-                self.rfile = io.BytesIO(body)
-                self.wfile = io.BytesIO()
-                self.server = MagicMock(server_port=18999)
-
-            def send_response(self, status):
-                captured["status"] = status
-
-            def send_header(self, key, value):
-                pass
-
-            def end_headers(self):
-                pass
-
-        handler = _FakeHandler()
-        sessions.handle(handler, "list")
-        self.assertEqual(captured["status"], 200)
-        body = json.loads(handler.wfile.getvalue().decode("utf-8"))
-        row = next(item for item in body["accounts"] if item["id"] == "10")
-        self.assertIs(row["build_refreshable"], True)
-        self.assertEqual(row["build_refresh_due_at"], DUE_AT)
-        self.assertEqual(row["build_expires_at"], PAST_EXPIRES)
-        self.assertIs(row["build_needs_reauth"], True)
-        self.assertEqual(row["web_status"], "ok")
-        self.assertNotIn("refreshToken", row)
-        self.assertNotIn("lastRefreshErrorMessage", row)
-        self.assertNotIn("raw_accounts", body)
-        http_dump = json.dumps(body, ensure_ascii=False)
-        self.assertNotIn(SECRET_SSO, http_dump)
-        self.assertNotIn(REFRESH, http_dump)
-        self.assertNotIn(RAW_ERROR, http_dump)
 
 
 if __name__ == "__main__":

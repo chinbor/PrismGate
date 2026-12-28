@@ -655,7 +655,7 @@ function App() {
         return (
           <>
             <Tabs
-              items={['已安装', '社区清单', 'GitHub 发现']}
+              items={['已安装', '插件市场', 'GitHub 发现']}
               index={tab}
               on={(n) => {
                 T(n);

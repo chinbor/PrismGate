@@ -149,7 +149,7 @@ test('桌面隔离、交互、关窗重连与持久化', async () => {
     await page.locator('dialog[open]').waitFor();
     await page.keyboard.press('Escape');
     await page.locator('dialog[open]').waitFor({ state: 'hidden' });
-    await click('社区清单');
+    await click('插件市场');
     await click('Flow 视频 · 离线示例');
     await page.locator('button').filter({ hasText: '确认安装' }).click();
     await page.getByText('Flow 视频 · 1.0.0').waitFor();
