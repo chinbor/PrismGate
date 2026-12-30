@@ -171,6 +171,9 @@ test('代理 CONNECT 固定已校验公网 IP，内网 DNS 不接触代理，隧
   assert.deepEqual(seen, []);
   assert.deepEqual(await request(publicIP), denied);
   assert.deepEqual(seen, [publicIP.address + ':443', 22]);
+  // Clash / Mihomo TUN fake-ip（198.18.0.0/15）针对公网域名回退为代理域名解析，绝不放行真实内网。
+  assert.deepEqual(await request({ address: '198.18.0.130', family: 4 }), denied);
+  assert.deepEqual(seen, [publicIP.address + ':443', 22, 'media.example:443', 22]);
 });
 
 test('隔离会话桥仅请求受信媒体域，逐段核对偏移，对其他来源禁用', async t => {
@@ -197,13 +200,18 @@ test('隔离会话桥仅请求受信媒体域，逐段核对偏移，对其他�
   await once(server, 'listening');
   t.after(() => { server.close(); rmSync(home, { recursive: true, force: true }); });
   writeFileSync(join(home, 'web-bridge.json'), JSON.stringify({ port: server.address().port, token: 'local-fixture' }));
-  const client = offline([{ status: 401 }, { status: 403 }]);
+  const client = offline([{ status: 401 }, { status: 403 }, { status: 302, headers: { location: 'https://accounts.google.com/ServiceLogin?continue=x' } }]);
   client.dependencies.bridge = () => ({ home, product: 'demo', profileId: 'isolated', origin: 'https://docs.google.com/videos/' });
   assert.ok((await client.preview()).error);
   assert.deepEqual(seen, []);
   const result = await client.preview('https://contribution-rt.usercontent.google.com/track', 'audio');
   assert.deepEqual(seen, [0, 3]);
   assert.equal(result.dataUrl, 'data:audio/mpeg;base64,SUQzYWJj');
+  // 302 跳转至登录页（如 Google accounts.google.com）时同样触发隔离会话桥，不误判为 text/html。
+  seen.length = 0;
+  const redirected = await client.preview('https://contribution-rt.usercontent.google.com/track', 'audio');
+  assert.deepEqual(seen, [0, 3]);
+  assert.equal(redirected.dataUrl, 'data:audio/mpeg;base64,SUQzYWJj');
 });
 
 test('真实网关与预览 RPC 均按 Range 读取大文件，隔离任务、子密钥与预览令牌', { timeout: 20000 }, async t => {
