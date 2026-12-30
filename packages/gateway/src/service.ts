@@ -454,7 +454,10 @@ async function dispatch(action: string, a: any): Promise<any> {
       const candidate = available.find(
         (m: any) =>
           m.id === a.model &&
-          (!m.offline || m.canTestWhenOffline === true || m.computePlan?.cliBinaryFound === true),
+          (!m.offline ||
+            (!m.notebookUrl &&
+              m.computePlan?.action !== 'open_notebook' &&
+              (m.canTestWhenOffline === true || m.computePlan?.cliBinaryFound === true))),
       );
       if (!candidate) throw Error('该模型当前无法试运行');
       const kind =
