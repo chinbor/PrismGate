@@ -121,15 +121,11 @@ test('独立 npm 包通过共享协议发现、报价、执行，拒绝不兼容
   );
   const archive = tgz || join(dir, 'sample.tgz');
   if (!tgz)
-    execFileSync('tar', [
-      '-czf',
-      archive,
-      '-C',
-      dir,
-      'package/package.json',
-      'package/prism-plugin.json',
-      'package/index.js',
-    ]);
+    execFileSync(
+      'tar',
+      ['-czf', 'sample.tgz', 'package/package.json', 'package/prism-plugin.json', 'package/index.js'],
+      { cwd: dir },
+    );
   const start = () =>
     spawn(process.execPath, [join(desktop, 'dist/service.cjs')], { env, windowsHide: true });
   let proc = start();

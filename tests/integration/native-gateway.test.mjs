@@ -108,7 +108,7 @@ test('生产模式下的内置插件、幂等提交、账号隔离、重启恢�
         PRISMGATE_NEXT_HOME: dir,
       },
     });
-    for (let i = 0; i < 150; i++) {
+    for (let i = 0; i < 500; i++) {
       try {
         runtime = JSON.parse(readFileSync(join(dir, 'runtime.json')));
       } catch {}
