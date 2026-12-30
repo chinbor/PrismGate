@@ -19,7 +19,7 @@ export type PluginModelsTabProps = {
   renderLogo: (item: any, boxed?: boolean) => React.ReactNode;
   onRefreshModels: () => void;
   onOpenDeployGuide: () => void;
-  onOpenModelTest: (modelId: string) => void;
+  onOpenModelTest: (model: any) => void;
   onOpenRouteCheck: (fullModelId: string) => void;
 };
 
@@ -218,7 +218,7 @@ export function PluginModelsTab({
                       : undefined
                 }
                 className={!allowOfflineTest && isUnavailable ? 'opacity-50 cursor-not-allowed' : undefined}
-                onClick={() => onOpenModelTest(x.id)}
+                onClick={() => onOpenModelTest(x)}
               >
                 试运行
               </Button>

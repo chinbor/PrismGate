@@ -485,8 +485,19 @@ export function PluginAboutView({
                         <Tag>{item.kind === 'cli' ? 'CLI' : '环境变量'}</Tag>
                         {item.optional && <Tag>可选</Tag>}
                         {probed && item.ok && installedVersion && <Tag accent>{installedVersion}</Tag>}
+                        {probed && item.ok && latestVersion && !item.hasUpdate && (
+                          <Tag>已是最新{installedVersion ? '' : ` (${latestVersion})`}</Tag>
+                        )}
                       </div>
                       {item.hint && <div className="text-[11px] text-soft mt-0.5">{item.hint}</div>}
+                      {probed && item.ok && item.executablePath && (
+                        <div
+                          className="text-[11px] text-muted mt-0.5 truncate"
+                          title={`安装路径：${item.executablePath}`}
+                        >
+                          安装路径：{item.executablePath}
+                        </div>
+                      )}
                     </div>
                     <div className="r wrap gap-2 shrink-0">
                       {probed && !item.ok && canInstall && (

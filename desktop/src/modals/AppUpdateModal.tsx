@@ -165,7 +165,7 @@ export function AppUpdateModal({
           <div className="text-xs font-medium text-ink mb-1.5">
             更新说明{update.releaseName ? ` · ${update.releaseName}` : ''}
           </div>
-          <div className="max-h-[280px] overflow-y-auto rounded-control border border-edge bg-base/60 p-3.5">
+          <div className="max-h-64 overflow-y-auto rounded-control border border-edge bg-base/60 p-3.5">
             <MarkdownView
               content={update.releaseNotes || '本次发布暂无详细更新说明，可前往 GitHub Release 查看完整提交记录。'}
               onOpenUrl={onOpenUrl}

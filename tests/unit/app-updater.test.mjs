@@ -33,6 +33,8 @@ const updater = await loadTsModule('packages/gateway/src/app-updater.ts');
 const {
   getAppVersion,
   isAllowedDownloadUrl,
+  cleanReleaseBody,
+  hasSubstantiveNotes,
   checkForAppUpdate,
   parseSha256Sums,
   downloadAppUpdate,
@@ -302,4 +304,105 @@ test('buildWindowsApplyScript 生成健壮的 PowerShell 脚本且绝不删除�
       `脚本不应删除 ${name}`,
     );
   }
+});
+
+test('cleanReleaseBody 与 hasSubstantiveNotes 清除 HTML 注释并识别空壳更新说明', () => {
+  const emptyShell =
+    '<!-- Release notes generated using configuration in .github/release.yml at v2.2.2 -->\n\n**Full Changelog**: https://github.com/chinbor/PrismGate/compare/v2.2.1...v2.2.2';
+  const cleaned = cleanReleaseBody(emptyShell);
+  assert.doesNotMatch(cleaned, /<!--/);
+  assert.equal(cleaned, '**Full Changelog**: https://github.com/chinbor/PrismGate/compare/v2.2.1...v2.2.2');
+  assert.equal(hasSubstantiveNotes(cleaned), false);
+
+  const realNotes =
+    '<!-- auto -->\n## v2.2.2\n- 修复打包校验\n\n**Full Changelog**: https://github.com/prismgate-dev/PrismGate/compare/v2.2.1...v2.2.2';
+  assert.doesNotMatch(cleanReleaseBody(realNotes), /<!--/);
+  assert.equal(hasSubstantiveNotes(cleanReleaseBody(realNotes)), true);
+});
+
+test('checkForAppUpdate 遇到仅含 HTML 注释和 Full Changelog 的 Release 自动通过 Compare API 与 CHANGELOG.md 补全详情', async () => {
+  const requestedUrls = [];
+  const bareRelease = {
+    tag_name: 'v2.2.2',
+    name: 'v2.2.2',
+    body:
+      '<!-- Release notes generated using configuration in .github/release.yml at v2.2.2 -->\r\n\r\n**Full Changelog**: https://github.com/chinbor/PrismGate/compare/v2.2.1...v2.2.2',
+    html_url: 'https://github.com/prismgate-dev/PrismGate/releases/tag/v2.2.2',
+    published_at: '2026-12-24T12:00:00Z',
+    assets: [],
+  };
+
+  const mockFetch = async (url) => {
+    const u = String(url);
+    requestedUrls.push(u);
+    if (u.endsWith('/releases/latest')) {
+      return makeJsonResponse(bareRelease);
+    }
+    if (u === 'https://api.github.com/repos/prismgate-dev/PrismGate/compare/v2.2.1...v2.2.2') {
+      return makeJsonResponse({
+        commits: [
+          { sha: 'abcdef1234567890', commit: { message: 'feat(updater): 自动补全更新说明\n详细描述' } },
+          { sha: '1234567890abcdef', commit: { message: 'fix: 修复模型试运行默认提示词' } },
+          { sha: 'fedcba9876543210', commit: { message: 'refactor: 抽离更新日志解析逻辑' } },
+          { sha: '0011223344556677', commit: { message: 'docs: 补充发布说明文档' } },
+        ],
+      });
+    }
+    if (u === 'https://raw.githubusercontent.com/prismgate-dev/PrismGate/v2.2.2/CHANGELOG.md') {
+      return new Response(
+        '# 变更日志\n\n## v2.2.2 — 2026-12-24\n\n### 文档\n- 补全接入说明。\n\n## v2.2.1 — 2026-12-24\n- 旧版本修复\n',
+        { status: 200, headers: { 'content-type': 'text/plain; charset=utf-8' } },
+      );
+    }
+    return new Response('not found', { status: 404 });
+  };
+
+  const result = await checkForAppUpdate({
+    currentVersion: '2.2.1',
+    allowLocalHttp: false,
+    fetchImpl: mockFetch,
+  });
+
+  // 兼容老仓库迁移重定向：统一使用 prismgate-dev/PrismGate 调用 Compare API
+  assert.ok(
+    requestedUrls.includes('https://api.github.com/repos/prismgate-dev/PrismGate/compare/v2.2.1...v2.2.2'),
+  );
+  assert.ok(
+    requestedUrls.includes('https://raw.githubusercontent.com/prismgate-dev/PrismGate/v2.2.2/CHANGELOG.md'),
+  );
+  assert.doesNotMatch(result.releaseNotes, /<!--/);
+  assert.match(result.releaseNotes, /## v2\.2\.2/);
+  assert.match(result.releaseNotes, /补全接入说明/);
+  assert.match(result.releaseNotes, /### 新功能/);
+  assert.match(result.releaseNotes, /feat\(updater\): 自动补全更新说明 \(`abcdef1`\)/);
+  assert.match(result.releaseNotes, /### 修复/);
+  assert.match(result.releaseNotes, /fix: 修复模型试运行默认提示词 \(`1234567`\)/);
+  assert.match(result.releaseNotes, /### 重构与优化/);
+  assert.match(result.releaseNotes, /### 其他变更/);
+  assert.match(result.releaseNotes, /\*\*Full Changelog\*\*: https:\/\/github\.com\/chinbor\/PrismGate\/compare\/v2\.2\.1\.\.\.v2\.2\.2/);
+});
+
+test('checkForAppUpdate 补全更新说明遇网络失败时安全回退且不阻塞检查更新', async () => {
+  const bareRelease = {
+    tag_name: 'v2.2.2',
+    name: 'v2.2.2',
+    body: '<!-- auto -->\n**Full Changelog**: https://github.com/prismgate-dev/PrismGate/compare/v2.2.1...v2.2.2',
+    html_url: 'https://github.com/prismgate-dev/PrismGate/releases/tag/v2.2.2',
+    published_at: '2026-12-24T12:00:00Z',
+    assets: [],
+  };
+
+  const result = await checkForAppUpdate({
+    currentVersion: '2.2.1',
+    allowLocalHttp: false,
+    fetchImpl: async (url) => {
+      if (String(url).endsWith('/releases/latest')) return makeJsonResponse(bareRelease);
+      throw new Error('simulated compare failure');
+    },
+  });
+
+  assert.equal(result.hasUpdate, true);
+  assert.equal(result.latestVersion, '2.2.2');
+  assert.doesNotMatch(result.releaseNotes, /<!--/);
+  assert.match(result.releaseNotes, /Full Changelog/);
 });
