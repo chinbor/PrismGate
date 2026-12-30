@@ -31,7 +31,6 @@ export type AppModalsProps = {
   tr: (value: string) => string;
   state: (p: any) => any;
   logo: (p: any) => React.ReactNode;
-  renderProduct: (p: any) => React.ReactNode;
   fetchMediaPreview?: FetchMediaPreview;
   onOpenUrl?: (url: string) => void;
   mediaPreview?: (url: string, kind: 'image' | 'video' | 'audio', alt?: string) => React.ReactNode;
@@ -70,7 +69,6 @@ export function AppModals({
   tr,
   state,
   logo,
-  renderProduct,
   mediaPreview,
   fetchMediaPreview,
   onOpenUrl,
@@ -269,6 +267,11 @@ export function AppModals({
       ) : modal === '确认安装' ? (
         (() => {
           const item = info.item;
+          const isSameVersion = Boolean(
+            info.before &&
+              info.before.version === item.version &&
+              (!item.commit || !info.before.commit || info.before.commit === item.commit),
+          );
           const repoBase =
             item.kind === 'git' && typeof item.source === 'string' && item.source.startsWith('https://github.com/')
               ? item.source.split('#')[0].replace(/\.git$/i, '')
@@ -317,7 +320,7 @@ export function AppModals({
               </div>
               {item.codePlugin && (
                 <Notice>
-                  <strong className="text-amber-400">此社区插件含可执行代码，仅在信任来源时确认安装。</strong>
+                  <strong className="text-warning">此社区插件含可执行代码，仅在信任来源时确认安装。</strong>
                   <p className="mt-0.5">
                     插件在独立进程中运行，仍可访问本机文件和网络 · 安装文件（{item.fileList.length} 个）：
                     <span className="font-mono text-[11px]">{item.fileList.join(', ')}</span>
@@ -396,9 +399,15 @@ export function AppModals({
               )}
               {info.before && (
                 <Notice>
-                  将从 {info.before.version}
-                  {info.before.commit ? ` (${info.before.commit.slice(0, 7)})` : ''} 升级为 {item.version}
-                  {item.commit ? ` (${item.commit.slice(0, 7)})` : ''}，旧版本快照将保留以支持回滚
+                  {isSameVersion ? (
+                    <>当前已安装相同版本 v{item.version}，确认将重新覆盖安装</>
+                  ) : (
+                    <>
+                      将从 {info.before.version}
+                      {info.before.commit ? ` (${info.before.commit.slice(0, 7)})` : ''} 升级为 {item.version}
+                      {item.commit ? ` (${item.commit.slice(0, 7)})` : ''}，旧版本快照将保留以支持回滚
+                    </>
+                  )}
                 </Notice>
               )}
               <div className="dialog-footer">
@@ -412,7 +421,7 @@ export function AppModals({
                   取消
                 </Button>
                 <Button variant="primary" onClick={() => mutate('install', { ticket: info.ticket })}>
-                  {info.before ? '确认升级' : '确认安装'}
+                  {!info.before ? '确认安装' : isSameVersion ? '重新安装' : '确认升级'}
                 </Button>
               </div>
             </>

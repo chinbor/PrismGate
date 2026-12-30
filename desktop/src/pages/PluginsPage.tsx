@@ -559,6 +559,14 @@ export function PluginsPage({
             const installedEntry = findInstalledRecord(x, installed);
             const installedFlag = isCatalogItemInstalled(x, installed, products);
             const hasUpdate = Boolean(installedEntry?.current && isUpdateAvailable(installedEntry.current, x));
+            const targetId = installedEntry?.current?.id || x.id;
+            const handleActivate = () => {
+              if (installedFlag && !hasUpdate && targetId) {
+                onOpenPlugin(targetId);
+              } else {
+                onPreview(x.kind, x.spec);
+              }
+            };
             const title = x.name || (x.kind === 'git' ? parseRepoName(x.spec) : x.spec);
             const metaParts = [
               x.author ? `@${x.author}` : '',
@@ -572,8 +580,8 @@ export function PluginsPage({
                 role="button"
                 tabIndex={0}
                 className="line cursor-pointer hover:bg-hover/40"
-                onClick={() => onPreview(x.kind, x.spec)}
-                onKeyDown={(e) => handleRowKeyDown(e, () => onPreview(x.kind, x.spec))}
+                onClick={handleActivate}
+                onKeyDown={(e) => handleRowKeyDown(e, handleActivate)}
               >
                 {renderLogo(x)}
                 <div className="flex-1 min-w-0">

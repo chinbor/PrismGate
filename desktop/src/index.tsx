@@ -26,6 +26,7 @@ import {
   applyTheme,
   getStoredTheme,
   normalizeThemeMode,
+  resolveTheme,
   setStoredTheme,
   subscribeSystemTheme,
   type ThemeMode,
@@ -282,11 +283,15 @@ function App() {
     );
   };
   const title = details ? ext?.current.name || p?.name : nav[page];
-  const runningCount = services.filter((x) => products.some((pr) => pr.service === x.id) && x.running).length;
+  const enabledExtensions = cat.installed.filter((e: any) => e.enabled && e.current);
+  const activeServicesList = [...products, ...enabledExtensions.map((e: any) => e.current)];
+  const totalActivePlugins = activeServicesList.length;
+  const runningCount = activeServicesList.filter((x) => (x?.service ? Boolean(state(x)?.running) : true)).length;
   const totalReadyAccounts = services.reduce((acc, s) => acc + Number(s.account?.ready || 0), 0);
   const totalAccounts = services.reduce((acc, s) => acc + Number(s.account?.total || 0), 0);
-  const warnProductsCount = products.filter((x) => {
+  const warnProductsCount = activeServicesList.filter((x) => {
     const s = state(x);
+    if (!x?.service && !s) return false;
     return !s?.running || ['warn', 'missing'].includes(s?.account?.state);
   }).length;
   const match = (s: string) => s.toLowerCase().includes(q.trim().toLowerCase());
@@ -679,36 +684,6 @@ function App() {
     setTestResult(null);
     M('模型在线试运行');
   }
-  const searchBar = (ph: string, showFilter = false) => (
-    <Toolbar>
-      <SearchBox value={q} placeholder={ph} onChange={Q} />
-      <span className="fill" />
-      {showFilter && (
-        <>
-          <Button
-            size="sm"
-            disabled={!online || loading}
-            onClick={() => confirm('启动所有未运行的内置产品网关', 'powerAll', { op: 'start' })}
-          >
-            全部启动
-          </Button>
-          <Button
-            size="sm"
-            disabled={!online || loading}
-            onClick={() =>
-              confirm('停止所有运行中的产品网关（可能中断进行中任务）', 'powerAll', { op: 'stop' })
-            }
-          >
-            全部停止
-          </Button>
-          <Button variant={filter ? 'primary' : 'default'} onClick={() => F(!filter)}>
-            <Icon i={8} size={14} />
-            {filter ? '显示全部' : '待处理'}
-          </Button>
-        </>
-      )}
-    </Toolbar>
-  );
   const statGrid = (stats: [string, any, string][]) => (
     <div className="stats">
       {stats.map(([k, v, sub]) => (
@@ -719,148 +694,6 @@ function App() {
         </div>
       ))}
     </div>
-  );
-  function matchesCapability(caps: string[]) {
-    if (!capFilter) return true;
-    if (capFilter === 'audio') return caps.includes('audio') || caps.includes('speech');
-    return caps.includes(capFilter);
-  }
-  function matchesProduct(x: any) {
-    const s = state(x);
-    const accNeedAttention = ['warn', 'missing'].includes(s?.account?.state);
-    return (
-      match(x.name + x.id + (x.family || '') + x.capabilities.map(tr).join('')) &&
-      matchesCapability(x.capabilities || []) &&
-      (!filter || !s?.running || accNeedAttention || ['warn', 'err'].includes(s.state))
-    );
-  }
-  function renderProduct(x: any) {
-    const s = state(x),
-      ok = Boolean(s?.running && !['warn', 'err'].includes(s.state));
-    const acc = accountBadgeTone(s?.account);
-    if (!matchesProduct(x)) return null;
-    return (
-      <Row key={x.id} onClick={() => setPage(1, x.id, true)}>
-        {logo(x)}
-        <b className="name">{x.name}</b>
-        <span
-          className="fill r gap-1.5 min-w-0 overflow-hidden"
-          title={x.capabilities.map(tr).join(' · ')}
-        >
-          {x.capabilities.slice(0, 3).map((c: string) => (
-            <Tag key={c}>{tr(c)}</Tag>
-          ))}
-          {x.capabilities.length > 3 && <Tag>+{x.capabilities.length - 3}</Tag>}
-        </span>
-        {s && <Badge good={acc.good} value={acc.text} />}
-        <Badge
-          good={ok}
-          value={!s ? '未连接' : s.pending ? '处理中' : !s.running ? '未运行' : ok ? '运行中' : '需处理'}
-        />
-        <span className="text-muted">
-          <Icon i={7} size={14} />
-        </span>
-      </Row>
-    );
-  }
-  const extensions = cat.installed.filter(
-    (x: any) =>
-      !filter &&
-      match(x.current.name + x.current.packageName + (x.current.family || '')) &&
-      matchesCapability(x.current.capabilities || []),
-  );
-  const families = Array.from(
-    new Set([
-      ...products.map((x) => x.family || '其他'),
-      ...extensions.map((x: any) => x.current.family || '扩展平台'),
-    ]),
-  );
-  const capFilters = [
-    ['', '全部能力'],
-    ['text', '对话'],
-    ['image', '图像'],
-    ['video', '视频'],
-    ['music', '音乐'],
-    ['audio', '音频 / 语音'],
-  ] as const;
-  const productSections = (
-    <>
-      {page === 1 && !details && (
-        <div className="toolbar pt-0">
-          {capFilters.map(([code, label]) => (
-            <Button
-              key={code || 'all'}
-              size="sm"
-              variant={capFilter === code ? 'primary' : 'default'}
-              onClick={() => setCapFilter(code)}
-            >
-              {label}
-            </Button>
-          ))}
-        </div>
-      )}
-      {families.map((f) => {
-        const builtinRows = products
-          .filter((x) => (x.family || '其他') === f)
-          .map(renderProduct)
-          .filter(Boolean);
-        const extRows = extensions
-          .filter((x: any) => (x.current.family || '扩展平台') === f)
-          .map(({ current: c, enabled }: any) => {
-            const s = state(c);
-            const acc = s?.account ? accountBadgeTone(s.account) : null;
-            return (
-              <Row key={c.id} onClick={() => setPage(1, c.id, true)}>
-                {logo(c.icon ? c : products.find((x) => x.id === c.adapter) || c)}
-                <span className="fill font-medium text-ink">
-                  {c.name} · {c.version}
-                  {c.runtime?.type === 'openai-http' && (
-                    <span className="ml-2">
-                      <Tag accent>外部 HTTP 运行时</Tag>
-                    </span>
-                  )}
-                </span>
-                <span className="r wrap gap-1">
-                  {(c.capabilities || []).map((cap: string) => (
-                    <Tag key={cap}>{tr(cap)}</Tag>
-                  ))}
-                </span>
-                {acc && <Badge good={acc.good} value={acc.text} />}
-                <Badge value={enabled ? '已启用' : '已停用'} good={enabled} />
-                <span className="text-muted">
-                  <Icon i={7} size={14} />
-                </span>
-              </Row>
-            );
-          });
-        const totalRows = builtinRows.length + extRows.length;
-        return totalRows ? (
-          <section key={f}>
-            <Group>
-              <span>{f}</span>
-              <span className="text-muted font-mono">{totalRows}</span>
-            </Group>
-            {builtinRows}
-            {extRows}
-          </section>
-        ) : null;
-      })}
-      {!extensions.length && !products.some(matchesProduct) && (
-        <Empty>
-          {!products.length && !cat.installed.length
-            ? '尚未安装插件'
-            : filter
-              ? '没有需要处理的插件'
-              : '没有匹配的插件'}
-        </Empty>
-      )}
-    </>
-  );
-  const list = (
-    <>
-      {searchBar('搜索插件', page === 1 && !details)}
-      {productSections}
-    </>
   );
   const rows = Array.isArray(data) ? data : [];
   const jobs = rows.slice(0, page === 0 ? 5 : 50).map((x) => (
@@ -873,7 +706,7 @@ function App() {
         <br />
         <small className="font-mono text-muted">{x.id}</small>
         {x.uncertain && (
-          <div role="status" className="text-amber-400">
+          <div role="status" className="text-warning">
             结果待确认，不要重新提交
           </div>
         )}
@@ -907,7 +740,6 @@ function App() {
     </Row>
   ));
   const pack = ext?.current || p;
-  const catalog = tab === 1 ? cat.community : cat.topic;
   const visibleModels =
     mode === 'models'
       ? rows.filter(
@@ -937,7 +769,11 @@ function App() {
                 [
                   '运行中',
                   online ? runningCount : '—',
-                  online ? `共 ${products.length} 个内置产品` : '等待后台连接',
+                  online
+                    ? cat.installed.length
+                      ? `共 ${totalActivePlugins} 个活跃插件（${products.length} 官方 · ${enabledExtensions.length} 扩展）`
+                      : `共 ${products.length} 个官方插件`
+                    : '等待后台连接',
                 ],
                 [
                   '可用账号',
@@ -1077,7 +913,7 @@ function App() {
                       <small className="block">未识别当前邮箱，请打开产品网页确认账号后刷新</small>
                     )}
                     {x.enabled !== false && x.statusReason && x.status !== 'ok' && (
-                      <small className="block mt-1 text-amber-400">异常原因：{x.statusReason}</small>
+                      <small className="block mt-1 text-warning">异常原因：{x.statusReason}</small>
                     )}
                     {isWebAcc && x.accountInfo && <AccountBenefits info={x.accountInfo} />}
                     {!x.accountInfo && linkedProfile?.lastKeepaliveAt && (
@@ -1693,7 +1529,7 @@ function App() {
           <Badge good={online} value={online ? '网关在线' : '网关离线'} />
           {online && (
             <span className="font-mono text-[11px] text-muted">
-              {runningCount}/{products.length}
+              {runningCount}/{totalActivePlugins}
             </span>
           )}
         </div>
@@ -1713,7 +1549,7 @@ function App() {
             </>
           )}
           <span className="fill" />
-          <ThemeToggle compact value={themeMode === 'light' ? 'light' : 'dark'} onChange={changeTheme} />
+          <ThemeToggle compact value={resolveTheme(themeMode)} onChange={changeTheme} />
           <Button
             variant="ghost"
             size="sm"
@@ -1830,9 +1666,9 @@ function App() {
         </div>
         <footer>
           <span className="fill">
-            {products.length} 个产品 · {cat.installed.length} 个扩展
+            {products.length} 个官方 · {cat.installed.length} 个扩展
             {online
-              ? ` · ${runningCount} 个网关运行中 · ${totalReadyAccounts}/${totalAccounts} 可用账号`
+              ? ` · ${runningCount}/${totalActivePlugins} 运行中 · ${totalReadyAccounts}/${totalAccounts} 可用账号`
               : ''}
           </span>
           <span className="inline-flex items-center gap-1.5">
@@ -1876,7 +1712,6 @@ function App() {
         tr={tr}
         state={state}
         logo={logo}
-        renderProduct={renderProduct}
         mediaPreview={mediaPreview}
         fetchMediaPreview={(args) => api('fetchMediaPreview', args)}
         onOpenUrl={(url) =>
