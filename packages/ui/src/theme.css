@@ -463,7 +463,8 @@
   .dialog .tabs {
     @apply mx-0 mb-4;
   }
-  .dialog code {
+  .dialog > code,
+  .dialog .code-bar code {
     @apply block my-2;
   }
   .dialog-footer {

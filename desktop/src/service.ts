@@ -7,7 +7,9 @@ import path from 'node:path';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { bundleDigest, safeFile, validatePrerequisites } from './code-bundle.js';
-import { products, preview, discover } from './packages.js';
+import { products, preview, discover, checkGitHubTopicUpdates } from './packages.js';
+import { diffPermissions, extractChangelogRange, fetchGitHubCompareSummary } from './changelog.js';
+import { createStorageManager } from './storage-manager.js';
 import { executor, resultText, parseBackupPayload, resolveBackupPath } from './executor.js';
 import { HealthTracker } from './health.js';
 import { router, fetchHttpModels } from './routes.js';
@@ -369,7 +371,51 @@ function probePrerequisites(list: any[]) {
   });
 }
 const health = new HealthTracker();
-const gateway = executor(home, pluginHost, read, health);
+const storageManager = createStorageManager({
+  userDataDir: process.env.PRISMGATE_USER_DATA_DIR || path.dirname(home),
+  serviceDir: home,
+});
+const execute = executor(home, pluginHost, read, health);
+// jobs 仅持久化提示词和结果，执行期间还需保护请求体里的输入资产。
+const executing = new Set<{ body: unknown }>();
+const gateway = Object.assign(async (...args: Parameters<typeof execute>) => {
+  if (args[0] !== 'execute') return execute(...args);
+  const request = { body: args[1]?.originalBody ?? args[1]?.body };
+  executing.add(request);
+  try {
+    return await execute(...args);
+  } finally {
+    executing.delete(request);
+  }
+}, execute);
+
+function scanActiveJobs(collect?: (value: unknown) => void) {
+  const tasks = new DatabaseSync(path.join(home, 'tasks.db'), { readOnly: true });
+  try {
+    const active = "FROM jobs WHERE status IN ('submitting','queued','running','processing')";
+    if (!collect) return Boolean(tasks.prepare('SELECT 1 ' + active + ' LIMIT 1').get());
+    let found = false;
+    for (const job of tasks.prepare('SELECT prompt, result ' + active).iterate()) {
+      found = true;
+      collect(job.prompt);
+      collect(job.result);
+    }
+    return found;
+  } finally {
+    tasks.close();
+  }
+}
+
+function activeAssetIds() {
+  const ids = new Set<string>();
+  function collect(value: unknown) {
+    for (const match of String(value ?? '').matchAll(/(?:\/assets\/|["']asset_?id["']\s*:\s*["'])([\w.-]+)/gi))
+      ids.add(match[1]);
+  }
+  for (const request of executing) collect(JSON.stringify(request.body));
+  scanActiveJobs(collect);
+  return ids;
+}
 const routes = router(gateway, read, save, health, id => pluginHost.has(id));
 let apiPort = 0;
 const pending = new Map<string, { until: number; item: any; before: any }>();
@@ -641,14 +687,33 @@ async function dispatch(action: string, a: any): Promise<any> {
       save(a.kind, entries);
       return entries;
     }
+    case 'checkTopicUpdates':
+      return checkGitHubTopicUpdates(Object.values(installed));
     case 'preview': {
-      const item = await preview(a),
-        ticket = randomUUID(),
-        before = installed[item.id]?.current || null;
+      const current = (id: string) => installed[id]?.current || products.find(p => p.id === id) || null;
+      const hinted = a.beforeId ? current(a.beforeId) : null;
+      const item = await preview(a, hinted);
+      if (hinted && hinted.id !== item.id) throw Error('预览插件标识与原插件不一致');
+      const before = hinted || current(item.id);
+      const ticket = randomUUID();
+      const { bundleFiles, changelogRange, permissionDiff, compareCommits, ...manifest } = item;
+      const summary = { ...manifest, changelogRange, permissionDiff, compareCommits };
+      const sameVersion = Boolean(before && before.version === summary.version &&
+        (!summary.commit || !before.commit || before.commit === summary.commit) &&
+        (!summary.bundleSha256 || !before.bundleSha256 || before.bundleSha256 === summary.bundleSha256));
+      if (before && !sameVersion && !summary.permissionDiff) {
+        summary.permissionDiff = diffPermissions(before.permissions, summary.permissions);
+        const range = extractChangelogRange(summary.changelog || '', before.version, summary.version);
+        if (range) summary.changelogRange = range;
+        else if (summary.kind === 'git' && before.commit && summary.commit && before.commit !== summary.commit) {
+          const commits = await fetchGitHubCompareSummary(summary.repository || summary.source || a.spec || '',
+            before.commit, summary.commit);
+          if (commits.length) summary.compareCommits = commits;
+        }
+      }
       if (pending.size >= 32) pending.delete(pending.keys().next().value!);
-      pending.set(ticket, { until: Date.now() + 600000, item, before });
-      const { bundleFiles, ...summary } = item;
-      return { ticket, item: summary, before };
+      pending.set(ticket, { until: Date.now() + 600000, item: { ...manifest, bundleFiles }, before: installed[item.id]?.current || null });
+      return { ticket, item: summary, before, sameVersion };
     }
     case 'install': {
       const t = pending.get(a.ticket);
@@ -909,6 +974,22 @@ async function dispatch(action: string, a: any): Promise<any> {
     }
     case 'fetchMediaPreview':
       return fetchMediaPreview(a);
+    case 'storageInspect':
+      return storageManager.inspect();
+    case 'storageCleanCaches':
+      return storageManager.cleanSafeCaches(a);
+    case 'storageCleanOrphans':
+      return storageManager.cleanOrphanPartitions(a);
+    case 'storageCleanAssets':
+      return storageManager.cleanAssets({
+        maxBytes: a.maxBytes, maxAgeMs: a.maxAgeMs, dryRun: a.dryRun, activeAssetIds: activeAssetIds(),
+      });
+    case 'storageMaintainDb': {
+      const hasActiveTasks = executing.size > 0 || scanActiveJobs();
+      return ['tasks.db', 'gate.sqlite'].map(name => ({
+        name, ...storageManager.maintainDatabase(name, { hasActiveTasks }),
+      }));
+    }
     case 'tasks':
     case 'taskDetail':
     case 'cancel':
@@ -927,7 +1008,11 @@ async function dispatch(action: string, a: any): Promise<any> {
 
 async function start() {
   if (process.env.PRISMGATE_DEV === '1') pluginHost.watch();
-  apiPort = await routes.listen().catch(() => 0);
+  const api = routes.createApp();
+  apiPort = await api.listen({
+    host: '127.0.0.1',
+    port: process.env.NODE_ENV === 'test' ? 0 : Number(process.env.PRISMGATE_API_PORT ?? 18998),
+  }).then(url => Number(new URL(url).port)).catch(() => 0);
   const app = Fastify({ logger: false, bodyLimit: 13 * 1024 * 1024 });
   const token = randomBytes(32).toString('hex');
   const file = path.join(home, 'runtime.json');
@@ -949,12 +1034,30 @@ async function start() {
   const port = Number(new URL(await app.listen({ host: '127.0.0.1', port: 0 })).port);
   fs.writeFileSync(file + '.tmp', JSON.stringify({ port, token, pid: process.pid }), { mode: 0o600 });
   fs.renameSync(file + '.tmp', file);
-  process.on('SIGTERM', async () => {
-    await pluginHost.close();
-    await app.close();
-    gateway.close();
-    db.close();
-    process.exit();
-  });
+  function autoMaintenance() {
+    try {
+      if (!executing.size && !scanActiveJobs()) storageManager.runAutoMaintenance();
+    } catch {
+      console.warn('自动存储维护失败');
+    }
+  }
+  const timers: NodeJS.Timeout[] = [];
+  if (process.env.NODE_ENV !== 'test') {
+    timers.push(setTimeout(autoMaintenance, 60_000).unref(), setInterval(autoMaintenance, 86_400_000).unref());
+  }
+  let closing = false;
+  async function shutdown() {
+    if (closing) return;
+    closing = true;
+    timers.forEach(clearTimeout);
+    const closed = await Promise.allSettled([app.close(), api.close()]);
+    let failed = closed.some(result => result.status === 'rejected');
+    for (const close of [() => pluginHost.close(), () => gateway.close(), () => db.close()]) {
+      try { await close(); } catch { failed = true; }
+    }
+    process.exit(failed ? 1 : 0);
+  }
+  process.on('SIGTERM', shutdown);
+  process.on('SIGINT', shutdown);
 }
 start().catch(() => process.exit(1));

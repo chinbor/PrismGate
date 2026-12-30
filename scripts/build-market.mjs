@@ -1,4 +1,5 @@
 import { readBundle, isCodeManifest, safeFile, safeSvgDataUrl, validatePermissions, validatePrerequisites } from '../desktop/src/code-bundle.ts';
+import { extractChangelogRange } from '../desktop/src/changelog.ts';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
@@ -13,9 +14,16 @@ assert(schemaVersion === 1 && Array.isArray(submissions) && submissions.length <
 assert.equal(registry.officialScope, '@prismgate');
 const files = ['package.json', 'prism-plugin.json', 'README.md'];
 const limit = 256 * 1024;
+const changelogLimit = 64 * 1024;
 const npmPin = /^((?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*)@(\d+\.\d+\.\d+)$/;
 const gitPin = /^https:\/\/github\.com\/([\w-]+\/[\w.-]+?)(?:\.git)?#([a-f0-9]{40})$/;
 const text = value => typeof value === 'string' ? value.trim() : '';
+
+function summarizeChangelog(raw) {
+  if (typeof raw !== 'string' || !raw.trim() || Buffer.byteLength(raw, 'utf8') > changelogLimit) return undefined;
+  const excerpt = extractChangelogRange(raw);
+  return excerpt || undefined;
+}
 
 async function download(url, max = limit) {
   const response = await fetch(url, { redirect: 'error', signal: AbortSignal.timeout(15000) });
@@ -42,13 +50,21 @@ async function fetchPackage({ kind, spec }) {
     assert(match && !match[1].endsWith('/.'), '需要 GitHub 仓库和 40 位提交 SHA');
     const [, repo, commit] = match;
     const base = 'https://raw.githubusercontent.com/' + repo + '/' + commit + '/';
-    const [contents, iconBuf] = await Promise.all([
+    const [contents, iconBuf, changelogBuf] = await Promise.all([
       Promise.all(files.map(async file => (await download(base + file)).toString())),
       download(base + 'icon.svg', 16384).catch(() => null),
+      download(base + 'CHANGELOG.md', changelogLimit).catch(() => null),
     ]);
     await checkBundle(contents, async name => (await download(base + name)).toString());
     const icon = safeSvgDataUrl(iconBuf?.toString('utf8'));
-    return { contents, commit, repository: 'https://github.com/' + repo, ...(icon ? { icon } : {}) };
+    const recentChangelog = summarizeChangelog(changelogBuf?.toString('utf8'));
+    return {
+      contents,
+      commit,
+      repository: 'https://github.com/' + repo,
+      ...(icon ? { icon } : {}),
+      ...(recentChangelog ? { recentChangelog } : {}),
+    };
   }
   const match = npmPin.exec(spec);
   assert(kind === 'npm' && match, '需要精确 npm 版本');
@@ -67,8 +83,16 @@ async function fetchPackage({ kind, spec }) {
   const parser = list({
     sync: true, strict: true,
     onReadEntry(entry) {
-      const file = entry.path.toLowerCase() === 'package/readme.md' ? 'README.md'
-        : entry.path.toLowerCase() === 'package/icon.svg' ? 'icon.svg'
+      const lower = entry.path.toLowerCase();
+      if (lower === 'package/changelog.md') {
+        if (entry.type !== 'File' || entry.size > changelogLimit || found.has('CHANGELOG.md')) return;
+        const chunks = [];
+        found.set('CHANGELOG.md', chunks);
+        entry.on('data', chunk => chunks.push(chunk));
+        return;
+      }
+      const file = lower === 'package/readme.md' ? 'README.md'
+        : lower === 'package/icon.svg' ? 'icon.svg'
         : entry.path.startsWith('package/') && safeFile(entry.path.slice(8)) ? entry.path.slice(8) : null;
       if (!file) return;
       assert(entry.type === 'File' && entry.size <= limit && !found.has(file), '归档文件无效或重复 ' + file);
@@ -84,7 +108,10 @@ async function fetchPackage({ kind, spec }) {
   });
   await checkBundle(contents, name => found.has(name) ? Buffer.concat(found.get(name)).toString() : undefined);
   const icon = found.has('icon.svg') ? safeSvgDataUrl(Buffer.concat(found.get('icon.svg')).toString('utf8')) : undefined;
-  return { contents, integrity, ...(icon ? { icon } : {}) };
+  const recentChangelog = found.has('CHANGELOG.md')
+    ? summarizeChangelog(Buffer.concat(found.get('CHANGELOG.md')).toString('utf8'))
+    : undefined;
+  return { contents, integrity, ...(icon ? { icon } : {}), ...(recentChangelog ? { recentChangelog } : {}) };
 }
 
 function describe(ids, [packageText, manifestText, readme], source, dir) {
@@ -122,7 +149,17 @@ function describe(ids, [packageText, manifestText, readme], source, dir) {
     capabilities, accountDriver: text(accountDriver), license: text(pkg.license), riskNote,
     ...(permissions ? { permissions } : {}),
     ...(prerequisites ? { prerequisites } : {}),
-    ...(dir ? { tier: 'official', kind: 'npm', spec, ...(source?.icon ? { icon: source.icon } : {}) } : { author, repository, ...source }),
+    ...(dir
+      ? {
+          tier: 'official',
+          kind: 'npm',
+          spec,
+          repository: registry.repository || 'https://github.com/prismgate-dev/PrismGate',
+          pluginDir: 'plugins/' + dir,
+          ...(source?.icon ? { icon: source.icon } : {}),
+          ...(source?.recentChangelog ? { recentChangelog: source.recentChangelog } : {}),
+        }
+      : { author, repository, ...source }),
   };
 }
 
@@ -134,7 +171,19 @@ export async function buildIndex(submissions) {
     .map(dir => {
       const iconUrl = new URL('plugins/' + dir + '/icon.svg', root);
       const icon = existsSync(iconUrl) ? safeSvgDataUrl(readFileSync(iconUrl, 'utf8')) : undefined;
-      return describe(ids, files.map(file => read('plugins/' + dir + '/' + file)), icon ? { icon } : null, dir);
+      const changelogUrl = new URL('plugins/' + dir + '/CHANGELOG.md', root);
+      let recentChangelog;
+      if (existsSync(changelogUrl)) {
+        const rawBuf = readFileSync(changelogUrl);
+        if (rawBuf.byteLength <= changelogLimit) {
+          recentChangelog = summarizeChangelog(rawBuf.toString('utf8'));
+        }
+      }
+      const meta = {
+        ...(icon ? { icon } : {}),
+        ...(recentChangelog ? { recentChangelog } : {}),
+      };
+      return describe(ids, files.map(file => read('plugins/' + dir + '/' + file)), Object.keys(meta).length ? meta : null, dir);
     });
   const community = [];
   for (const entry of submissions) {

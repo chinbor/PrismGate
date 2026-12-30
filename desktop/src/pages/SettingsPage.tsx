@@ -17,6 +17,55 @@ export type CacheStats = {
   profileCount: number;
 };
 
+export type StorageInspectReport = {
+  totalBytes: number;
+  partitions: Array<{
+    name: string;
+    product: string;
+    profileId: string;
+    totalBytes: number;
+    lastModified: number;
+    cacheBytes: number;
+    isOrphan: boolean;
+    isActive: boolean;
+  }>;
+  globalCachesBytes: number;
+  assets: { fileCount: number; totalBytes: number };
+  databases: Array<{
+    name: string;
+    path: string;
+    fileBytes: number;
+    walBytes: number;
+    shmBytes: number;
+    totalBytes: number;
+    pageCount: number | null;
+    freelistCount: number | null;
+    pageSize: number | null;
+    reclaimableBytes: number | null;
+  }>;
+  externalProfiles?: Array<{
+    path: string;
+    name?: string;
+    managed: boolean;
+    isActive: boolean;
+    totalBytes: number;
+    cacheBytes: number;
+  }>;
+  warnings?: string[];
+  reclaimableCacheBytes: number;
+  reclaimableOrphanBytes: number;
+};
+
+export type StorageManagerControls = {
+  report: StorageInspectReport | null;
+  busy: string;
+  onInspect: () => void;
+  onCleanCaches: () => void;
+  onCleanOrphans: () => void;
+  onCleanAssets: () => void;
+  onMaintainDb: () => void;
+};
+
 export type SettingsPageProps = {
   nav: readonly string[];
   settings: DesktopSettings;
@@ -30,6 +79,7 @@ export type SettingsPageProps = {
   loading: boolean;
   cacheStats: CacheStats | null;
   cacheBusy: boolean;
+  storage?: StorageManagerControls;
   onChangeTheme: (mode: ThemeMode) => void;
   onChangeSettings: (next: {
     refresh: number;
@@ -51,7 +101,7 @@ export type SettingsPageProps = {
 const SECTIONS = [
   { id: 'general', label: '常规与外观', hint: '主题、启动页与刷新间隔' },
   { id: 'runtime', label: '后台与启动', hint: '托盘、关闭行为与开机自启' },
-  { id: 'cache', label: '缓存与备份', hint: '本地缓存清理与安全备份' },
+  { id: 'cache', label: '存储与备份', hint: '存储空间管理、缓存与备份' },
   { id: 'diag', label: '诊断与日志', hint: '健康检查与服务日志' },
 ] as const;
 
@@ -125,6 +175,7 @@ export function SettingsPage({
   loading,
   cacheStats,
   cacheBusy,
+  storage,
   onChangeTheme,
   onChangeSettings,
   onCreateBackup,
@@ -245,6 +296,145 @@ export function SettingsPage({
           )}
           {section === 'cache' && (
             <>
+              {storage && (() => {
+                const rep = storage.report;
+                const partitions = rep?.partitions || [];
+                const partitionCacheBytes =
+                  (rep?.globalCachesBytes || 0) +
+                  partitions.reduce((sum, p) => sum + (p.cacheBytes || 0), 0);
+                const orphanPartitions = partitions.filter((p) => p.isOrphan);
+                const orphanBytes = orphanPartitions.reduce((sum, p) => sum + (p.totalBytes || 0), 0);
+                const assetsBytes = rep?.assets?.totalBytes || 0;
+                const assetsCount = rep?.assets?.fileCount || 0;
+                const databases = rep?.databases || [];
+                const dbTotalBytes = databases.reduce((sum, d) => sum + (d.totalBytes || 0), 0);
+                const dbReclaimableBytes = databases.reduce((sum, d) => sum + (d.reclaimableBytes || 0), 0);
+                const safeReclaimableBytes =
+                  (rep?.reclaimableCacheBytes || 0) +
+                  (rep?.reclaimableOrphanBytes || 0) +
+                  dbReclaimableBytes;
+                const isBusy = Boolean(storage.busy);
+                return (
+                  <Panel>
+                    <div className="r split wrap mb-3">
+                      <div>
+                        <div className="panel-title">存储空间管理</div>
+                        <small>
+                          查看账号分区缓存、孤儿分区、生成资产与数据库占用，所有安全清理均保留全部账号登录态与凭据。
+                        </small>
+                      </div>
+                      <Button
+                        size="sm"
+                        loading={storage.busy === 'inspect'}
+                        disabled={loading || isBusy}
+                        onClick={storage.onInspect}
+                      >
+                        刷新统计
+                      </Button>
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 mb-3">
+                      <div className="stat-card">
+                        <small>总占用体积</small>
+                        <b>{rep ? formatBytes(rep.totalBytes) : '—'}</b>
+                        <span className="text-[11px] text-muted inline-flex items-center gap-1">
+                          {rep ? (
+                            `${partitions.length} 个分区 · ${databases.length} 个数据库`
+                          ) : (
+                            <>
+                              <Spinner size={11} /> 点击「刷新统计」或等待加载
+                            </>
+                          )}
+                        </span>
+                      </div>
+                      <div className="stat-card">
+                        <small>预计可安全释放</small>
+                        <b className="text-accent-bright">{rep ? formatBytes(safeReclaimableBytes) : '—'}</b>
+                        <span className="text-[11px] text-muted">
+                          含可清理缓存、已停用孤儿分区与数据库空闲页
+                        </span>
+                      </div>
+                    </div>
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 mb-3">
+                      <div className="rounded-control border border-edge bg-base/60 p-2.5">
+                        <small className="block text-[11px] text-muted">账号分区缓存</small>
+                        <div className="text-sm font-semibold text-ink mt-0.5">
+                          {rep ? formatBytes(partitionCacheBytes) : '—'}
+                        </div>
+                        <small className="text-[11px] text-muted">
+                          {rep ? `可释放 ${formatBytes(rep.reclaimableCacheBytes)}` : '—'}
+                        </small>
+                      </div>
+                      <div className="rounded-control border border-edge bg-base/60 p-2.5">
+                        <small className="block text-[11px] text-muted">孤儿分区</small>
+                        <div className="text-sm font-semibold text-ink mt-0.5">
+                          {rep ? formatBytes(orphanBytes) : '—'}
+                        </div>
+                        <small className="text-[11px] text-muted">
+                          {rep ? `${orphanPartitions.length} 个未登记分区` : '—'}
+                        </small>
+                      </div>
+                      <div className="rounded-control border border-edge bg-base/60 p-2.5">
+                        <small className="block text-[11px] text-muted">生成资产</small>
+                        <div className="text-sm font-semibold text-ink mt-0.5">
+                          {rep ? formatBytes(assetsBytes) : '—'}
+                        </div>
+                        <small className="text-[11px] text-muted">
+                          {rep ? `${assetsCount} 个本地文件` : '—'}
+                        </small>
+                      </div>
+                      <div className="rounded-control border border-edge bg-base/60 p-2.5">
+                        <small className="block text-[11px] text-muted">数据库</small>
+                        <div className="text-sm font-semibold text-ink mt-0.5">
+                          {rep ? formatBytes(dbTotalBytes) : '—'}
+                        </div>
+                        <small className="text-[11px] text-muted">
+                          {rep ? `可压缩 ${formatBytes(dbReclaimableBytes)}` : '—'}
+                        </small>
+                      </div>
+                    </div>
+                    {Array.isArray(rep?.warnings) && rep.warnings.length > 0 && (
+                      <div className="mb-3 rounded-control border border-warning/30 bg-warning/10 px-3 py-2 text-xs text-warning">
+                        {rep.warnings.join('；')}
+                      </div>
+                    )}
+                    <div className="r wrap gap-2">
+                      <Button
+                        size="sm"
+                        variant="primary"
+                        loading={storage.busy === 'caches'}
+                        disabled={loading || isBusy}
+                        onClick={storage.onCleanCaches}
+                      >
+                        一键安全清缓存（保留登录态）
+                      </Button>
+                      <Button
+                        size="sm"
+                        loading={storage.busy === 'orphans'}
+                        disabled={loading || isBusy}
+                        onClick={storage.onCleanOrphans}
+                      >
+                        清理孤儿分区
+                      </Button>
+                      <Button
+                        size="sm"
+                        loading={storage.busy === 'assets'}
+                        disabled={loading || isBusy}
+                        onClick={storage.onCleanAssets}
+                      >
+                        清理过期资产
+                      </Button>
+                      <Button
+                        size="sm"
+                        loading={storage.busy === 'db'}
+                        disabled={loading || isBusy}
+                        onClick={storage.onMaintainDb}
+                      >
+                        优化数据库
+                      </Button>
+                    </div>
+                  </Panel>
+                );
+              })()}
               <Panel>
                 <div className="r split wrap mb-3">
                   <div>

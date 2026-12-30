@@ -5,6 +5,7 @@ import { createInterface } from 'node:readline';
 import { createHash, randomUUID } from 'node:crypto';
 import { bundleDigest, safeFile, isCodeManifest } from './code-bundle.js';
 import { products, providerDirs, inspectProvider } from './packages.js';
+import type { AccountScheduler } from './account-scheduler.js';
 
 type Options = {
   pluginsRoot: string;
@@ -41,6 +42,8 @@ class PluginProcess {
   private shared: boolean;
   private models: string[] = [];
   private serial = 0;
+  private consecutiveTimeouts = 0;
+  private timedOut = new Set<number>();
   private jobs = new Map<number, Job>();
   private child: ChildProcessWithoutNullStreams;
   private draining = false;
@@ -115,13 +118,15 @@ class PluginProcess {
           return;
         }
         const job = this.jobs.get(msg.id);
+        // 已超时的请求可能迟到。其他未知 ID 仍按协议错误处理。
+        if (!job && this.timedOut.delete(msg.id)) return;
         if (!job) throw Error();
+        this.consecutiveTimeouts = 0;
         clearTimeout(job.timer);
         this.jobs.delete(msg.id);
         if (msg.error) job.reject(Error(msg.error.message || '插件调用失败'));
         else job.resolve(msg.result);
-        if (this.draining && !this.jobs.size) this.close();
-        else if (!this.jobs.size) this.idle = setTimeout(() => this.close(), 120000).unref();
+        this.onSettled();
       } catch {
         this.close();
       }
@@ -154,6 +159,11 @@ class PluginProcess {
         this.power = !!info.power;
       },
     );
+  }
+  private onSettled() {
+    if (this.jobs.size) return;
+    if (this.draining) this.close();
+    else this.idle = setTimeout(() => this.close(), 120000).unref();
   }
   private send(frame: object) {
     this.child.stdin.write(JSON.stringify({ jsonrpc: '2.0', ...frame }) + '\n');
@@ -215,8 +225,11 @@ class PluginProcess {
       const id = ++this.serial;
       const timer = setTimeout(
         () => {
+          if (!this.jobs.delete(id)) return;
+          this.timedOut.add(id);
           reject(Error('插件响应超时，请先确认任务状态'));
-          this.close();
+          if (++this.consecutiveTimeouts >= 3) this.close();
+          else this.onSettled();
         },
         action === 'discoverModels' ||
           action === 'initialize' ||
@@ -256,6 +269,7 @@ class PluginProcess {
 }
 
 export class PluginHost {
+  scheduler?: AccountScheduler;
   private loaded = new Map<string, PluginProcess>();
   private processes = new Set<PluginProcess>();
   private loading = new Map<string, Promise<PluginProcess>>();
@@ -450,7 +464,39 @@ export class PluginHost {
   }
   async callPlugin(id: string, action: string, args: Record<string, unknown> = {}) {
     if (!allowed.has(action)) throw Error('无效插件操作');
-    return (await this.loadOne(id)).invoke(action, args);
+    const invoke = async () => (await this.loadOne(id)).invoke(action, args);
+    if (this.scheduler && ['accounts', 'models', 'refreshModels'].includes(action)) {
+      const scheduler = this.scheduler;
+      const paused = (this.opts.read('ext-accounts/' + id) ?? []).flatMap((a: any) => {
+        const state = scheduler.snapshot(id, a.id);
+        return state.state === 'active' && !state.busy ? [] : [a.id];
+      });
+      const result = await (await this.loadOne(id)).invoke(action, { ...args, pausedAccountIds: paused });
+      if (action !== 'accounts' || !Array.isArray(result)) return result;
+      return result.map(account => {
+        const { state, busy, retryAfterMs } = scheduler.snapshot(id, account.id);
+        return { ...account, runtimeState: state, busy, retryAfterMs };
+      });
+    }
+    if (!this.scheduler || !args.profileId ||
+        !['externalLogin', 'externalKeepalive', 'syncWebAccount', 'sync'].includes(action)) return invoke();
+    const account = () => this.opts.read('ext-accounts/' + id)?.find((a: any) => a.profileId === args.profileId);
+    const old = account();
+    const scheduler = this.scheduler;
+    if (action === 'sync') {
+      if (old && (args.failure === 'verification' || args.failure === 'expired'))
+        scheduler.block(id, old.id, args.failure);
+      return invoke();
+    }
+    const manual = action === 'externalLogin' || !!args.interactive || !!args.manual;
+    return scheduler.singleFlight(id, old?.id ?? String(args.profileId), async () => {
+      const result = await invoke();
+      const current = account();
+      if (current && manual && result?.ok) scheduler.recover(id, current.id);
+      if (current && (result?.failure === 'verification' || result?.failure === 'expired'))
+        scheduler.block(id, current.id, result.failure);
+      return result;
+    }, manual);
   }
   async powerAll(op: 'start' | 'stop') {
     for (const { id, adapter } of this.providers()) {
