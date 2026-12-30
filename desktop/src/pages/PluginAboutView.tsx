@@ -1,0 +1,315 @@
+import React, { useState } from 'react';
+import { Badge, Button, Panel, Tag } from '../components.js';
+import { MarkdownView } from './MarkdownView.js';
+
+const driverLabel = (driver?: string) => {
+  switch (driver) {
+    case 'web':
+      return '网页登录';
+    case 'web+api-key':
+      return '网页订阅 + API Key';
+    case 'api-key':
+      return 'API Key';
+    case 'none':
+      return '无需账号';
+    default:
+      return driver || '内置驱动';
+  }
+};
+
+export function PluginAboutView({
+  target,
+  pack,
+  ext,
+  serviceState,
+  logo,
+  tr,
+  rows,
+  renderProfileGuide,
+  onOpenUrl,
+  onRevealFile,
+  onCopy,
+  onAction,
+}: {
+  target: any;
+  pack: any;
+  ext: any;
+  serviceState: any;
+  logo: React.ReactNode;
+  tr: (key: string) => string;
+  rows: any[];
+  renderProfileGuide: (guide: any) => React.ReactNode;
+  onOpenUrl: (url: string) => void;
+  onRevealFile: (filePath: string) => void;
+  onCopy: (text: string, label?: string) => void;
+  onAction: {
+    toggle?: () => void;
+    reload?: () => void;
+    rollback?: () => void;
+    uninstall?: () => void;
+    power?: () => void;
+    manageAuth?: () => void;
+  };
+}) {
+  const [noticesOpen, setNoticesOpen] = useState(false);
+  const [changelogOpen, setChangelogOpen] = useState(false);
+  const [digestOpen, setDigestOpen] = useState(false);
+
+  const summary = pack.summary || pack.usage?.summary || serviceState?.usage?.summary || '';
+  const notices: string[] = Array.isArray(pack.notices) && pack.notices.length
+    ? pack.notices
+    : pack.usage?.note
+      ? [pack.usage.note]
+      : serviceState?.usage?.note
+        ? [serviceState.usage.note]
+        : [];
+  const legacySteps: string[] =
+    !pack.readme && Array.isArray(pack.usage?.steps)
+      ? pack.usage.steps
+      : !pack.readme && Array.isArray(serviceState?.usage?.steps)
+        ? serviceState.usage.steps
+        : [];
+  const guides: any[] = Array.isArray(serviceState?.guides) ? serviceState.guides : [];
+
+  const npmUrl =
+    pack.kind === 'npm' && pack.packageName
+      ? `https://www.npmjs.com/package/${pack.packageName}`
+      : undefined;
+  const sourceUrl =
+    pack.repository ||
+    (pack.kind === 'git' && typeof pack.source === 'string' && pack.source.startsWith('https://')
+      ? pack.source.split('#')[0]
+      : undefined) ||
+    pack.homepage;
+
+  const accountReady = Number(serviceState?.account?.ready || 0);
+  const statusGood = ext ? Boolean(ext.enabled) : Boolean(serviceState?.running);
+  const statusText = ext
+    ? ext.enabled
+      ? '已启用'
+      : '已停用'
+    : !serviceState
+      ? '未连接'
+      : serviceState.running
+        ? accountReady > 0
+          ? '已登录'
+          : '运行中'
+        : '未登录';
+
+  return (
+    <div className="pad space-y-4">
+      <Panel>
+        {/* 顶部标题区（参考 Magpie 插件详情头部） */}
+        <div className="r split wrap gap-3">
+          <div className="r gap-3 min-w-0">
+            {logo}
+            <div className="min-w-0">
+              <div className="r wrap gap-2">
+                <b className="text-[15px] font-semibold text-ink">{pack.name || target.name}</b>
+                {pack.riskNote && (
+                  <span className="inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-[11px] font-medium text-warning bg-warning/10 border border-warning/25">
+                    <span className="w-1.5 h-1.5 rounded-full bg-warning" />
+                    {pack.riskNote}
+                  </span>
+                )}
+              </div>
+              <small className="block truncate mt-0.5">
+                {pack.family || 'PrismGate'} · {pack.packageName}
+              </small>
+            </div>
+          </div>
+          <Badge good={statusGood} value={statusText} />
+        </div>
+
+        {/* 简介摘要 */}
+        {summary && (
+          <p className="mt-3.5 text-[13px] font-medium text-ink/95 leading-relaxed">{summary}</p>
+        )}
+
+        {/* 值得留意折叠区 */}
+        {notices.length > 0 && (
+          <div className="mt-3">
+            <button
+              type="button"
+              className="inline-flex items-center gap-1.5 text-xs text-soft hover:text-ink transition-colors"
+              onClick={() => setNoticesOpen((v) => !v)}
+            >
+              <span>值得留意（{notices.length}）</span>
+              <span className="text-[10px]">{noticesOpen ? '▲' : '▼'}</span>
+            </button>
+            {noticesOpen && (
+              <ul className="mt-2 pl-5 list-disc space-y-1.5 rounded-control border border-edge bg-base/60 p-3 text-xs text-soft leading-relaxed">
+                {notices.map((n, idx) => (
+                  <li key={idx}>{n}</li>
+                ))}
+              </ul>
+            )}
+          </div>
+        )}
+
+        {/* 元信息网格（版本 / 许可证 / 来源 / 登录方式 / 支持能力） */}
+        <div className="mt-4 rounded-panel border border-edge bg-base/45 p-3 grid grid-cols-2 sm:grid-cols-4 gap-3">
+          <div>
+            <small className="block text-[11px] text-muted">版本</small>
+            <span className="text-xs font-mono text-ink mt-0.5 block">v{pack.version}</span>
+          </div>
+          <div>
+            <small className="block text-[11px] text-muted">许可证</small>
+            <span className="text-xs text-ink mt-0.5 block">{pack.license || 'MIT'}</span>
+          </div>
+          <div>
+            <small className="block text-[11px] text-muted">安装来源</small>
+            <span className="text-xs text-ink mt-0.5 block truncate">
+              {pack.local ? '本地压缩包' : pack.source || '内置核心插件'}
+            </span>
+          </div>
+          <div>
+            <small className="block text-[11px] text-muted">登录方式</small>
+            <span className="text-xs text-ink mt-0.5 block">{driverLabel(pack.accountDriver)}</span>
+          </div>
+          <div className="col-span-2 sm:col-span-4 pt-2 border-t border-edge/70 flex items-center justify-between flex-wrap gap-2">
+            <div className="r wrap gap-1.5">
+              <small className="text-[11px] text-muted mr-1">支持能力</small>
+              {(pack.capabilities || []).map((c: string) => (
+                <Tag key={c}>{tr(c)}</Tag>
+              ))}
+            </div>
+            <button
+              type="button"
+              className="text-[11px] text-muted hover:text-ink transition-colors"
+              onClick={() => setDigestOpen((v) => !v)}
+            >
+              {digestOpen ? '收起清单校验 ▲' : '查看清单校验 ▼'}
+            </button>
+          </div>
+          {digestOpen && (
+            <div className="col-span-2 sm:col-span-4 pt-2 border-t border-edge/70 space-y-2">
+              {pack.runtime?.baseUrl && (
+                <div>
+                  <small className="block text-[11px] text-muted">上游运行时地址</small>
+                  <div className="code-bar mt-1">
+                    <code className="fill">{pack.runtime.baseUrl}</code>
+                  </div>
+                </div>
+              )}
+              <div>
+                <small className="block text-[11px] text-muted">清单摘要（SHA-256）</small>
+                <div className="code-bar mt-1">
+                  <code className="fill">{pack.sha256}</code>
+                  <Button size="sm" variant="ghost" onClick={() => onCopy(pack.sha256, '摘要已复制')}>
+                    复制
+                  </Button>
+                </div>
+              </div>
+            </div>
+          )}
+        </div>
+
+        {/* 快捷链接与扩展管理操作栏（内置插件的启停已固定在页头，此处不再重复） */}
+        {(npmUrl || sourceUrl || ext || pack.accountDriver === 'none') && (
+          <div className="r wrap gap-2 mt-3.5">
+            {npmUrl && (
+              <Button size="sm" onClick={() => onOpenUrl(npmUrl)}>
+                npm ↗
+              </Button>
+            )}
+            {sourceUrl && (
+              <Button size="sm" onClick={() => onOpenUrl(sourceUrl)}>
+                源码 ↗
+              </Button>
+            )}
+            {ext ? (
+              <>
+                <Button size="sm" onClick={onAction.toggle}>
+                  {ext.enabled ? '停用' : '启用'}
+                </Button>
+                <Button size="sm" onClick={onAction.reload}>
+                  重新加载
+                </Button>
+                {ext.previous && (
+                  <Button size="sm" onClick={onAction.rollback}>
+                    回滚
+                  </Button>
+                )}
+                <span className="fill" />
+                <Button size="sm" variant="danger" onClick={onAction.uninstall}>
+                  卸载
+                </Button>
+              </>
+            ) : pack.accountDriver === 'none' ? (
+              <Button size="sm" onClick={onAction.manageAuth}>
+                管理授权
+              </Button>
+            ) : null}
+          </div>
+        )}
+
+        {/* 可折叠更新日志（当插件附带 CHANGELOG.md 时展示） */}
+        {pack.changelog && (
+          <div className="mt-4 pt-3 border-t border-edge">
+            <button
+              type="button"
+              className="inline-flex items-center gap-1.5 text-xs font-medium text-soft hover:text-ink transition-colors"
+              onClick={() => setChangelogOpen((v) => !v)}
+            >
+              <span>更新日志</span>
+              <span className="text-[10px]">{changelogOpen ? '▲' : '▼'}</span>
+            </button>
+            {changelogOpen && (
+              <div className="mt-2 max-h-60 overflow-y-auto rounded-control border border-edge bg-base/55 p-3">
+                <MarkdownView content={pack.changelog} onOpenUrl={onOpenUrl} onCopy={onCopy} />
+              </div>
+            )}
+          </div>
+        )}
+      </Panel>
+
+      {/* 插件动态交互指引（如 Colab A100 Notebook / 本地脚本定位） */}
+      {guides.map((g: any) => (
+        <Panel key={g.id}>
+          <div className="text-sm font-medium text-ink">{g.title}</div>
+          <p className="mt-1 text-xs text-soft leading-relaxed">{g.description}</p>
+          <div className="r gap-2 mt-2.5 wrap">
+            {g.profileScoped ? (
+              renderProfileGuide(g)
+            ) : (
+              g.url && (
+                <Button size="sm" variant="primary" onClick={() => onOpenUrl(g.url)}>
+                  {g.urlLabel || '在网页中打开'}
+                </Button>
+              )
+            )}
+            {g.localFile && (
+              <Button size="sm" onClick={() => onRevealFile(g.localFile)}>
+                {g.localLabel || '定位本地文件'}
+              </Button>
+            )}
+          </div>
+        </Panel>
+      ))}
+
+      {/* README.md 正文（旧插件无 README 时自动兼容展示 usage.steps） */}
+      {pack.readme ? (
+        <Panel>
+          <MarkdownView content={pack.readme} onOpenUrl={onOpenUrl} onCopy={onCopy} />
+        </Panel>
+      ) : legacySteps.length > 0 ? (
+        <Panel>
+          <div className="text-xs font-semibold text-ink mb-2">使用步骤</div>
+          <ol className="pl-5 list-decimal space-y-1.5 text-xs text-soft leading-relaxed">
+            {legacySteps.map((step, i) => (
+              <li key={i}>{step}</li>
+            ))}
+          </ol>
+        </Panel>
+      ) : null}
+
+      {/* 第三方扩展底部安全提示 */}
+      {ext && (
+        <div className="px-1 text-[11px] text-muted">
+          插件是第三方代码：由它执行请求或接入外部服务，请仅安装来自可信来源的扩展。
+        </div>
+      )}
+    </div>
+  );
+}

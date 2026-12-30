@@ -4,14 +4,14 @@
     "name": "AIStudio2API",
     "desc": "Google AI Studio 网关",
     "port": 2048,
-    "folder": "gateways\\AIStudio2API",
+    "folder": "plugins\\aistudio\\runtime",
     "admin_url": "http://127.0.0.1:2048/",
-    "start_target": "gateways\\AIStudio2API\\启动网关.ps1",
-    "stop_target": "gateways\\AIStudio2API\\停止网关.ps1",
+    "start_target": "plugins\\aistudio\\runtime\\启动网关.ps1",
+    "stop_target": "plugins\\aistudio\\runtime\\停止网关.ps1",
     "shortcut_name": "AIStudio2API.lnk",
     "log_files": [
-      "gateways\\AIStudio2API\\service.stderr.log",
-      "gateways\\AIStudio2API\\service.stdout.log"
+      "plugins\\aistudio\\runtime\\service.stderr.log",
+      "plugins\\aistudio\\runtime\\service.stdout.log"
     ],
     "default_test_model": "gemini-3.5-flash-lite"
   },
@@ -20,14 +20,14 @@
     "name": "Gemini2API",
     "desc": "Gemini Web 网页网关",
     "port": 8007,
-    "folder": "gateways\\Gemini2API",
+    "folder": "plugins\\gemini\\runtime",
     "admin_url": "http://127.0.0.1:8007/",
-    "start_target": "gateways\\Gemini2API\\启动网关.ps1",
-    "stop_target": "gateways\\Gemini2API\\停止网关.ps1",
+    "start_target": "plugins\\gemini\\runtime\\启动网关.ps1",
+    "stop_target": "plugins\\gemini\\runtime\\停止网关.ps1",
     "shortcut_name": "Gemini2API.lnk",
     "log_files": [
-      "gateways\\Gemini2API\\service.stderr.log",
-      "gateways\\Gemini2API\\service.stdout.log"
+      "plugins\\gemini\\runtime\\service.stderr.log",
+      "plugins\\gemini\\runtime\\service.stdout.log"
     ],
     "default_test_model": "gemini-3.5-flash-lite"
   },
@@ -36,14 +36,14 @@
     "name": "FlowMusic2API",
     "desc": "Flow Music (Lyria) 音乐网关",
     "port": 8008,
-    "folder": "gateways\\FlowMusic2API",
+    "folder": "plugins\\flowmusic\\runtime",
     "admin_url": "http://127.0.0.1:8008/manage",
-    "start_target": "gateways\\FlowMusic2API\\启动网关.ps1",
-    "stop_target": "gateways\\FlowMusic2API\\停止网关.ps1",
+    "start_target": "plugins\\flowmusic\\runtime\\启动网关.ps1",
+    "stop_target": "plugins\\flowmusic\\runtime\\停止网关.ps1",
     "shortcut_name": "FlowMusic2API.lnk",
     "log_files": [
-      "gateways\\FlowMusic2API\\service.stderr.log",
-      "gateways\\FlowMusic2API\\service.stdout.log"
+      "plugins\\flowmusic\\runtime\\service.stderr.log",
+      "plugins\\flowmusic\\runtime\\service.stdout.log"
     ],
     "default_test_model": "lyria"
   },
@@ -52,15 +52,15 @@
     "name": "Flow2API",
     "desc": "Google Flow 生图/视频网关",
     "port": 8009,
-    "folder": "gateways\\Flow2API",
+    "folder": "plugins\\flow\\runtime",
     "admin_url": "http://127.0.0.1:8009/manage",
-    "start_target": "gateways\\Flow2API\\启动网关.ps1",
-    "stop_target": "gateways\\Flow2API\\停止网关.ps1",
+    "start_target": "plugins\\flow\\runtime\\启动网关.ps1",
+    "stop_target": "plugins\\flow\\runtime\\停止网关.ps1",
     "shortcut_name": "Flow2API.lnk",
     "log_files": [
-      "gateways\\Flow2API\\service.stderr.log",
-      "gateways\\Flow2API\\service.stdout.log",
-      "gateways\\Flow2API\\logs.txt"
+      "plugins\\flow\\runtime\\service.stderr.log",
+      "plugins\\flow\\runtime\\service.stdout.log",
+      "plugins\\flow\\runtime\\logs.txt"
     ],
     "default_test_model": "gemini-3.1-flash-image"
   },
@@ -69,14 +69,14 @@
     "name": "Vids2API",
     "desc": "Google Vids 免打码生图/视频/TTS网关",
     "port": 8687,
-    "folder": "gateways\\Vids2API",
+    "folder": "plugins\\vids\\runtime",
     "admin_url": "http://127.0.0.1:8687/manage",
-    "start_target": "gateways\\Vids2API\\启动网关.ps1",
-    "stop_target": "gateways\\Vids2API\\停止网关.ps1",
+    "start_target": "plugins\\vids\\runtime\\启动网关.ps1",
+    "stop_target": "plugins\\vids\\runtime\\停止网关.ps1",
     "shortcut_name": "Vids2API.lnk",
     "log_files": [
-      "gateways\\Vids2API\\service.stderr.log",
-      "gateways\\Vids2API\\service.stdout.log"
+      "plugins\\vids\\runtime\\service.stderr.log",
+      "plugins\\vids\\runtime\\service.stdout.log"
     ],
     "default_test_model": "vids-image"
   },
@@ -85,12 +85,12 @@
     "name": "Muse2API",
     "desc": "Muse AI 生图/视频/对话网关",
     "port": 18610,
-    "folder": "gateways\\muse2api",
+    "folder": "plugins\\muse\\runtime",
     "admin_url": "http://127.0.0.1:18610/",
-    "start_target": "gateways\\muse2api\\启动网关.ps1",
-    "stop_target": "gateways\\muse2api\\停止网关.ps1",
+    "start_target": "plugins\\muse\\runtime\\启动网关.ps1",
+    "stop_target": "plugins\\muse\\runtime\\停止网关.ps1",
     "shortcut_name": "Muse2API.lnk",
-    "log_glob": "gateways\\muse2api\\data\\logs\\*.log",
+    "log_glob": "plugins\\muse\\runtime\\data\\logs\\*.log",
     "default_test_model": "muse-image"
   },
   {
@@ -98,14 +98,14 @@
     "name": "Grok2API",
     "desc": "Grok Web/Build/Console 独立账号网关",
     "port": 8010,
-    "folder": "gateways\\Grok2API",
+    "folder": "plugins\\grok\\runtime",
     "admin_url": "http://127.0.0.1:8010/",
-    "start_target": "gateways\\Grok2API\\启动网关.ps1",
-    "stop_target": "gateways\\Grok2API\\停止网关.ps1",
+    "start_target": "plugins\\grok\\runtime\\启动网关.ps1",
+    "stop_target": "plugins\\grok\\runtime\\停止网关.ps1",
     "shortcut_name": "Grok2API.lnk",
     "log_files": [
-      "gateways\\Grok2API\\data\\server.log",
-      "gateways\\Grok2API\\data\\error.log"
+      "plugins\\grok\\runtime\\data\\server.log",
+      "plugins\\grok\\runtime\\data\\error.log"
     ],
     "default_test_model": "Web/grok-chat-fast"
   }

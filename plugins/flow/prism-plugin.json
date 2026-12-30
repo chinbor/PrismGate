@@ -1,0 +1,20 @@
+{
+  "id": "flow",
+  "version": "1.0.0",
+  "protocolVersion": 1,
+  "name": "Flow",
+  "family": "Google",
+  "service": "flow2api",
+  "summary": "使用 Google Flow 生成高质量图片与 Veo 3.1 视频，支持多参考图缓存复用及视频续写。",
+  "notices": [
+    "新账号首次登录时需在 Flow 网页完成引导并进入项目，否则无法自动创建/绑定工作区。",
+    "积分余额和刷新时间来自 Flow 的用量查询，余额无法说明单次任务的精确消耗或额外费用。"
+  ],
+  "accountDriver": "web",
+  "adapter": "flow",
+  "capabilities": [
+    "image",
+    "video"
+  ],
+  "entry": "index.mjs"
+}

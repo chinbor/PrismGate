@@ -1,0 +1,32 @@
+{
+  "name": "@prismgate/plugin-sdk",
+  "version": "1.0.0",
+  "type": "module",
+  "main": "./index.mjs",
+  "types": "./index.d.ts",
+  "exports": {
+    "./instantiate": "./instantiate.mjs",
+    ".": {
+      "types": "./index.d.ts",
+      "import": "./index.mjs"
+    }
+  },
+  "files": [
+    "index.mjs",
+    "instantiate.mjs",
+    "index.d.ts",
+    "cli.mjs",
+    "check.mjs",
+    "host.mjs",
+    "provider.mjs",
+    "web-provider.mjs",
+    "worker.mjs"
+  ],
+  "scripts": { "test": "node --test provider-test.mjs" },
+  "bin": {
+    "prismgate": "./cli.mjs"
+  },
+  "engines": {
+    "node": ">=24"
+  }
+}

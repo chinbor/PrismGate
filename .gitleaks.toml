@@ -5,6 +5,38 @@ useDefault = true
 
 [[allowlists]]
 description = "False positive: DOM element ID 'btnToggleV1Key' in ui/app.js"
+condition = "AND"
 commits = ["35303f0c6c053eef02333219b8964cb4a1088e1c"]
 paths = ['''^ui/app\.js$''']
 regexes = ['''btnToggleV1Key''']
+
+[[allowlists]]
+description = "Public frontend Google reCAPTCHA Enterprise site key in Flow plugin"
+condition = "AND"
+paths = ['''^plugins/flow/index\.mjs$''']
+regexes = ['''6LdsFiUsAAAAAIjVDZcuLhaHiDn5nnHVXVRQGeMV''']
+
+[[allowlists]]
+description = "Public frontend Google BotGuard WAA request identifier in AI Studio plugin"
+condition = "AND"
+paths = ['''^plugins/aistudio/index\.mjs$''']
+regexes = ['''lmnUSbltwc5ULv48iKLX''']
+
+[[allowlists]]
+description = "Public frontend Supabase publishable anon JWT in Flow Music plugin"
+condition = "AND"
+paths = ['''^plugins/flowmusic/index\.mjs$''']
+regexes = ['''eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9\.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImVkbmpjY3FjbWJ4ZWF4YmlkaW5yIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NzE1NjEwNjQsImV4cCI6MjA4NzEzNzA2NH0\.XCXSuL7Th1xHecfRrP0vAOFmKwJxwBqVFLu06SxtVzg''']
+
+[[allowlists]]
+description = "Fake demo API keys in unit test fixtures"
+condition = "AND"
+paths = ['''^tests/unit/plugins-protocol\.test\.mjs$''']
+regexes = ['''AIzaSyDemoKey(?:Alpha|Bravo)12345678901234567890[12]''']
+
+[[allowlists]]
+description = "Documentation curl placeholder YOUR_V1_API_KEY in historical docs/legacy-console.md"
+condition = "AND"
+commits = ["37c5e14651f589669c49a579129e576d7e69e770"]
+paths = ['''^docs/legacy-console\.md$''']
+regexes = ['''YOUR_V1_API_KEY''']

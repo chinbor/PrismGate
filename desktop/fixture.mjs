@@ -1,0 +1,24 @@
+import { existsSync } from 'node:fs';
+import { join } from 'node:path';
+
+export function respond({ id, service }, action, plugin) {
+  const accounts = id === 'flow' ? [] : [{ id: 'fixture', label: 'test', enabled: true, status: 'ok' }];
+  if (action === 'accounts') return accounts;
+  if (action === 'status')
+    return {
+      webUrl: plugin.webAuthConfig?.().webUrl || 'https://example.invalid/',
+      id: service,
+      running:
+        id === 'flow' || (id === 'vids' && !existsSync(join(process.env.PRISMGATE_NEXT_HOME, 'offline'))),
+      account: {
+        total: accounts.length,
+        ready: accounts.length,
+        state: accounts.length ? 'ok' : 'missing',
+        summary: accounts.length ? '1/1 可用' : '未登录',
+      },
+      guides: plugin.guides(),
+    };
+  if (action === 'testModel') return { ok: true, text: '测试响应', images: [], videos: [], audios: [] };
+  if (action === 'models' && id !== 'colab')
+    return [{ id: id === 'flow' ? 'fixture'.repeat(30) : 'vid', category: 'video' }];
+}

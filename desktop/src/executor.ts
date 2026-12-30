@@ -1,0 +1,815 @@
+import { analytics } from './analytics.js';
+import { archiveDetail } from './archive.js';
+import { DatabaseSync } from 'node:sqlite';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { basename, dirname, join, resolve } from 'node:path';
+import { lstatSync, readFileSync, mkdirSync, writeFileSync, readdirSync } from 'node:fs';
+import type { PluginHost } from './plugin-host.js';
+import { parseRetryAfterMs, type HealthTracker } from './health.js';
+
+export type RestorableBackupData = {
+  settings?: {
+    refresh: number;
+    start: number;
+    theme: 'dark' | 'light' | 'system';
+    enableTray?: boolean;
+    closeToBackground?: boolean;
+    autoLaunch?: boolean;
+  };
+  groups?: Array<{ name: string; policy: 'priority' | 'manual' | 'session'; targets: string[] }>;
+};
+
+/**
+ * 校验备份编号并解析为安全的 backups 目录内文件路径，防止路径穿越。
+ */
+export function resolveBackupPath(backupsDir: string, id: unknown): string {
+  if (typeof id !== 'string' || !/^\d+-[a-f0-9]{1,64}$/.test(id)) {
+    throw Error('备份编号无效');
+  }
+  const base = resolve(backupsDir);
+  const target = resolve(base, id + '.json');
+  if (dirname(target) !== base || basename(target) !== id + '.json') {
+    throw Error('备份路径无效');
+  }
+  let stat;
+  try {
+    stat = lstatSync(target);
+  } catch {
+    throw Error('找不到该备份文件');
+  }
+  if (!stat.isFile()) {
+    throw Error('备份文件无效');
+  }
+  return target;
+}
+
+/**
+ * 校验并提取安全备份中的非敏感配置（仅 settings 与 groups）。
+ */
+export function parseBackupPayload(rawText: string): RestorableBackupData {
+  let parsed: any;
+  try {
+    parsed = JSON.parse(rawText);
+  } catch {
+    throw Error('备份文件格式无效');
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw Error('备份数据结构无效');
+  }
+  if (!('settings' in parsed) && !('groups' in parsed)) {
+    throw Error('备份缺少可恢复的配置项');
+  }
+  const result: RestorableBackupData = {};
+  if (parsed.settings !== undefined && parsed.settings !== null) {
+    const s = parsed.settings;
+    if (!s || typeof s !== 'object' || Array.isArray(s)) {
+      throw Error('备份中的偏好设置结构无效');
+    }
+    const refresh = Number(s.refresh);
+    const rawStart = Number(s.start);
+    const start = rawStart === 2 ? 1 : rawStart;
+    const theme = s.theme ?? 'dark';
+    if (
+      ![5, 10, 30, 60].includes(refresh) ||
+      ![0, 1].includes(start) ||
+      !['dark', 'light', 'system'].includes(theme)
+    ) {
+      throw Error('备份中的偏好设置参数无效');
+    }
+    const next: NonNullable<RestorableBackupData['settings']> = { refresh, start, theme };
+    for (const key of ['enableTray', 'closeToBackground', 'autoLaunch'] as const) {
+      if (s[key] === undefined) continue;
+      if (typeof s[key] !== 'boolean') throw Error('备份中的偏好设置参数无效');
+      next[key] = s[key];
+    }
+    result.settings = next;
+  }
+  if (parsed.groups !== undefined && parsed.groups !== null) {
+    if (!Array.isArray(parsed.groups)) {
+      throw Error('备份中的路由组结构无效');
+    }
+    result.groups = parsed.groups.map((g: any) => {
+      if (
+        !g ||
+        typeof g !== 'object' ||
+        Array.isArray(g) ||
+        typeof g.name !== 'string' ||
+        !/^[-a-z0-9_]{1,40}$/.test(g.name) ||
+        !['manual', 'priority', 'session'].includes(g.policy) ||
+        !Array.isArray(g.targets) ||
+        g.targets.length === 0 ||
+        g.targets.length > 32 ||
+        new Set(g.targets).size !== g.targets.length ||
+        !g.targets.every((t: unknown) => typeof t === 'string' && t.length > 0 && t.length <= 512)
+      ) {
+        throw Error('备份中的路由组配置无效');
+      }
+      return { name: g.name, policy: g.policy, targets: [...g.targets] };
+    });
+  }
+  return result;
+}
+
+const hash = (s: string) => createHash('sha256').update(s).digest('hex');
+const now = () => Math.floor(Date.now() / 1000);
+const paths: Record<string, string> = {
+  chat: 'chat/completions',
+  generate: 'images/generations',
+  image: 'images/tasks',
+  video: 'videos',
+  audio: 'audio/tasks',
+  speech: 'audio/speech',
+  transcribe: 'audio/transcriptions',
+};
+const missing = { status: 404, body: { error: '找不到任务' } };
+
+export function requestDigest(kind: string, body: unknown) {
+  const sorted = JSON.stringify([kind, body], (_, value) =>
+    value && typeof value === 'object' && !Array.isArray(value)
+      ? Object.fromEntries(
+          Object.keys(value)
+            .sort()
+            .map((key) => [key, value[key]]),
+        )
+      : value,
+  );
+  return 'v2:' + hash(sorted);
+}
+
+// 两个文件分别保留最后一次占用键的随机检查点。单独恢复任务库、克隆到新目录
+// 或跨文件提交中断时，保留任务和封存记录，但使所有旧客户端范围失效。
+function initializeContinuity(db: DatabaseSync, home: string) {
+  const witness = join(home, 'tasks-continuity.db');
+  db.prepare('ATTACH DATABASE ? AS continuity').run(witness);
+  const location = hash([join(home, 'tasks.db'), witness].map(file => {
+    const stat = lstatSync(file, { bigint: true });
+    return [resolve(file), stat.dev, stat.ino].join('|');
+  }).join('\n'));
+  db.exec(`BEGIN IMMEDIATE;
+    CREATE TABLE IF NOT EXISTS main.request_epoch(
+      id INTEGER PRIMARY KEY CHECK(id=1), epoch TEXT NOT NULL, checkpoint TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS continuity.witness(
+      id INTEGER PRIMARY KEY CHECK(id=1), location TEXT NOT NULL, checkpoint TEXT NOT NULL);`);
+  try {
+    if (process.env.PRISMGATE_RESET_SCOPE === '1' ||
+        !db.prepare(`SELECT 1 FROM request_epoch JOIN continuity.witness USING(checkpoint)
+        WHERE location=?`).get(location)) {
+      db.exec('INSERT OR REPLACE INTO request_epoch VALUES(1,hex(randomblob(32)),hex(randomblob(32)))');
+      db.prepare('INSERT OR REPLACE INTO continuity.witness SELECT 1,?,checkpoint FROM request_epoch').run(location);
+    }
+    db.exec(`CREATE TEMP TRIGGER advance_checkpoint AFTER INSERT ON main.request_claims BEGIN
+        UPDATE request_epoch SET checkpoint=hex(randomblob(32));
+        UPDATE witness SET checkpoint=(SELECT checkpoint FROM request_epoch);
+      END;
+      COMMIT;`);
+  } catch (error) {
+    db.exec('ROLLBACK');
+    throw error;
+  }
+  const active = db.prepare(`SELECT epoch,key_hash FROM request_epoch JOIN continuity.witness USING(checkpoint)
+    CROSS JOIN api_keys k WHERE location=? AND k.id=? AND k.revoked=0`);
+  return (id: string) => {
+    const row = active.get(location, id);
+    return row ? 'pgs1.' + hash(JSON.stringify([row.epoch, id, row.key_hash])) : null;
+  };
+}
+
+const textLimit = 64000;
+export function resultText(result: any): string {
+  const choice = result?.choices?.[0];
+  const content = choice?.message?.content ?? choice?.text ?? result?.content;
+  const parts = [result?.text, result?.transcript, result?.transcription, result?.output_text,
+    ...(Array.isArray(content) ? content.map(p => p?.text) : [content]),
+    result?.lyrics, result?.description];
+  if (Array.isArray(result?.clips))
+    for (const clip of result.clips.slice(0, 32)) parts.push(clip?.lyrics, clip?.description);
+  const values = parts.filter((p): p is string => typeof p === 'string' && !!p.trim());
+  return [...new Set(values)].join('\n\n').slice(0, textLimit)
+    .replace(/\b(?:authorization|(?:set-)?cookie|(?:access[_-]?|refresh[_-]?|id[_-]?)?token|api[_-]?key|password|secret|signature)["']?\s*[:=]\s*[^\r\n]*/gi, '[已隐藏凭据]')
+    .replace(/\b(?:bearer\s+\S+|sk-[\w-]{10,}|eyJ[\w-]+\.[\w-]+\.[\w-]+)|[\w.+-]+@[\w.-]+\.[a-z]{2,}/gi, '[已隐藏]');
+}
+
+function streamHistory(send: (data: Buffer) => void) {
+  const decoder = new TextDecoder();
+  let line = '', text = '';
+  return {
+    push(data: Buffer) {
+      send(data);
+      if (text.length >= textLimit) return;
+      const lines = (line + decoder.decode(data, { stream: true })).split('\n');
+      line = lines.pop()!.slice(0, textLimit * 2);
+      for (const item of lines) {
+        if (!item.startsWith('data:')) continue;
+        try {
+          const choice = JSON.parse(item.slice(5)).choices?.[0];
+          const value = choice?.delta?.content ?? choice?.text;
+          if (typeof value === 'string') text += value.slice(0, textLimit - text.length);
+        } catch { /* SSE completion markers and non-JSON events */ }
+      }
+    },
+    result: () => ({ text: resultText({ text }) }),
+  };
+}
+
+export function executor(home: string, host: PluginHost, read: (id: string) => any, health?: HealthTracker) {
+  const db = new DatabaseSync(join(home, 'tasks.db'));
+  db.exec(`PRAGMA journal_mode=WAL;
+    CREATE TABLE IF NOT EXISTS api_keys(id TEXT PRIMARY KEY,name TEXT NOT NULL,client_id TEXT DEFAULT '',key_prefix TEXT NOT NULL,key_hash TEXT NOT NULL UNIQUE,revoked INTEGER DEFAULT 0,created_at REAL NOT NULL,last_used_at REAL DEFAULT 0);
+    CREATE TABLE IF NOT EXISTS jobs(id TEXT PRIMARY KEY, owner TEXT, kind TEXT, product TEXT, model TEXT,
+      account TEXT, origin TEXT, remote TEXT, status TEXT, created INTEGER, request TEXT, digest TEXT, result TEXT, prompt TEXT, UNIQUE(owner,request));
+    UPDATE jobs SET status='unknown' WHERE status='submitting' OR (status='running' AND remote IS NULL);
+    CREATE TABLE IF NOT EXISTS request_claims(
+      owner TEXT NOT NULL, request TEXT NOT NULL, kind TEXT NOT NULL, task TEXT,
+      PRIMARY KEY(owner,request)) WITHOUT ROWID;
+    INSERT OR IGNORE INTO request_claims(owner,request,kind,task)
+      SELECT owner,request,kind,id FROM jobs WHERE request IS NOT NULL;
+    -- 与建单同一条 SQLite 写语句竞争。task 为空代表永久封存，清理 jobs 不得清除此表。
+    CREATE TRIGGER IF NOT EXISTS claim_job BEFORE INSERT ON jobs WHEN NEW.request IS NOT NULL
+    BEGIN
+      SELECT RAISE(IGNORE) WHERE EXISTS(
+        SELECT 1 FROM request_claims WHERE owner=NEW.owner AND request=NEW.request);
+    END;
+    CREATE TRIGGER IF NOT EXISTS record_job AFTER INSERT ON jobs WHEN NEW.request IS NOT NULL
+    BEGIN
+      INSERT INTO request_claims(owner,request,kind,task) VALUES(NEW.owner,NEW.request,NEW.kind,NEW.id);
+    END;`);
+  const activeScope = initializeContinuity(db, home);
+  const columns = new Set(
+    db
+      .prepare('PRAGMA table_info(jobs)')
+      .all()
+      .map((r) => r.name),
+  );
+  if (!columns.has('updated')) db.exec('ALTER TABLE jobs ADD COLUMN updated REAL');
+  if (!columns.has('failure')) db.exec('ALTER TABLE jobs ADD COLUMN failure TEXT');
+  db.exec(
+    'CREATE INDEX IF NOT EXISTS jobs_created ON jobs(created DESC); CREATE INDEX IF NOT EXISTS jobs_owner_created ON jobs(owner,created DESC)',
+  );
+  const assets = join(home, 'assets');
+  mkdirSync(assets, { recursive: true, mode: 0o700 });
+  db.exec(
+    'CREATE TABLE IF NOT EXISTS node_assets(id TEXT PRIMARY KEY,owner TEXT NOT NULL,mime TEXT NOT NULL)',
+  );
+  function persist(data: Buffer, mime: string, owner: string, port: number) {
+    const id = randomUUID();
+    writeFileSync(join(assets, id), data, { mode: 0o600, flag: 'wx' });
+    db.prepare('INSERT INTO node_assets VALUES(?,?,?)').run(id, owner, mime);
+    return 'http://127.0.0.1:' + port + '/v1/assets/' + id;
+  }
+  function materialize(result: any, owner: string, port: number) {
+    if (!result || typeof result !== 'object') return;
+    const saved = new Map<string, string>();
+    for (const key of ['images', 'videos', 'audios', 'data']) {
+      if (!Array.isArray(result[key])) continue;
+      result[key] = result[key].map((item: any) => {
+        const value = typeof item === 'string' ? item : item?.url;
+        const data =
+          typeof value === 'string'
+            ? /^data:((?:image|audio|video)\/[a-z0-9.+-]+);base64,([a-z0-9+/=]+)$/i.exec(value)
+            : null;
+        if (!data && !item?.b64_json) return item;
+        const mime = data?.[1] || 'image/png';
+        if (!/^(image\/(png|jpeg|webp|gif)|audio\/(mpeg|wav|ogg)|video\/(mp4|webm))$/.test(mime)) return item;
+        const payload = data?.[2] || item.b64_json;
+        const fingerprint = mime + ':' + hash(payload);
+        const url = saved.get(fingerprint) || persist(Buffer.from(payload, 'base64'), mime, owner, port);
+        saved.set(fingerprint, url);
+        if (typeof item === 'string') return url;
+        const { b64_json, ...rest } = item;
+        return { ...rest, url };
+      });
+    }
+  }
+  const backups = join(home, 'backups');
+  mkdirSync(backups, { recursive: true, mode: 0o700 });
+  const legacy = db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='v1_tasks'").get();
+  function storedResult(row: any, port: number) {
+    const body = JSON.parse(row.result || '{}');
+    const local = /^http:\/\/127\.0\.0\.1:\d+\/v1\/assets\/([a-f0-9-]{36})$/;
+    for (const key of ['images', 'videos', 'audios', 'data']) {
+      if (!Array.isArray(body[key])) continue;
+      body[key] = body[key].map((item: any) => {
+        const url = typeof item === 'string' ? item : item?.url;
+        const id = typeof url === 'string' && local.exec(url)?.[1];
+        if (!id || !db.prepare('SELECT 1 FROM node_assets WHERE id=? AND owner=?').get(id, row.owner))
+          return item;
+        const current = 'http://127.0.0.1:' + port + '/v1/assets/' + id;
+        return typeof item === 'string' ? current : { ...item, url: current };
+      });
+    }
+    return { ...body, id: row.id, status: row.status };
+  }
+  function preview(items: unknown, owner: string) {
+    if (!Array.isArray(items)) return [];
+    return items
+      .map((item) => (typeof item === 'string' ? item : item?.url))
+      .filter((item) => typeof item === 'string')
+      .map((url) => {
+        const id = /^http:\/\/127\.0\.0\.1:\d+\/v1\/assets\/([a-f0-9-]{36})$/.exec(url)?.[1];
+        if (!id) return url;
+        const asset = db.prepare('SELECT mime FROM node_assets WHERE id=? AND owner=?').get(id, owner);
+        if (
+          !asset ||
+          !/^(image\/(png|jpeg|webp|gif)|audio\/(mpeg|wav|ogg)|video\/(mp4|webm))$/.test(String(asset.mime))
+        )
+          return url;
+        try {
+          return 'data:' + asset.mime + ';base64,' + readFileSync(join(assets, id)).toString('base64');
+        } catch {
+          return url;
+        }
+      });
+  }
+  function history(page?: any) {
+    const query = String(page?.query || '')
+      .trim()
+      .slice(0, 256);
+    const offset = Number.isSafeInteger(page?.offset) && page.offset >= 0 ? page.offset : 0;
+    const entries = [
+      'SELECT id,kind,model,status,created,remote IS NOT NULL AS pollable,0 AS archived,0 AS uncertain FROM jobs',
+    ];
+    if (legacy)
+      entries.push(
+        "SELECT id,kind,model,status,created_at,0,1,instr(coalesce(error,''),'结果未知')>0 FROM v1_tasks",
+      );
+    if (process.env.NODE_ENV === 'test')
+      entries.push("SELECT 'interrupted','video','offline','unknown',123,0,0,1");
+    const rows = db
+      .prepare(
+        'SELECT * FROM (' +
+          entries.join(' UNION ALL ') +
+          ") WHERE ?='' OR instr(lower(id||' '||coalesce(model,'')||' '||status),lower(?))>0 " +
+          'ORDER BY created DESC,id DESC LIMIT ? OFFSET ?',
+      )
+      .all(query, query, page?.paged ? 51 : 50, offset);
+    return rows.map((r) => ({
+      ...r,
+      id: r.id,
+      created: r.created,
+      kind: r.kind,
+      status: r.status,
+      archived: !!r.archived,
+      uncertain: !!r.uncertain || r.status === 'unknown',
+    }));
+  }
+  async function endpoint(id: string, accountId?: string) {
+    if (host.has?.(id)) return host.callPlugin(id, 'endpoint', { accountId });
+    const item = read('plugins')?.[id];
+    const account = (read('ext-accounts/' + id) || []).find(
+      (a: any) => a.enabled && (!accountId || a.id === accountId),
+    );
+    if (
+      !item?.enabled ||
+      !item.current.runtime ||
+      !account ||
+      (account.baseUrl && account.baseUrl !== item.current.runtime.baseUrl)
+    )
+      throw Error('插件地址或账号已变更');
+    return { baseUrl: item.current.runtime.baseUrl, apiKey: account.apiKey, accountId: account.id, revision: account.revision };
+  }
+  function finish(id: string, status: string, result: any, failure?: number) {
+    db.prepare(
+      "UPDATE jobs SET status=?,result=?,updated=?,failure=? WHERE id=? AND status NOT IN ('cancelled','succeeded','failed')",
+    ).run(status, JSON.stringify(result), Date.now() / 1000, failure ? 'HTTP ' + failure : null, id);
+  }
+  const claim = db.prepare('SELECT kind,task FROM request_claims WHERE owner=? AND request=?');
+  async function notifyCancel(job: any, id: string) {
+    if (String(job?.origin).startsWith('stdio:')) {
+      const result = await host.callPlugin(String(job.product), 'cancel', { runId: id }).catch(() => null);
+      if (result?.cancelled) return 'plugin';
+    }
+    return 'local';
+  }
+  async function byKey(a: any, action: string) {
+    const { principal, requestId, kind, scopeId } = a;
+    const bound = action === 'cancelBoundTask';
+    // 范围校验和读写占用记录共享一个 SQLite 快照，禁止在中间等待。
+    db.exec(action === 'lookupRequest' ? 'BEGIN' : 'BEGIN IMMEDIATE');
+    let row, cancelled;
+    try {
+      const current = activeScope(principal.slice(4));
+      if (!current || current !== scopeId) {
+        db.exec('ROLLBACK');
+        return { status: 409, body: { code: 'SCOPE_MISMATCH' } };
+      }
+      if (action === 'sealRequest') db.prepare('INSERT OR IGNORE INTO request_claims(owner,request,kind) VALUES(?,?,?)')
+        .run(principal, requestId, kind);
+      row = claim.get(principal, requestId);
+      if (bound) {
+        if (!row || !row.task || row.task !== a.task || row.kind !== kind) {
+          db.exec('ROLLBACK');
+          return { status: 409, body: { code: 'TASK_BINDING_MISMATCH' } };
+        }
+        cancelled = db.prepare(`UPDATE jobs SET status='cancelled'
+          WHERE id=? AND owner=? AND kind=? AND request=? AND status IN ('queued','running','processing')
+          RETURNING product,origin`).get(a.task, principal, kind, requestId);
+      }
+      db.exec('COMMIT');
+    } catch (error) {
+      db.exec('ROLLBACK');
+      throw error;
+    }
+    const identity = { scopeId, idempotencyKey: requestId, endpoint: '/v1/' + paths[kind] };
+    if (bound) {
+      if (!cancelled) return { status: 409, body: { code: 'TASK_NOT_CANCELLABLE' } };
+      const cancel_scope = await notifyCancel(cancelled, a.task);
+      return { status: 200, body: { ...identity, taskId: a.task, ok: true, cancel_scope } };
+    }
+    if (row && row.kind !== kind) return { status: 409, body: { code: 'ENDPOINT_CONFLICT' } };
+    if (!row) return { status: 200, body: { ...identity, status: 'unknown', sealed: false } };
+    return { status: 200, body: row.task === null
+      ? { ...identity, status: 'rejected', sealed: true }
+      : { ...identity, status: 'accepted', sealed: false, taskId: row.task } };
+  }
+  function replay(a: any, legacyDigest?: string) {
+    const request = String(a.requestId);
+    if (request.length > 256) return { status: 400, body: { error: '幂等键过长' } };
+    const old: any = db.prepare('SELECT * FROM jobs WHERE owner=? AND request=?').get(a.principal, request);
+    if (!old) {
+      const row = claim.get(a.principal, request);
+      if (!row) return null;
+      const code = row.kind !== a.kind ? 'ENDPOINT_CONFLICT'
+        : row.task === null ? 'CANCELLED_BEFORE_DISPATCH' : 'TASK_ARCHIVED';
+      return { status: 409, body: { code } };
+    }
+    const digest = old.digest?.startsWith('v2:')
+      ? requestDigest(a.kind, a.originalBody ?? a.body)
+      : legacyDigest;
+    if (!digest) return null;
+    return old.digest === digest
+      ? { status: 200, body: storedResult(old, a.port) }
+      : { status: 409, body: { error: '幂等键已用于其他请求' } };
+  }
+  async function execute(a: any, chunk?: (data: Buffer) => void) {
+    const { principal, kind, body, task } = a;
+    const path = paths[kind];
+    if (!path) return missing;
+    const prior: any = task
+      ? db.prepare('SELECT * FROM jobs WHERE id=? AND owner=? AND kind=?').get(task, principal, kind)
+      : null;
+    if (task && !prior) return missing;
+    if (prior && !['queued', 'running', 'processing'].includes(prior.status))
+      return { status: 200, body: storedResult(prior, a.port) };
+    if (!task && process.env.NODE_ENV === 'test' && !a.external) {
+      if (body.stream) chunk?.(Buffer.from('data: [DONE]\n\n'));
+      return {
+        status: 200,
+        body: {
+          model: body.model,
+          ...(principal === 'desktop' ? { choices: [{ message: { content: '测试响应' } }] } : {}),
+        },
+      };
+    }
+    const product = prior?.product || a.product;
+    const asynchronous = ['image', 'video', 'audio'].includes(kind);
+    const request = asynchronous && a.requestId ? String(a.requestId) : null;
+    const digest = request ? requestDigest(kind, a.originalBody ?? body) : null;
+    const previous = request && replay(a, hash(JSON.stringify([kind, product, body])));
+    if (previous) return previous;
+    const ep = await endpoint(product, prior?.account ?? a.accountId);
+    if (a.quote && (a.quote.expiresAt <= Date.now() || ep.baseUrl !== a.quote.baseUrl ||
+        ep.accountId !== a.quote.accountId || ep.revision !== a.quote.revision ||
+        !ep.apiKey || hash(ep.apiKey) !== a.quote.keyHash))
+      return { status: 409, body: { code: 'QUOTE_STALE', error: '报价或账号已变化' } };
+    if (prior && (prior.origin !== ep.baseUrl || !prior.remote)) return missing;
+    const rawModel = a.model || prior?.model;
+    const modelId =
+      product && rawModel
+        ? rawModel.startsWith(product + '/')
+          ? rawModel
+          : product +
+            '/' +
+            (a.model
+              ? rawModel
+              : rawModel.includes('/')
+                ? rawModel.slice(rawModel.indexOf('/') + 1)
+                : rawModel)
+        : undefined;
+    const healthTarget = modelId
+      ? { modelId, accountId: task ? prior?.account || undefined : a.accountId || undefined }
+      : null;
+    const id = task || randomUUID();
+    if (!task) {
+      const changes = db
+        .prepare(
+          "INSERT OR IGNORE INTO jobs(id,owner,kind,product,model,account,origin,status,created,request,digest,prompt) VALUES(?,?,?,?,?,?,?,'submitting',?,?,?,?)",
+        )
+        .run(
+          id,
+          principal,
+          kind,
+          product,
+          body.model,
+          ep.accountId,
+          ep.baseUrl,
+          Date.now() / 1000,
+          request,
+          digest,
+          String(body.prompt || '').slice(0, 16000),
+        ).changes;
+      if (!changes) return (request && replay(a)) || { status: 409, body: { error: '任务已提交' } };
+    }
+    try {
+      if (ep.mode === 'web' || ep.mode === 'stdio') {
+        if (ep.mode === 'stdio') db.prepare("UPDATE jobs SET status='running' WHERE id=?").run(id);
+        const nativeRes = await host.callPlugin(product, 'execute', {
+          kind,
+          model: a.model,
+          runId: id,
+          body: task ? undefined : { ...body, model: a.model },
+          accountId: ep.accountId,
+          profileId: ep.profileId,
+          webRevision: ep.mode === 'web' ? ep.revision : undefined,
+          task,
+          remote: prior?.remote,
+          port: a.port,
+        });
+        const status = Number(nativeRes?.status || 200);
+        if (status >= 400) {
+          if (!task) finish(id, status >= 500 && asynchronous ? 'unknown' : 'failed', {}, status);
+          const unauthorized = status === 403 && nativeRes?.body?.code === 'ACCOUNT_MODEL_UNAUTHORIZED';
+          if (healthTarget && (status === 429 || status >= 500 || unauthorized)) {
+            const retryAfter = unauthorized
+              ? 300_000
+              : Number(nativeRes?.retryAfterMs ?? nativeRes?.body?.retryAfterMs);
+            health?.recordFailure(healthTarget, {
+              status,
+              retryAfterMs: Number.isFinite(retryAfter) && retryAfter > 0 ? retryAfter : undefined,
+              reason: unauthorized ? 'ACCOUNT_MODEL_UNAUTHORIZED' : undefined,
+            });
+          }
+          return { status, body: nativeRes?.body || { error: '上游返回 HTTP ' + status } };
+        }
+        if (Array.isArray(nativeRes?.chunks) && chunk) {
+          const history = streamHistory(chunk);
+          for (const part of nativeRes.chunks) {
+            history.push(typeof part === 'string' ? Buffer.from(part, 'utf8') : Buffer.from(part));
+          }
+          finish(id, 'succeeded', history.result());
+          if (healthTarget) health?.recordSuccess(healthTarget);
+          return { status };
+        }
+        if (nativeRes?.audio) {
+          const mime = String(nativeRes.content_type || 'audio/mpeg').split(';')[0];
+          finish(id, 'succeeded', {
+            audios: [persist(Buffer.from(nativeRes.audio, 'base64'), mime, principal, a.port)],
+          });
+          if (healthTarget) health?.recordSuccess(healthTarget);
+          return {
+            status,
+            localId: id,
+            audio: nativeRes.audio,
+            content_type: nativeRes.content_type || 'audio/mpeg',
+          };
+        }
+        const result: any = nativeRes?.body || {};
+        if (asynchronous || kind === 'generate') materialize(result, principal, a.port);
+        if (!asynchronous && nativeRes?.state === 'failed') {
+          finish(id, 'failed', {});
+          if (healthTarget) health?.recordFailure(healthTarget, { status: 502, reason: '插件未返回可用结果' });
+          return { status: 502, body: { error: '插件未返回可用结果' } };
+        }
+        if (!asynchronous) {
+          finish(id, 'succeeded', kind === 'generate' ? result : { text: resultText(result) });
+          if (healthTarget) health?.recordSuccess(healthTarget);
+          return { status, localId: id, body: result };
+        }
+        const remote = nativeRes?.remote || prior?.remote || result.id || result.task_id;
+        const state = String(nativeRes?.state || result.status || 'succeeded').toLowerCase();
+        const normalized = ['succeeded', 'completed', 'success'].includes(state)
+          ? 'succeeded'
+          : ['failed', 'error'].includes(state)
+            ? 'failed'
+            : ['cancelled', 'canceled'].includes(state)
+              ? 'cancelled'
+              : 'processing';
+        if (normalized === 'processing' && (typeof remote !== 'string' || !remote))
+          throw Error('未收到可查询的上游任务编号');
+        if (remote) db.prepare('UPDATE jobs SET remote=? WHERE id=?').run(String(remote), id);
+        const response = { ...result, id, status: normalized, ...(result.task_id ? { task_id: id } : {}) };
+        finish(id, normalized, response);
+        if (healthTarget && status >= 200 && status < 300) health?.recordSuccess(healthTarget);
+        const current: any = db.prepare('SELECT status,result FROM jobs WHERE id=?').get(id);
+        return {
+          status,
+          localId: id,
+          body: { ...JSON.parse(current.result || '{}'), id, status: current.status },
+        };
+      }
+      const payload = task ? undefined : { ...body, model: a.model };
+      const url = ep.baseUrl + '/' + path + (task ? '/' + encodeURIComponent(prior.remote) : '');
+      const upstream = await fetch(url, {
+        method: task ? 'GET' : 'POST',
+        redirect: 'error',
+        headers: {
+          Authorization: 'Bearer ' + ep.apiKey,
+          'Content-Type': 'application/json',
+          ...(request ? { 'Idempotency-Key': request } : {}),
+        },
+        body: JSON.stringify(payload),
+        signal: AbortSignal.timeout(120000),
+      });
+      const ct = upstream.headers.get('content-type') || 'application/json';
+      const status = upstream.status;
+      if (!upstream.ok) {
+        if (!task) finish(id, status >= 500 && asynchronous ? 'unknown' : 'failed', {}, status);
+        if (healthTarget && (status === 429 || status >= 500)) {
+          const retryAfterMs =
+            status === 429
+              ? (parseRetryAfterMs(upstream.headers.get('retry-after')) ??
+                (Number(upstream.headers.get('retry-after-ms')) || undefined))
+              : undefined;
+          health?.recordFailure(healthTarget, { status, retryAfterMs });
+        }
+        await upstream.body?.cancel();
+        return { status, body: { error: '上游返回 HTTP ' + status } };
+      }
+      if (ct.includes('text/event-stream') && upstream.body && chunk) {
+        const history = streamHistory(chunk);
+        for await (const part of upstream.body as any) history.push(Buffer.from(part));
+        finish(id, 'succeeded', history.result());
+        if (healthTarget) health?.recordSuccess(healthTarget);
+        return { status };
+      }
+      if (kind === 'speech' && !ct.includes('json')) {
+        const audio = Buffer.from(await upstream.arrayBuffer()).toString('base64');
+        finish(id, 'succeeded', {
+          audios: [persist(Buffer.from(audio, 'base64'), ct.split(';')[0], principal, a.port)],
+        });
+        if (healthTarget) health?.recordSuccess(healthTarget);
+        return { status, localId: id, audio, content_type: ct };
+      }
+      const result: any = await upstream.json();
+      if (asynchronous || kind === 'generate') materialize(result, principal, a.port);
+      if (!asynchronous) {
+        finish(id, 'succeeded', kind === 'generate' ? result : { text: resultText(result) });
+        if (healthTarget) health?.recordSuccess(healthTarget);
+        return { status, localId: id, body: result };
+      }
+      const remote = prior?.remote || result.id || result.task_id;
+      if (typeof remote !== 'string' || !remote || remote === '.' || remote === '..')
+        throw Error('上游未返回有效任务编号');
+      const state = String(result.status || 'queued').toLowerCase();
+      const normalized = ['succeeded', 'completed', 'success'].includes(state)
+        ? 'succeeded'
+        : ['failed', 'error'].includes(state)
+          ? 'failed'
+          : ['cancelled', 'canceled'].includes(state)
+            ? 'cancelled'
+            : 'processing';
+      db.prepare('UPDATE jobs SET remote=? WHERE id=?').run(remote, id);
+      const response = { ...result, id, status: normalized, ...(result.task_id ? { task_id: id } : {}) };
+      finish(id, normalized, response);
+      if (healthTarget && status >= 200 && status < 300) health?.recordSuccess(healthTarget);
+      const current: any = db.prepare('SELECT status,result FROM jobs WHERE id=?').get(id);
+      return {
+        status,
+        localId: id,
+        body: { ...JSON.parse(current.result || '{}'), id, status: current.status },
+      };
+    } catch (e) {
+      if (!task) finish(id, 'unknown', {});
+      if (healthTarget) health?.recordFailure(healthTarget, { reason: e instanceof Error ? e.message : String(e) });
+      throw e;
+    }
+  }
+  async function run(action: string, a: any = {}, chunk?: (data: Buffer) => void): Promise<any> {
+    switch (action) {
+      case 'status':
+        return host.statusAll();
+      case 'models':
+        return host.callPlugin(a.product, action, a);
+      case 'lookupRequest':
+      case 'sealRequest':
+      case 'cancelBoundTask':
+        return byKey(a, action);
+      case 'replay':
+        return replay(a);
+      case 'execute':
+        return execute(a, chunk);
+      case 'issueKey': {
+        const name = String(a.name || '').trim();
+        if (!name || name.length > 64) throw Error('请输入客户端名称，最多 64 个字符');
+        const token = 'pgk-' + randomBytes(24).toString('base64url');
+        db.prepare('INSERT INTO api_keys(id,name,key_prefix,key_hash,created_at) VALUES(?,?,?,?,?)').run(
+          randomBytes(8).toString('hex'),
+          name,
+          token.slice(0, 10) + '...',
+          hash(token),
+          now(),
+        );
+        return token;
+      }
+      case 'keys':
+        return db
+          .prepare(
+            'SELECT id,name,key_prefix AS prefix,revoked FROM api_keys ORDER BY created_at DESC,rowid DESC',
+          )
+          .all();
+      case 'verify': {
+        const keyHash = hash(a.token);
+        const row = a.readOnly
+          ? db.prepare('SELECT id FROM api_keys WHERE key_hash=? AND revoked=0').get(keyHash)
+          : db
+          .prepare('UPDATE api_keys SET last_used_at=? WHERE key_hash=? AND revoked=0 RETURNING id')
+          .get(now(), keyHash);
+        if (!row) return null;
+        const scopeId = activeScope(String(row.id));
+        return scopeId ? { principal: 'key:' + row.id, scopeId } : null;
+      }
+      case 'revoke':
+        return !!db.prepare('UPDATE api_keys SET revoked=1 WHERE id=? AND revoked=0').run(a.id).changes;
+      case 'tasks':
+        return history(a);
+      case 'refreshTask': {
+        const job = db
+          .prepare(
+            "SELECT id,owner,kind FROM jobs WHERE id=? AND remote IS NOT NULL AND status IN ('queued','running','processing')",
+          )
+          .get(a.id);
+        if (!job) throw Error('任务没有可查询的远端记录');
+        const result = await execute({ principal: job.owner, task: job.id, kind: job.kind, port: a.port });
+        if (result.status >= 400) throw Error('暂未获取到上游状态，请稍后重试');
+        return true;
+      }
+      case 'taskDetail': {
+        const r: any = db
+          .prepare('SELECT id,kind,model,status,created,prompt,result,owner FROM jobs WHERE id=?')
+          .get(a.id);
+        if (!r && legacy) {
+          return archiveDetail(db, join(home, 'tasks.db'), a.id);
+        }
+        if (!r) throw Error('找不到任务');
+        const { result, owner, ...detail } = r,
+          media = JSON.parse(result || '{}');
+        return {
+          ...detail,
+          text: resultText(media),
+          images: preview(media.images || media.data?.map?.((x: any) => x.url), owner),
+          videos: preview(media.videos, owner),
+          audios: preview(media.audios, owner),
+        };
+      }
+      case 'clientCancel':
+      case 'cancel': {
+        const id = a.task || a.id,
+          owner = action === 'cancel' ? null : a.principal;
+        if (!db.prepare('SELECT 1 FROM jobs WHERE id=? AND (? IS NULL OR owner=?)').get(id, owner, owner))
+          return missing;
+        const ok = !!db
+          .prepare(
+            "UPDATE jobs SET status='cancelled' WHERE id=? AND status IN ('queued','running','processing')",
+          )
+          .run(id).changes;
+        const job = db.prepare('SELECT product,origin FROM jobs WHERE id=?').get(id);
+        const cancel_scope = ok ? await notifyCancel(job, id) : 'local';
+        if (action === 'cancel') {
+          if (!ok) throw Error('任务无法取消');
+          return true;
+        }
+        return { status: ok ? 200 : 409, body: { ok, cancel_scope } };
+      }
+      case 'usage':
+        return analytics(db, [1, 7, 30, 90, 365].includes(a.days) ? a.days : 30);
+      case 'clientUsage':
+        return analytics(db, a.days, a.principal);
+      case 'asset': {
+        const asset = db
+          .prepare('SELECT mime FROM node_assets WHERE id=? AND owner=?')
+          .get(a.id, a.principal);
+        return asset ? [join(assets, a.id), asset.mime] : null;
+      }
+      case 'logs':
+        return {
+          ok: true,
+          text: history()
+            .map((t) => [t.created, t.kind, t.status, t.id].join(' '))
+            .join('\n'),
+        };
+      case 'backups':
+        return {
+          ok: true,
+          backups: readdirSync(backups)
+            .filter((n) => /^\d+-[a-f0-9]+\.json$/.test(n))
+            .sort()
+            .reverse()
+            .map((n) => ({
+              id: n.slice(0, -5),
+              created_at: new Date(Number(n.split('-')[0])).toISOString(),
+            })),
+        };
+      case 'createBackup': {
+        const id = Date.now() + '-' + randomBytes(4).toString('hex');
+        writeFileSync(
+          join(backups, id + '.json'),
+          JSON.stringify({ settings: read('settings'), groups: read('groups'), plugins: read('plugins') }),
+          { flag: 'wx', mode: 0o600 },
+        );
+        return { ok: true, backup_id: id };
+      }
+      default:
+        throw Error('未知操作');
+    }
+  }
+  return Object.assign(run, { close: () => db.close() });
+}

@@ -31,22 +31,16 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v7
 
-      - name: Set up Python 3.12
-        uses: actions/setup-python@v5
+      - uses: actions/setup-node@v7
         with:
-          python-version: "3.12"
+          node-version: '24'
 
       - name: Run Daily Radar and update board Issue
         id: radar
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           INPUT_HOURS: ${{ github.event.inputs.hours }}
-        run: |
-          if [ -n "$INPUT_HOURS" ]; then
-            python scripts/daily_radar.py --config config/radar-sources.json --hours "$INPUT_HOURS" --out-md radar-report.md --out-json radar-snapshot.json --upsert-issue
-          else
-            python scripts/daily_radar.py --config config/radar-sources.json --out-md radar-report.md --out-json radar-snapshot.json --upsert-issue
-          fi
+        run: node scripts/daily-radar.mjs --upsert-issue
 
       - name: Upload full radar snapshot artifact
         if: always()

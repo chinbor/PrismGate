@@ -1,1 +1,0 @@
-# GatewayManager core package

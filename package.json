@@ -1,0 +1,30 @@
+{
+  "name": "prismgate",
+  "private": true,
+  "version": "1.0.0",
+  "description": "PrismGate — 插件驱动的纯 Node 本地多模态网关宿主与桌面应用",
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "workspaces": [
+    "packages/*",
+    "plugins/*",
+    "desktop"
+  ],
+  "scripts": {
+    "build": "npm run build --prefix desktop",
+    "typecheck": "npm run typecheck --prefix desktop",
+    "dev": "npm run dev --prefix desktop",
+    "start": "npm run start --prefix desktop",
+    "inventory": "node scripts/generate-inventory.mjs",
+    "inventory:check": "node scripts/generate-inventory.mjs --check",
+    "test": "npm run build && npm run test:unit && npm run test:integration && npm run test:e2e",
+    "test:unit": "node --test tests/unit/*.test.mjs",
+    "test:integration": "node --test --test-concurrency=2 tests/integration/*.test.mjs",
+    "test:e2e": "node --test tests/e2e/desktop.test.mjs",
+    "package:win": "npm run build && node desktop/stage.mjs release/PrismGate",
+    "plugin:new": "node scripts/plugin-dev.mjs new",
+    "plugin:dev": "node scripts/plugin-dev.mjs dev"
+  }
+}

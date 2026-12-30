@@ -1,0 +1,446 @@
+import { DatabaseSync } from 'node:sqlite';
+import { mkdirSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { createServer } from 'node:http';
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { createRequire } from 'node:module';
+import { resolve } from 'node:path';
+const desktopDir = resolve(import.meta.dirname, '../../desktop');
+const { _electron } = createRequire(resolve(desktopDir, 'package.json'))('playwright-core');
+process.chdir(desktopDir);
+import { setTimeout as wait } from 'node:timers/promises';
+test('AI Studio 登录后自动关窗、刷新账号，已登录打开网页时保留窗口', async t => {
+  const home = mkdtempSync(join(tmpdir(), 'Gate login '));
+  const app = await _electron.launch({
+    args: ['.', '--user-data-dir=' + join(home, 'profile')],
+    env: { ...process.env, NODE_ENV: 'test', PRISMGATE_NEXT_HOME: home, PRISMGATE_API_PORT: '0' },
+  });
+  t.after(async () => {
+    const exited = app.waitForEvent('close', { timeout: 5000 }).catch(() => {});
+    await app.evaluate(({ app }) => { setTimeout(() => app.quit(), 30); }).catch(() => {});
+    try { process.kill(JSON.parse(readFileSync(join(home, 'runtime.json'))).pid); } catch {}
+    await exited;
+    await wait(400);
+    rmSync(home, { recursive: true, force: true, maxRetries: 5 });
+  });
+  const page = await app.firstWindow();
+  page.setDefaultTimeout(8000);
+  await page.getByText('AI Studio', { exact: true }).first().waitFor();
+  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].webContents.send('navigate', 'aistudio'));
+  const popup = app.waitForEvent('window', { timeout: 8000 });
+  await page.getByText('一键网页登录', { exact: true }).click();
+  const initial = await popup;
+  await page.getByText('查看窗口', { exact: true }).first().waitFor();
+  await initial.close();
+  const retry = app.waitForEvent('window', { timeout: 8000 });
+  await page.getByText('继续登录', { exact: true }).click();
+  const login = await retry;
+  await page.getByText('待登录', { exact: true }).first().waitFor();
+  // 使用 about:blank 和内存替身，不加载产品页面、不连接 Google。
+  await app.evaluate(({ BrowserWindow }) => {
+    const wc = BrowserWindow.getAllWindows().find(w => w.webContents.getURL() === 'about:blank').webContents;
+    wc.session.cookies.get = async () => [{ name: 'SAPISID', domain: '.google.com', value: 'offline' }];
+    wc.session.fetch = async url => new Response(url.endsWith('/GetAiStudioBenefitTier') ? '[3]' : JSON.stringify([[['models/gemini-2.5-flash', null, null, null, null, null, null, ['generateContent']]]]));
+    wc.getURL = () => 'https://accounts.google.com/signin';
+    wc.emit('did-finish-load');
+  });
+  await wait(300);
+  assert.equal(login.isClosed(), false);
+  const closed = login.waitForEvent('close', { timeout: 8000 });
+  await app.evaluate(({ BrowserWindow }) => {
+    const wc = BrowserWindow.getAllWindows().find(w => w.webContents.getURL().startsWith('https://accounts.')).webContents;
+    wc.getURL = () => 'https://aistudio.google.com/prompts/new_chat';
+    const execute = wc.executeJavaScript.bind(wc);
+    wc.executeJavaScript = (code, ...args) => code.includes('currentGoogleIdentity')
+      ? Promise.resolve(code.endsWith(',true)') ? 'dexmo@example.invalid' : 'de•••mo@example.invalid') : execute(code, ...args);
+    wc.emit('did-finish-load');
+    wc.emit('did-finish-load');
+  });
+  await closed;
+  await page.getByText('de•••mo@example.invalid', { exact: true }).waitFor();
+  await app.evaluate(({ BrowserWindow }) => {
+    const create = BrowserWindow.prototype.loadURL;
+    BrowserWindow.prototype.loadURL = function(url, ...args) {
+      if (url.startsWith('https://aistudio.google.com/') || url.startsWith('https://colab.research.google.com/')) {
+        const wc = this.webContents;
+        wc.getURL = () => url;
+        wc.executeJavaScript = async code => code.endsWith(',true)') ? 'dexmo@example.invalid' : 'de•••mo@example.invalid';
+        return Promise.resolve();
+      }
+      return create.call(this, url, ...args);
+    };
+  });
+  const full = page.getByText('dexmo@example.invalid', { exact: true });
+  const eye = page.getByRole('button', { name: '显示完整邮箱' });
+  assert.equal(await full.count(), 0);
+  await eye.click();
+  await full.waitFor();
+  await page.getByRole('button', { name: '隐藏邮箱' }).click();
+  await full.waitFor({ state: 'detached' });
+  await eye.click();
+  await full.waitFor();
+  await page.evaluate(() => window.dispatchEvent(new Event('blur')));
+  await full.waitFor({ state: 'detached' });
+  await page.getByText('订阅 Google AI Plus · 可见模型 1 个', { exact: true }).waitFor();
+  assert.equal(await page.getByText('刷新账号', { exact: true }).count(), 1);
+  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().find(w => w.isVisible()).setContentSize(820, 600));
+  await page.getByText('添加 API Key', { exact: true }).waitFor();
+  await page.waitForFunction(() => document.querySelector('.scroll').scrollWidth <= document.querySelector('.scroll').clientWidth + 1);
+  const reopened = app.waitForEvent('window', { timeout: 8000 });
+  await page.getByText('打开网页', { exact: true }).first().click();
+  const web = await reopened;
+  await wait(300);
+  assert.equal(web.isClosed(), false);
+  await web.close();
+});
+
+test('桌面隔离、交互、关窗重连与持久化', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'Prism 测试 '));
+  const env = {
+    ...process.env,
+    NODE_ENV: 'test',
+    PRISMGATE_NEXT_HOME: home,
+  };
+  const launch = () =>
+    _electron.launch({ args: ['.', '--user-data-dir=' + join(home, 'profile')], env, timeout: 20000 });
+  const runtime = () => JSON.parse(readFileSync(join(home, 'runtime.json'), 'utf8'));
+  let app, pid;
+  try {
+    app = await launch();
+    const page = await app.firstWindow({ timeout: 15000 });
+    const errors = [];
+    page.on('pageerror', (e) => errors.push(e.message));
+    page.setDefaultTimeout(5000);
+    await page.getByText('Flow', { exact: true }).waitFor();
+    const r = runtime();
+    pid = r.pid;
+    assert.equal(await page.evaluate(() => typeof window.require), 'undefined');
+    assert.equal(
+      (
+        await fetch('http://127.0.0.1:' + r.port + '/rpc', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: '{}',
+        })
+      ).status,
+      403,
+    );
+    const call = (action, args = {}) => page.evaluate(([a, b]) => window.gate.call(a, b), [action, args]);
+    assert.equal((await call('catalog')).data.products.length, 7);
+    const click = (t) => page.getByText(t, { exact: true }).first().click();
+    await page.screenshot({ path: join(tmpdir(), 'prismgate-next-check.png') });
+    for (const [width, height] of [
+      [1100, 660],
+      [820, 600],
+    ]) {
+      await app.evaluate(
+        ({ BrowserWindow }, size) => BrowserWindow.getAllWindows()[0].setContentSize(...size),
+        [width, height],
+      );
+      for (const t of ['插件', '概览', '路由策略', '任务与作品', '用量统计', 'API 接入', '设置']) {
+        await page.locator('aside .menu').filter({ hasText: t }).first().click();
+        await page.waitForFunction(() => !document.body.textContent.includes('正在读取本机数据'));
+        assert.equal(await page.locator('h1').innerText(), t === '插件' ? '产品插件' : t);
+        assert.equal(await page.locator('aside [aria-current="page"]').count(), 1);
+        if (t === '任务与作品') {
+          await page.getByText('结果待确认，不要重新提交').waitFor();
+          assert.equal(await page.getByText('重新提交', { exact: true }).count(), 0);
+        }
+        if (t === '插件') {
+          const search = page.getByPlaceholder('搜索插件');
+          await search.fill('no-such-product');
+          await page.getByText('没有匹配的插件').waitFor();
+          await search.clear();
+          await click('Flow');
+          await page.getByText('尚未添加账号').waitFor();
+          assert.equal(await page.getByText('添加 API Key', { exact: true }).count(), 0);
+          await page.getByText('一键网页登录', { exact: true }).waitFor();
+          await click('模型能力');
+          await page.getByText('fixture'.repeat(30)).waitFor();
+          await click('← 返回');
+        }
+        assert.ok(
+          await page.locator('.scroll').evaluate((n) => n.scrollWidth <= n.clientWidth + 1),
+          t + ' 出现横向溢出',
+        );
+      }
+    }
+    const rpc = async (action, args = {}) =>
+      (
+        await (
+          await fetch('http://127.0.0.1:' + r.port + '/rpc', {
+            method: 'POST',
+            headers: { Authorization: 'Bearer ' + r.token, 'Content-Type': 'application/json' },
+            body: JSON.stringify({ action, args }),
+          })
+        ).json()
+      ).data;
+    const oldRoot = join(home, '旧版');
+    const file = join(oldRoot, 'data/databases/v1-tasks.db');
+    mkdirSync(join(oldRoot, 'data/databases'), { recursive: true });
+    mkdirSync(join(oldRoot, 'data/assets'));
+    const archive = new DatabaseSync(file);
+    const asset = 'a'.repeat(32);
+    try {
+      archive.exec(
+        'CREATE TABLE v1_tasks(id TEXT PRIMARY KEY, kind TEXT, status TEXT, model TEXT, created_at REAL, prompt TEXT, error TEXT, text TEXT, media_json TEXT, request_json TEXT); CREATE TABLE generated_assets(id TEXT, task_id TEXT, file_name TEXT, mime_type TEXT)',
+      );
+      const insert = archive.prepare(
+        "INSERT INTO v1_tasks VALUES(?, 'image', 'succeeded', ?, ?, '历史提示词', '', '历史文本', ?, 'must-stay-private')",
+      );
+      for (let i = 0; i < 52; i++)
+        insert.run(
+          'archive-' + i,
+          'old-' + i,
+          i,
+          JSON.stringify({
+            images: ['/api/v1-gateway/assets/' + asset, 'https://example.invalid/outside'],
+          }),
+        );
+      archive
+        .prepare('INSERT INTO generated_assets VALUES(?,?,?,?)')
+        .run(asset, 'archive-0', asset + '.png', 'image/png');
+    } finally {
+      archive.close();
+    }
+    const pixel =
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+    writeFileSync(join(oldRoot, 'data/assets', asset + '.png'), Buffer.from(pixel, 'base64'));
+    const before = readFileSync(file);
+    await app.evaluate(({ dialog }, root) => {
+      const original = dialog.showOpenDialog;
+      dialog.showOpenDialog = async () => {
+        dialog.showOpenDialog = original;
+        return { canceled: false, filePaths: [root] };
+      };
+    }, oldRoot);
+    await page.locator('aside .menu').filter({ hasText: '任务与作品' }).click();
+    await click('只读打开旧库');
+    await page.getByText('old-51', { exact: true }).waitFor();
+    await click('下一页');
+    await page.getByText('old-0', { exact: true }).waitFor();
+    await page.getByPlaceholder('搜索旧版模型、任务 ID 或原始状态').fill('archive-0');
+    await page.getByText(/第 1 页/).waitFor();
+    await click('old-0');
+    await page.getByText('历史文本', { exact: true }).waitFor();
+    assert.equal(await page.getByAltText('任务图片').getAttribute('src'), 'data:image/png;base64,' + pixel);
+    const foreign = await rpc('archiveDetail', { id: 'archive-1' });
+    assert.deepEqual(foreign.images, []);
+    assert.equal(foreign.request_json, undefined);
+    await click('完成');
+    await page.locator('aside .menu').filter({ hasText: '用量统计' }).click();
+    await click('查看旧版统计');
+    await click('近 7 天');
+    await page.getByText('近 7 天任务', { exact: true }).waitFor();
+    await page.getByText('旧版作品库 · 只读', { exact: true }).waitFor();
+    await page.locator('aside .menu').filter({ hasText: '任务与作品' }).click();
+    await click('旧版作品库');
+    await click('断开旧库');
+    await page.getByText('只读打开旧库').waitFor();
+    assert.equal((await rpc('catalog')).hasArchive, false);
+    assert.deepEqual(readFileSync(file), before);
+    const profileA = (await call('addProfile', { product: 'flow', label: '工作' })).data;
+    const profileB = (await call('addProfile', { product: 'flow', label: '个人' })).data;
+    assert.equal((await call('profiles', { product: 'grok' })).data.length, 0);
+    assert.ok((await call('openProfile', { product: 'grok', id: profileA.id })).error);
+    for (const profile of [profileA, profileB]) assert.equal((await call('openProfile', profile)).data, true);
+    assert.equal(
+      await app.evaluate(
+        ({ BrowserWindow }) => new Set(BrowserWindow.getAllWindows().map((w) => w.webContents.session)).size,
+      ),
+      3,
+    );
+    for (const profile of [profileA, profileB])
+      assert.equal((await call('removeProfile', profile)).data, true);
+    assert.equal((await call('profiles', { product: 'flow' })).data.length, 0);
+    await rpc('alias', { product: 'muse', id: 'fixture', label: '工作账号' });
+    assert.equal((await rpc('accounts', { product: 'muse' }))[0].alias, '工作账号');
+    assert.equal((await rpc('accounts', { product: 'grok' }))[0].alias, '');
+    const port = (await rpc('catalog')).apiPort;
+    const base = 'http://127.0.0.1:' + port + '/v1/';
+    assert.equal((await fetch(base + 'models')).status, 401);
+    const key = await rpc('issueKey', { name: 'test' });
+    const headers = { Authorization: 'Bearer ' + key, 'Content-Type': 'application/json' };
+    const target = 'flow/' + 'fixture'.repeat(30);
+    assert.equal((await rpc('options')).length, 2);
+    assert.equal(
+      await rpc('saveGroup', { name: 'demo', policy: 'priority', targets: ['vids/vid', target] }),
+      true,
+    );
+    assert.equal(await rpc('route', { model: 'group/demo' }), 'vids/vid');
+    assert.ok((await call('execute', {})).error);
+    assert.ok(
+      (await call('saveGroup', { name: 'demo', policy: 'manual', targets: ['unknown/model'] })).error,
+    );
+    const invoke = async () =>
+      await (
+        await fetch(base + 'chat/completions', {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({ model: 'group/demo' }),
+        })
+      ).json();
+    assert.equal((await invoke()).model, 'vids2api/vid');
+    await rpc('saveGroup', { name: 'pinned', policy: 'manual', targets: ['vids/vid', target] });
+    writeFileSync(join(home, 'offline'), '');
+    assert.equal((await invoke()).model, 'flow2api/' + 'fixture'.repeat(30));
+    assert.ok((await call('route', { model: 'group/pinned' })).error);
+    rmSync(join(home, 'offline'));
+    const stream = await fetch(base + 'chat/completions', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ model: 'group/demo', stream: true }),
+    });
+    assert.match(await stream.text(), /DONE/);
+    assert.equal(
+      await rpc('saveGroup', { name: 'demo', policy: 'session', targets: ['vids/vid', target] }),
+      true,
+    );
+    assert.equal((await invoke()).model, (await invoke()).model);
+    assert.ok(
+      (await (await fetch(base + 'models', { headers })).json()).data.some((x) => x.id === 'group/demo'),
+    );
+    assert.equal(await rpc('revoke', { id: (await rpc('keys'))[0].id }), true);
+    assert.equal((await fetch(base + 'models', { headers })).status, 401);
+    assert.equal(await rpc('deleteGroup', { name: 'demo' }), true);
+    assert.ok((await call('route', { model: 'group/demo' })).error);
+    await page.locator('aside .menu').filter({ hasText: '插件' }).first().click();
+    await click('安装插件');
+    await page.locator('dialog[open]').waitFor();
+    await click('本地导入');
+    await click('预览示例');
+    await page.locator('button').filter({ hasText: '确认安装' }).click();
+    await page.getByText('Flow 视频 · 1.0.0').waitFor();
+    const item = (await call('preview', { kind: 'example' })).data;
+    assert.equal((await call('install', { ticket: item.ticket })).data, true);
+    assert.ok((await call('install', { ticket: item.ticket })).error);
+    assert.equal((await call('rollback', { id: 'flow-video' })).data, true);
+    assert.ok((await call('preview', { kind: 'folder', package: '{}', manifest: '{}' })).error);
+    assert.deepEqual(errors, []);
+    // 验证产品列表直接展示账号状态摘要
+    await page.locator('aside .menu').filter({ hasText: '插件' }).first().click();
+    await page.getByText('未登录').first().waitFor();
+    await page.getByText('1/1 可用').first().waitFor();
+    // 验证模型在线试运行
+    await click('Flow');
+    await click('模型能力');
+    await page.getByRole('button', { name: '试运行' }).first().click();
+    await page.getByRole('button', { name: '开始试运行' }).click();
+    await page.getByText('测试成功').waitFor();
+    await page.keyboard.press('Escape');
+    await click('← 返回');
+    // 验证外部 OpenAI HTTP 运行时插件：安装 -> 添加 API Key 账号 -> 拉取模型 -> v1 转发
+    const mockUpstream = createServer((req, res) => {
+      if (req.url === '/v1/models') {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ object: 'list', data: [{ id: 'ext-chat-1', category: 'text' }] }));
+        return;
+      }
+      if (req.url === '/v1/chat/completions') {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            id: 'chatcmpl-ext',
+            model: 'ext-chat-1',
+            auth: req.headers.authorization || '',
+            choices: [{ message: { role: 'assistant', content: 'from-ext-runtime' } }],
+          }),
+        );
+        return;
+      }
+      res.writeHead(404).end();
+    });
+    await new Promise((r) => mockUpstream.listen(0, '127.0.0.1', r));
+    try {
+      const extPort = mockUpstream.address().port;
+      const providerDir = join(home, 'mock-http');
+      execFileSync(process.execPath, [
+        '../packages/plugin-sdk/cli.mjs',
+        'new',
+        'mock-http',
+        '--dir',
+        providerDir,
+        '--baseUrl',
+        `http://127.0.0.1:${extPort}/v1`,
+      ]);
+      const extPreview = await rpc('preview', {
+        kind: 'folder',
+        package: readFileSync(join(providerDir, 'package.json'), 'utf8'),
+        manifest: readFileSync(join(providerDir, 'prism-plugin.json'), 'utf8'),
+      });
+      assert.equal(await rpc('install', { ticket: extPreview.ticket }), true);
+      await rpc('login', { product: 'mock-http', label: '测试 Key', apiKey: 'sk-mock-secret' });
+      const extAccounts = await rpc('accounts', { product: 'mock-http' });
+      assert.equal(extAccounts.length, 1);
+      assert.equal(extAccounts[0].apiKey, undefined);
+      const extModels = await rpc('models', { product: 'mock-http' });
+      assert.equal(extModels[0].id, 'ext-chat-1');
+      const options = await rpc('options');
+      const option = options.find((m) => m.id === 'mock-http/ext-chat-1');
+      assert.ok(option);
+      assert.equal(option.runtime, undefined);
+      assert.equal(JSON.stringify(options).includes('sk-mock-secret'), false);
+      const k2 = await rpc('issueKey', { name: 'ext-client' });
+      const extResp = await (
+        await fetch(base + 'chat/completions', {
+          method: 'POST',
+          headers: { Authorization: 'Bearer ' + k2, 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            model: 'mock-http/ext-chat-1',
+            messages: [{ role: 'user', content: 'hi' }],
+          }),
+        })
+      ).json();
+      assert.equal(extResp.model, 'ext-chat-1');
+      assert.equal(extResp.auth, 'Bearer sk-mock-secret');
+      assert.equal(await rpc('uninstall', { id: 'mock-http' }), true);
+    } finally {
+      mockUpstream.close();
+    }
+    // 验证双主题切换（暗夜深色 <-> 极简浅色）与跨重启持久化
+    assert.equal(await page.evaluate(() => document.documentElement.dataset.theme), 'dark');
+    await page.locator('header [aria-label="界面主题切换"] button', { hasText: '浅色' }).click();
+    await page.waitForFunction(() => document.documentElement.dataset.theme === 'light');
+    assert.equal(
+      await page.evaluate(() => getComputedStyle(document.documentElement).colorScheme),
+      'light',
+    );
+    // 验证关闭主窗口隐藏到托盘，二次启动直接唤醒主窗口
+    await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].close());
+    assert.equal(
+      await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().some((w) => w.isVisible())),
+      false,
+    );
+    await app.evaluate(({ app }) => app.emit('second-instance', {}, [], '.'));
+    await page.waitForFunction(() => !document.hidden);
+    await app.evaluate(({ app }) => {
+      setTimeout(() => app.quit(), 30);
+    });
+    console.log('窗口已关闭');
+    await wait(1200);
+    app = undefined;
+    process.kill(pid, 0);
+    app = await launch();
+    const second = await app.firstWindow({ timeout: 15000 });
+    await second.getByText('Flow 视频 · 1.0.0').waitFor({ timeout: 5000 });
+    await second.waitForFunction(() => document.documentElement.dataset.theme === 'light');
+    assert.equal(runtime().pid, pid);
+  } finally {
+    await app
+      ?.evaluate(({ app }) => {
+        setTimeout(() => app.quit(), 30);
+      })
+      .catch(() => {});
+
+    if (pid)
+      try {
+        process.kill(pid);
+      } catch {}
+    await wait(300);
+    rmSync(home, { recursive: true, force: true, maxRetries: 5 });
+  }
+});

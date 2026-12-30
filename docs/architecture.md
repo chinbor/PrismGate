@@ -1,133 +1,168 @@
-# PrismGate 架构与模块索引
+# PrismGate Node 架构
 
-开发与验证步骤见 [贡献指南](../CONTRIBUTING.md)。能力数量以[生成清单](inventory.md)为准。
+## 插件解耦目标与验收
 
-## 1. 核心职责
+目标是宿主与插件之间没有私有源码依赖，插件之间没有直接依赖。双方只共享公开、版本化的协议。桌面通过 JSON-RPC 2.0 和独立 Node 子进程通信。Gate 旧同步存储接口由子进程内的 Worker 适配。共享 Prism 包直接使用标准输入输出，不加载 Gate SDK。
 
-`PrismGate` 运行在 `http://127.0.0.1:18999`，承担三套紧密配合的职责：
-1. **本机 All-in-One 2API 网关总控台（`/api/*` + `ui/` + `gateways/`）**：内置并统一管理 **7 个**本地网关——含 **5 个 Google 账号托管网关**（`AIStudio2API`、`Gemini2API`、`FlowMusic2API`、`Flow2API`、`Vids2API`）与 **2 个独立账号网关**（`Muse2API` / `muse2api`、`Grok2API` / `grok2api`）——的启停、看门狗自愈、日志裁剪、环境自检（`/api/preflight`）、本地代理自动探测（`/api/proxy/detect`）、Google 账号池自动续登、后台免密代理、Colab 算力池与空闲防烧 CU 守护。
-2. **统一多模态聚合网关（`/v1/*` + `mcp_server.py`）**：把 **7 个**底层网关（5 个 Google 服务 + Muse AI + Grok）的异构接口与商业模型 + **13 个 Colab 开源算力虚拟模型（`colab/*`，CPU 0 CU 4 个 + T4 8 个 + A100 1 个分层；已包含在 `GET /v1/models` 目录中，不再重复相加）** 收敛成一套 OpenAI 风格 + 异步任务协议（提供 `/openapi.json` OpenAPI 3.0.3 规范），并通过声明 **11 个工具**（含能力查询、路由预检、统计分析、任务查询/取消及 `transcribe_audio`）的本机 MCP Server `1.2.0` 供外部插件与本机所有 AI Agent 统一调用（离线自动清单见 `docs/inventory.md`）。
-3. **自动化持续演进闭环（`.github/workflows/` + `scripts/daily_radar.py`）**：每日通过 `synced_sha...main` 基线增量追踪 **7 个**上游仓库 + 本仓全量 Issues/PRs/评论 + 可扩展社媒反馈源，自动刷新看板 Issue 并推送离线排队 Webhook 给 T3 Code / 任意 ADE 客户端；打 `v*` Tag 自动构建内置嵌入式 Python 3.12 的 Windows 开箱即用客户端安装包。
+- 分发使用标准 npm 包。package.json 的 prismgate 字段声明协议范围、入口、能力与权限。npm、固定提交的 Git 仓库和本地目录都转换为一致的安装记录。预装只改变来源。发现、预览和安装不执行第三方脚本。
+- 声明式 HTTP 插件由宿主解释。受信代码插件按需在独立 Node 子进程启动，用标准输入输出传输 JSON-RPC 2.0，日志走标准错误。初始化时协商版本与能力。SDK 只提供类型和辅助函数，不导入桌面应用或数据库代码。
+- 宿主管理生命周期、路由、任务、存储和授权。插件负责产品登录流程、模型发现与生成协议。网页会话由宿主按插件和账号隔离，通过限定权限的句柄访问。第三方扩展不得直接获得全局凭据或任意页面脚本执行权限。
+- 子进程只提供故障隔离。社区 webProvider 代码具有当前用户的本机权限，仅可安装可信来源。预览展示文件和整包摘要，启动前复核摘要。执行超时或崩溃时保留任务状态，未知结果禁止自动重提。
+- 参考 [VS Code Extension Host](https://code.visualstudio.com/api/advanced-topics/extension-host)、[JSON-RPC 2.0](https://www.jsonrpc.org/specification)、[Magpie 社区插件](https://github.com/magpie-community/plugins) 和 [DeepSeek Harness 静态索引](https://github.com/deepseek-ai/deepseek-harness/blob/master/docs/user/guide/plugin-market.zh.md)。
 
----
+### 合并前验收
 
-### 从请求定位代码
+1. 移走产品插件目录，宿主、托盘、设置与市场仍可用，模型列表为空。
+2. 仓库外只依赖公开 SDK 创建、测试、打包一个新产品。安装后完成模拟登录、列模型和生成，宿主无源码改动。
+3. 同一受信插件包预装和独立安装使用相同加载器，运行同一套协议测试。越权访问其他插件账号被拒绝。
+4. 插件崩溃、挂起或升级失败，其他插件继续服务。旧版本可恢复，已提交的生成任务不重复执行。
+5. 兼容版本可独立升级，不兼容版本在激活前明确拒绝。卸载后重启没有残留路由。
+6. 对照历史功能逐产品验收。模拟协议测试和真实账号生成分开记录。
 
-- 控制台由 `ui/index.html` 加载各功能脚本，访问 `app.py` 的 `/api/*` 路由。Google 账号状态从 `core/account_sync.py` 跟到 `ui/access.js`，Grok 多账号从 `core/grok_accounts.py`、`core/grok_web_login.py` 跟到同一账号托管面板，任务查询从 `core/task_history.py` 跟到 `ui/history.js`。
-- 外部客户端和 `mcp_server.py` 通过 `/v1/*` 进入聚合层。模型描述在 `core/model_catalog.py`，路由与参数处理在 `core/v1_gateway.py`，异步任务由 `core/v1_task_store.py` 持久化。
-- `core/config.py` 区分程序目录和打包资源目录。源码版从 `scripts/` 启动，便携版直接启动可执行文件。可写配置和数据库跟随程序目录，打包后不能写到临时解压目录。
+## 共享协议 v1
 
-## 2. 目录与模块职责清单
+通用包在 package.json 声明 prism.protocolVersion=1、runtime=node-stdio、manifest=./prism-plugin.json。宿主先校验声明和权限，再以 discoverModels 校验能力。v1 通用包没有 initialize 请求。调用顺序为 quote、execute，需要取消时以相同 runId 调用 cancel。仅接受 free 且 worstCaseCents 为 0 的报价。报价不缓存。Gate 扩展在 initialize 中协商私有接口版本。
 
-```text
-PrismGate/
-├── app.py                        # HTTP 服务器入口（:18999）、/api/* 与 /v1/* 路由分发、pywebview 桌面窗口与系统托盘、后台守护线程
-├── mcp_server.py                 # 零依赖本机 MCP Server 1.2.0（stdio JSON-RPC 2.0，11 个工具，直连 127.0.0.1:18999）
-├── .gitleaks.toml                # Gitleaks 密钥扫描精准误报豁免配置
-├── CHANGELOG.md                  # 人工维护的版本里程碑变更日志
-├── assets/                       # 图标与品牌资源
-├── config/
-│   ├── services.json                 # 7 个内置网关元数据（5 个 Google 网关 + Muse2API + Grok2API；端口、启停脚本、日志路径、默认体检模型）
-│   ├── radar-sources.json            # Daily Radar 巡检配置（7 个上游 main 基线 synced_sha、watch_paths、本仓与社媒源）
-│   └── settings.example.json         # 默认配置模板（不含真实密钥）
-├── gateways/                     # 内置 7 个 2API 网关纯净源码（运行态数据/日志/二进制在 .gitignore 忽略）
-│   ├── AIStudio2API/             # (:2048,  Go)     Google AI Studio 网关
-│   ├── Gemini2API/               # (:8007,  Go)     Gemini Web 网关
-│   ├── FlowMusic2API/            # (:8008,  Go)     Lyria 音乐网关
-│   ├── Flow2API/                 # (:8009,  Python) Google Flow 生图/视频/延长网关（优先解析 runtime/python）
-│   ├── Vids2API/                 # (:8687,  Python) Google Vids 免打码生图/视频/语音网关（优先解析 runtime/python）
-│   ├── muse2api/                 # (:18610, Python) Muse AI 网关（独立账号，优先解析 runtime/python）
-│   └── Grok2API/                 # (:8010,  Go)     Grok Web/Build 网关（独立账号，构建时获取；Console 仅兼容历史解析）
-├── core/                         # 核心业务模块
-│   ├── task_queue.py             # 有界排队、并发限制与按客户端轮转（含零耗时安全估算）
-│   ├── layout.py                 # 目录升级、备份、恢复（含 cp1252 控制台 UTF-8 输出兼容）
-│   ├── task_history.py           # 任务历史查询、参数预览和重试
-│   ├── asset_store.py            # >256KB 大文件 data: 媒体自动落盘（data/assets/）与安全读取索引
-│   ├── v1_http_security.py       # /v1 白名单 CORS、可信媒体绝对地址解析与受保护下载校验
-│   ├── api_keys.py               # 多子 API Key（pgk-*）SHA-256 哈希存储、吊销与 client_id 队列分组绑定
-│   ├── analytics.py              # 近 N 天真实任务统计分析（成功率、模态分布、自动容灾次数）
-│   ├── diagnostics.py            # 一键导出自动脱敏诊断包
-│   ├── openapi.py                # OpenAPI 3.0.3 规范生成（GET /openapi.json）
-│   ├── config.py                 # 常量、便携路径（兼容源码与 PyInstaller sys.frozen）、gateway_path() 与 services.json 加载
-│   ├── preflight.py              # 首次启动环境自检（内置 Python、7 网关完整性、Chrome、代理、端口）与本机代理端口自动探测
-│   ├── v1_gateway.py             # /v1 聚合核心：auto/* 智能路由、候选链容灾、参数归一化、前置校验、TTS/ASR
-│   ├── v1_task_store.py          # /v1 异步任务 SQLite 轻量持久化层（显式 conn.close() 兼容 Windows 文件锁）
-│   ├── colab_client.py           # 多账号 Google Colab CLI 授权、算力 CU 汇总、脚本执行与空闲自动释放守护
-│   ├── colab_voice_clone.py      # Colab F5-TTS 开源语音克隆 Worker（/v1/audio/speech model="colab/voice-clone"）
-│   ├── colab_studio.py           # Colab 无限画布多媒体工具箱（13 个 colab/* 虚拟模型，CPU 0 CU + T4 + A100 分层 + Drive 缓存）
-│   ├── model_catalog.py          # 7 网关模型抓取、缓存、去重、三维能力画像（15 细分能力 + S/A/B/Legacy 梯队 + supported_params）
-│   ├── grok_adapter.py           # Grok2API 渠道前缀、默认 Web、对话/生图/视频/TTS/ASR 适配与健康探测
-│   ├── grok_accounts.py          # Grok 多账号托管：仅 Web/Build 可导入刷新；Console 本地拒绝并保留历史解析
-│   ├── model_tester.py           # 底层多模态适配执行器（openai_chat / gemini_native / flow / muse / grok），负责协议转换与媒体提取
-│   ├── model_health.py           # model-health.json 健康账本、404/410 下架识别、3~5 分钟内存短熔断、model-lifecycle.json 动态上下架
-│   ├── health_check_runner.py    # 后台低速巡检调度器（按当前主力 S 级模型动态体检）
-│   ├── account_probe.py          # 7 网关账号健康探测、Google 订阅等级（Free/Plus/Pro/Ultra）权威聚合与 Flow2API 等级回写
-│   ├── account_sync.py           # 基于持久化 Chrome Profile 的一键/后台自动续登与 5 个 Google 网关同步（含冷却、串行锁与冲突保护）
-│   ├── admin_auth.py             # 统一后台凭据同步（.env / TOML / SQLite bcrypt）与 Flow/FlowMusic/Vids 本机免密反代（:18991/:18992/:18993）
-│   ├── desktop_shell.py          # 桌面窗口、pystray 系统托盘与单实例唤醒（GUI 依赖懒加载）
-│   ├── manager_exit.py           # 非阻塞彻底退出控制器（隔离托盘、窗口与子进程清理）
-│   ├── service_lifecycle.py      # 关窗隐藏与彻底退出状态机
-│   ├── product_status.py         # 产品级运行/路由/账号健康状态聚合
-│   ├── muse_accounts.py          # Muse2API 独立账号状态、免插件导入/续登与保活管理
-│   ├── muse_web_login.py         # Muse 按账号隔离的独立持久化浏览器免插件网页登录管理
-│   ├── muse_admin_http.py        # Muse2API 本机管理代理桥接
-│   ├── settings_store.py         # 设置持久化读写封装
-│   ├── settings_backup.py        # 设置自动备份与恢复管理
-│   ├── safe_backup.py            # 脱敏安全备份工具
-│   └── log_manager.py            # 事件环形缓冲与网关大日志自动裁剪
-├── ui/                           # 原生零构建前端控制台（新增资源须同步加入 app.py 静态白名单）
-│   ├── index.html                # 主控台、环境自检、系统/代理设置、账号同步、Colab 模板、聚合监控与折叠式运维工具栏
-│   ├── app.js / style.css        # 主控台状态同步、模型测试、主题切换与基础样式
-│   ├── access.js / access.css    # Google 账号池同步、逐网关重试与 Colab 算力台交互
-│   ├── history.js / history.css  # 异步任务历史分页、详情与重试交互
-│   ├── model_details.js / .css   # 模型能力详情抽屉
-│   ├── nav.js                    # 控制台一级导航与状态联动（静态资源版本 20261226ps9）
-│   └── ops.js                    # 折叠式运维工具栏（路由预检 / 30 天统计 / 子 API Key / 导出脱敏诊断包）
-├── scripts/
-│   ├── check.py                  # 本地、CI 与发布共用检查入口
-│   ├── 启动管理器.ps1 / .vbs      # Windows 源码版启动器
-│   ├── daily_radar.py            # 插件化多源巡检雷达（Compare API 基线增量、全量分页 Issues/评论、65KB 防 422、--mark-synced）
-│   ├── build-windows-go-gateways.ps1 # 固定源码提交构建 Windows Go 网关（AIStudio2API / Gemini2API / FlowMusic2API）
-│   ├── windows_portable_bundle.py    # Windows 便携包白名单暂存、打包与 ZIP 契约校验
-│   ├── windows_portable_deps.py      # 便携嵌入式 Python 3.12 运行时依赖与 import 隔离校验
-│   ├── portable_sitecustomize.py     # 便携运行时受控 sys.path 初始化
-│   └── generate_inventory.py     # 离线可复现能力清单生成与漂移校验（services.json / COLAB_VIRTUAL_MODELS / AUTO_ALIASES / mcp_server.TOOLS）
-├── docs/
-│   ├── inventory.md              # 自动生成的服务、Colab 虚拟模型、自动路由与 MCP 工具离线清单（CI 校验漂移）
-│   ├── daily-triage-prompt.md    # 跨 ADE（T3 Code / Claude Code / Codex / Cursor）通用每日分诊提示词
-│   └── images/                   # 脱敏高清界面截图（dashboard.png / v1-gateway.png）
-├── .github/
-│   ├── ISSUE_TEMPLATE/           # bug_report / feature_request / config.yml
-│   ├── pull_request_template.md  # PR 核查模板
-│   ├── release.yml               # GitHub Release 自动分类配置
-│   ├── dependabot.yml            # 依赖更新巡检配置
-│   └── workflows/
-│       ├── ci.yml                # 并发控制 + Windows 单测/语法/清单漂移/核心 E2E + Playwright Edge UI E2E + Gitleaks
-│       ├── release-windows.yml   # 自动编译 Go 网关 + PyInstaller + 嵌入 Python 3.12（剔除 playwright）+ 冒烟测试 + 发布 Release
-│       └── daily-radar.yml       # 每日 07:17 UTC+8 巡检看板刷新 + Artifact 归档 + Webhook 推送
-└── tests/                        # unit/、integration/、e2e/
+独立 tgz 安装与宿主源码无关。手动授权绑定解包后文件树的 SHA-256，启动前重新检查。撤信会清除授权并等待子进程退出。应用外的 SDK 归档 SHA-256 与安装目录摘要不同。可用 PRISM_CONTRACT_TGZ 和 PRISM_CONTRACT_SHA256 指定离线验收原包，未设置时仅用测试夹具。测试不依赖相邻仓库。
+
+## 启动与权限
+
+Electron 主进程维护托盘、文件选择和独立网页窗口。渲染层仅通过 preload 调用受控 IPC。每个网页会话使用独立的持久化 partition，窗口关闭后可以重新打开。移除时清理站点数据和缓存。网站可能拒绝内嵌浏览器或弹窗登录，同步登录态会将认证数据提供给对应的内置产品插件，不能据此推断订阅权益已验证。
+
+后台由 Node 24 运行。Fastify 将管理接口与对外网关分别绑定到本机回环。管理接口使用随机令牌，客户端使用可撤销的子密钥。gate.sqlite 保存插件、账号、分组与偏好，tasks.db 存储子密钥摘要、任务与资产元数据。API Key 保存在本机数据库中，未提供操作系统密钥库加密。请保护整个数据目录。
+
+## 插件契约
+
+网页登录时宿主管理独立窗口和会话，受信插件通过 webProvider 的 webUrl、requiredCookies、可选 loginReady 和 extractSession 判断是否完成登录。登录必须回到产品来源，账号写入成功且插件返回 closeLogin 后才关闭登录窗口。普通「打开网页」不自动关闭。中途退出可从原会话继续。
+
+内置网页插件通过 prism-plugin.json 的 accountDriver 控制账号入口。web 仅支持网页登录，web+api-key 另提供官方密钥接入。SDK 同时校验新增密钥的权限。外部 openai-http 运行时仅提供密钥接入。
+
+插件通过自身 npm 包的 prism-plugin.json 提供 usage.summary、usage.steps 和可选 usage.note。桌面只展示纯文本，不执行说明中的代码。需要登录的操作指南由插件提供 profileScoped 和同源链接。
+
+插件可实现只读 readAccountInfo(ctx, account)，登录、手动刷新以及账号页请求 includeBenefits 时调用。列表按会话版本缓存 60 秒，跳过停用账号。仅展示校验过的 tier、expiresAt（套餐到期）、refreshAt（额度刷新）、credits、tokens、computeUnits、unitsPerHour、quotas（分项余量与总量）、modelCount 和检查时间。时间戳使用毫秒。AI Studio 在等级查询缺失时只核对该分区默认账号 Google One 的当前方案，不采用推荐项。无法核实的字段留空，不用会话过期时间推算会员期限，不根据可见模型推断订阅等级。刷新权益失败不阻断登录。展示用的权益快照不能签发报价。
+
+- 内置包导出接收 provider 的 ESM 工厂。插件声明服务地址、网页入口、指南和附加模型。PluginHost 经独立进程调用 status、accounts、models、testModel、power 和内部 endpoint。热替换先校验候选实例，旧实例等请求完成后退出。Worker 不作为第三方代码沙箱。
+- npm、GitHub 和本地市场来源走同一清单解析流程。声明式插件禁止可执行入口。社区 webProvider 允许同名适配器和 web 或 web+api-key 账号驱动，按 package.json 的 files 属性安装扁平的 .mjs、.json 和 .md 文件。最多声明 20 项，每项至多 256 KiB，含自动补齐的 package.json 合计至多 2 MiB。HTTP 兼容包按启用账号分别发现模型，执行绑定到返回该模型的账号。内置产品同名模型优先使用可运行的网页账号，其次按添加顺序选择。更换服务地址前需移除旧账号。详见 [SDK 开发说明](../packages/plugin-sdk/README.md)。
+- SDK 的 serve 命令用于独立联调，支持模型发现和非流式聊天。桌面后台另有流式聊天、语音、图片和异步媒体路由。两者尚未完全合并。
+
+### Colab 算力插件
+
+旧版依据为 03f4fc18 的 core/colab_client.py、core/colab_studio.py 和 core/colab_voice_clone.py，口播路线见 02e566ef。模型能力页列出配方的输入、默认硬件和执行时限。以下是旧版运行配置，并非对当前库存或执行成功率的保证。
+
+| 默认运行时 | 配方 | 新版执行设计 |
+| --- | --- | --- |
+| CPU | Whisper 字幕、分轨、视频转 GIF、Kokoro | CLI 按任务临时分配，完成后释放 |
+| T4 | F5-TTS、MMAudio、抠图、ACE-Step、SDXL Lightning、超分补帧、LTX、Sonic | CLI 按任务申请，先检查显存和依赖，未获资源时等待或结束 |
+| A100 | MiniMax-H3 | 优先同账号已初始化的 A100。无可复用机器时引导打开或导入预置 Notebook。Sonic 只作可选替代 |
+
+**已实现**  网页分区只读同步套餐、计算单元、消耗速率和可申请规格。planCompute 只返回下一步。预置 Notebook 使用所选网页账号的独立会话打开，也可以定位本地文件。只允许插件声明的同源指南，已有页面打开时不替换用户当前页面。历史兼容服务记录只保留在本机，不能用于路由或新增账号。
+
+**执行器接入设计，尚未实机验收**
+
+1. 网页、CLI、运行时分别识别。插件为每个账号维护独立授权上下文，绑定经核对的 CLI 身份、网页会话版本和运行时 ID。多账号由用户指定。身份不明或 CLI 使用共享系统默认凭据时停止，不在全局凭据库切换账号。
+2. 预检展示模型、输入、目标硬件、既有实例归属、余额、预计上限及证据时间。CU 消耗速率不代表本次总成本。无可靠上限时拒绝自动下单。查看账号、刷新模型和路由预检均不申请资源。
+3. 经确认后由 Node 插件调用隔离的可选 CLI 执行端，宿主无 Python 依赖。以业务任务号创建唯一运行时租约，记录申请、环境准备、权重就绪、执行、取回、释放各阶段。执行端只接收已登记配方和校验后的参数。远端先验证实际 GPU、可用显存及环境版本，再上传任务素材。
+4. 用户已有实例须确认闲置并授权复用。A100 先检查 ComfyUI 和 MiniMax-H3 权重，未就绪时提示运行 Notebook 前两格。CLI 支持的 GPU 参数不等于账号能分到机器。已明确分配失败时不重试高阶卡，不自动替换模型、账号或升卡。提交结果未知时只查原会话。
+5. 只释放本次任务创建并持有租约的实例。用户已有实例保留，取消或失败时仍需确认释放结果。重启后先恢复租约，无法确认时提示核对，不自动重复执行。
+
+## 路由和任务
+
+模型名使用插件 ID 加斜线和原始模型名。手动、优先和会话分组根据在线模型列表选择。auto 别名选择首个符合类别的在线模型，没有成本或质量评分。插件声明的类别不代表该模型已验收。
+
+异步请求先记录本地任务，再提交到上游。幂等键按客户端隔离。上游编号与账号和地址绑定，重启后由客户端按本地编号继续查询。提交时中断的任务保留为 unknown，不自动重发。共享协议插件支持转发取消，其他任务默认只在本地取消。历史 tasks.db 中的 v1_tasks 只读，旧子密钥沿用原表。旧版 v1-tasks.db 由用户从「任务与作品」明确选择，只读查询任务摘要和详情。generated_assets 按任务编号和资源编号双重核对。旧库不加入公共 HTTP 路由，也不加载旧账号或密钥。设置备份只包含插件清单、路由组和偏好。
+
+MCP 入口 desktop/mcp.mjs 通过本机子密钥访问 HTTP 网关。工具声明见 [能力清单](inventory.md)。自动化测试只验证工具发现和部分调用，不代表付费或真实账号端到端验收。
+
+## 本机只读契约 v1
+
+带本机 Bearer 子密钥访问 GET /v1/models 或 GET /api/v1-gateway/capabilities。两者的模型对象保留 id 和 category，并包含以下字段。当前产品没有经核验的费用上限或实时配额，因此默认返回未知。这里只读目录，不调用生成或算力分配。共享插件执行前的逐次报价不作为目录价格。
+
+```json
+{
+  "billing": {"costType":"unknown","worstCaseCents":null,"currency":null,"source":null,"asOf":null},
+  "quota": {"remaining":null,"unit":null,"source":null,"asOf":null}
+}
 ```
 
-> **运行态文件** 由 `data/`、`logs/` 及各内置网关独立管理。详见[任务调度和备份恢复](queue-and-storage.md)。
+null 表示未知，不可作为零、免费、无限额或自动付费依据。积分归入独立单位的配额，不换算成现金。分组不继承候选的费用承诺。capabilities.taskContract.version 为 1。
 
----
+- POST /v1/images/tasks、/v1/videos、/v1/audio/tasks 支持可选 Idempotency-Key，最长 256 字符。其他生成端点不提供此保证。键按子密钥隔离，在同一子密钥下跨这三个端点唯一。随本地任务记录保留，无独立过期时间。数据库被移除或更换后不保证去重。
+- 同一键、同一端点和原始 JSON 请求体返回 HTTP 200 和同一任务的当前状态。对象键顺序不影响比较，数组顺序、模型名与参数值参与比较。并发请求可能看到 submitting。不同请求返回 409，超长键返回 400。新记录先查重再路由，升级前旧摘要仍需原路由可解析。unknown 不自动重发，换键可能产生第二次计费。
+- POST /v1/tasks/{id}/cancel 仅允许同一调用方取消 queued、running、processing。其他客户端或不存在的任务返回 404，终态或重复取消返回 409。成功返回 ok 和 cancel_scope。local 只停止本地跟踪，plugin 表示插件确认收到取消。两者均不保证上游停止或退费。
+- GET /api/v1-gateway/analytics?days=30 只统计当前子密钥，支持 1 至 365 天。成功率分母仅计成功和失败，缺少样本返回 null。旧版作品库仅在桌面单独查看。
 
-## 3. `/v1` 聚合层与 Colab 工具箱设计约定
+### 提交途中取消与按键核对
 
-### 3.1 智能路由别名（`auto/*`）与 6 种策略
-在 `core/v1_gateway.py` 的 `_AUTO_ALIAS_MAP` 维护，遵循 **「免积分主力优先 → 耗积分高阶兜底」** 原则，结合短熔断、近 7 天 SQLite 预热指标与单模型精确可用账号数（`available_accounts`）自动过滤；支持通过请求头 `X-Routing-Strategy` 或 `/api/v1-gateway/route-preview` 选择 `balanced`、`free`、`fast`、`quality`、`stable`、`cost` 6 种策略，并落盘返回简明中文 `routing_reason`：
-- `auto/chat-best` / `auto/chat-fast`：旗舰 / 轻量文本与多模态对话
-- `auto/image-best`：通用生图与参考图编辑（传 `images` 自动进入图生图）。聚合生图接口只接受 `images`/`image`，不把 `reference_image` 当作别名
-- `auto/video-best` / `auto/video-ref`：通用生视频 / 多图主体参考生视频
-- `auto/music-best` / `auto/tts-best`：音乐作曲 / 语音配音
+提交前用原 Bearer 读取 GET /api/v1-gateway/capabilities，将 `taskContract.idempotency.scopeId` 与原 Idempotency-Key、原提交路径 endpoint 一起持久化。scopeId 是每库每调用方的不透明标识，正常重启保持不变。预检和提交也应携带 `scopeHeader` 指定的 X-Prism-Scope，避免换库后提交。旧版提交仍允许省略此头，但没有原范围证据的旧记录不能自动核销。
 
-### 3.2 Colab 开源算力虚拟模型（`colab/*`，共 13 个，CPU + T4 + A100 分层）
-由 `core/colab_studio.py` 与 `core/colab_voice_clone.py` 提供，自动曝光在 `GET /v1/models`（已包含在目录总数中，不再重复相加；完整表见 `docs/inventory.md`）：
-- **免费 CPU（0 CU 消耗，4 个）**：`colab/video-to-gif`（高清循环 GIF）、`colab/kokoro-tts`（82M 极速旁白）、`colab/whisper-srt`（字/句级 SRT 字幕）、`colab/stem-split`（Demucs 人声/伴奏分离）
-- **经济 T4（8 个）**：`colab/voice-clone`（F5-TTS 音色克隆）、`colab/talking-sonic`（Sonic + RealESRGAN 超分数字人口播）、`colab/music-acestep`（带歌词人声歌曲）、`colab/sdxl-lightning`（4 步极速生图/LoRA）、`colab/ltx-video`（2B 极速分镜视频）、`colab/upscale-rife`（1080p/2K 超分+补帧）、`colab/foley`（MMAudio 画面拟音）、`colab/rmbg`（透明 PNG 抠图）
-- **高阶 A100（1 个）**：`colab/talking-minimax-h3`（ComfyUI v3 + MiniMax-H3 精品数字人口播，自动复用在线 A100）
+分别检查 `taskContract.idempotency` 下 lookup、cancel、cancelTask 的 method、path。三个接口均要求原 Bearer、X-Prism-Scope、Idempotency-Key 和 endpoint，仅覆盖上述三个异步端点。不要在 URL 中传密钥、范围或幂等键。缺范围返回 428 SCOPE_REQUIRED，范围不符返回 409 SCOPE_MISMATCH。以下示例用 S 代指原 scopeId。
 
-### 3.3 参数归一化、容灾与动态生命周期
-- **画幅自动换算**：OpenAI `size` 自动归一化为 `aspect_ratio`。视频普通参考图走 `images`/`image`；`first_frame`/`last_frame` 只对目录显式声明的 Flow I2V 生效，不从 `max_images` 或协议名推导。非 Flow I2V 模型应使用 `images`。同时支持 `negative_prompt`、`n`、`video_media_id`、`reference_audio`、`lyrics`、`lora`、`boomerang` 等参数。`supports_audio` 表示输出音频，`supports_reference_audio` / `reference_audio` 才表示参考音频输入。本机参考音频短引用只在显式 Colab `stem-split`、`voice-clone`、`talking-sonic`、`talking-minimax-h3` 上按同主体校验后于内存展开。
-- **持久化与大文件资产**：由 `core/v1_task_store.py` 写入 `data/databases/v1-tasks.db`；超过 256KB 的 `data:` 媒体由 `core/asset_store.py` 自动转存至 `data/assets/`，对外 `/v1` 响应统一返回可信绝对地址（`<public_base>/v1/assets/{id}`，兼容历史 `/api/v1-gateway/assets/{id}` 相对路径与旧读取入口），HTTP 读取严格遵循 `/v1` 请求头鉴权（不以本机 `Host` 或首页访问授予会话），桌面端通过 `pywebview` 进程内桌面桥实现页内预览与受控保存；重启时自动从 SQLite 预热近 7 天模型成功率与耗时指标，遗留未完成任务标 `failed`。
-- **错误三分类**：`model_health.classify_error` 识别 `deprecated`（含 HTTP `404` / `410 Gone`，7 天自动隐藏并定期复探）、`requires_pro`/`requires_ultra`（按在线账号池订阅等级动态显隐）、`transient`（3~5 分钟内存短熔断）。
+- `GET /v1/idempotency/lookup?endpoint=%2Fv1%2Fvideos` 仅查本地记录，不轮询上游、不占用键。未观察到任务时返回 HTTP 200 和 `{"scopeId":"S","idempotencyKey":"demo","endpoint":"/v1/videos","status":"unknown","sealed":false}`。原请求仍可能在途。
+- `POST /v1/idempotency/cancel?endpoint=%2Fv1%2Fvideos` 可发空对象。尚未建单时原子封存，重复取消或查询均返回 `{"scopeId":"S","idempotencyKey":"demo","endpoint":"/v1/videos","status":"rejected","sealed":true}`。此后同键迟到提交返回 409 CANCELLED_BEFORE_DISPATCH。
+- 已建单时两接口均返回 `{"scopeId":"S","idempotencyKey":"demo","endpoint":"/v1/videos","status":"accepted","sealed":false,"taskId":"任务编号"}`。仅表明 Gate 已建单。端点冲突返回 409 ENDPOINT_CONFLICT。
+- `POST /v1/idempotency/tasks/{id}/cancel?endpoint=%2Fv1%2Fvideos` 发空对象。在同一写事务核对调用方、范围、端点、键、任务编号和可取消状态。绑定不符返回 409 TASK_BINDING_MISMATCH，状态不可取消返回 409 TASK_NOT_CANCELLABLE。成功回显 scopeId、idempotencyKey、endpoint、taskId、ok:true 和 cancel_scope。禁止自动降级到普通按编号取消。取消已建任务不证明未派发或可退款。
+
+客户端先持久化取消意图，重启禁止自动重提、换键或重新报价。只有原范围连续可信且 HTTP 200 回显范围、键和端点匹配，status 为 rejected 且 sealed:true，才可据此释放预留。旧记录缺范围、校验失败或连续性不明时保持 unknown，禁止补填新范围。清理任务后原键提交返回 409 TASK_ARCHIVED。
+
+每次新建键占用记录时，同时推进 tasks.db 与 tasks-continuity.db 的随机检查点。启动时若路径、文件身份或检查点不匹配，会重新分配范围。两个文件连同原路径和文件身份一起回滚（例如整机快照）无法仅靠本地数据识别。恢复或克隆时首次启动设置 `PRISMGATE_RESET_SCOPE=1` 强制轮换，后续启动移除此变量。轮换只适用于新操作，旧操作需人工核对。无法排除整机回滚的环境应关闭自动核销。
+
+### 隔离回环联调
+
+只给由测试启动器控制的本地模拟服务使用。设置独立临时 PRISMGATE_NEXT_HOME，并在启动 Gate 子进程时传入 PRISMGATE_LOOPBACK_QUOTE。每次重启都需提供。以下是启动器配置示例，其中 declaration 必须来自操作者独立核验的测试夹具常量，禁止从模型发现、第三方清单或请求体自动复制。
+
+```js
+import { createHash } from 'node:crypto';
+const env = {
+  PRISMGATE_NEXT_HOME: gateHome,
+  PRISMGATE_LOOPBACK_QUOTE: JSON.stringify({
+    pluginId, modelId, category: 'image', baseUrl: upstream.baseUrl,
+    apiKeySha256: createHash('sha256').update(upstreamTestKey).digest('hex'),
+    expiresAt: Date.now() + 600_000,
+    billing: declaration.billing, quota: declaration.quota,
+  }),
+};
+```
+
+仅允许 openai-http，精确匹配 http://127.0.0.1:端口/v1、插件 ID、未加前缀的模型 ID、类型和上游测试账号指纹。expiresAt 是毫秒时间戳，最多向前 15 分钟。费用必须是 free、0、USD。剩余额度必须为非负安全整数，单位为 images 或 videos。billing 和 quota 均需携带与测试夹具一致的 source 和 asOf。原样保留测试数据的时间，禁止当成真实订阅余额。未配置、声明不符、过期及分组模型仍为未知。该配置仅用于目录联调，不能证明任意本地转发服务免费，也不会限制上游扣费。
+
+### Canvas 绑定报价 v1
+
+GET /api/v1-gateway/route-preview 默认展示路由。声明 taskContract.quoteDiagnostics 时可用原子密钥请求 GET /api/v1-gateway/route-preview?diagnostics=1&model=flow%2Fnano-banana-2.1。此模式只检查内置产品本地登记和模型缓存，无上游请求。accountEnabled 与 modelCached 不能证明登录有效。HTTP 200 且 code 为 UNKNOWN_COST_BLOCKED 时，查看 missing 和 nextSteps，禁止提交。
+
+内置渠道的 quoteSupported=false、bindingReason=CHANNEL_QUOTE_UNSUPPORTED 表示渠道不支持绑定报价，客户端应优先显示渠道限制，不引导重复登录。accountState 单独区分 not_configured（未添加）、disabled（全部停用）和 enabled（有启用记录，未验证登录有效性）。modelCacheMatch 为 none、single 或 multiple，只描述启用账号的本地模型缓存。即使只有一次命中，也不能确定实际派发账号。accountBound=false 只表示没有绑定报价，不能据此推断未登录。
+
+绑定报价使用同路径 POST，能力标识见 capabilities.taskContract.quote。目前只为上述受控回环夹具签发，真实渠道没有可信上限时拒绝。客户端必须检查能力标识，预检失败不得降级为普通请求。
+
+1. 为每个用户操作生成一个稳定的 Idempotency-Key，例如 pgq1. 加 UUID。后缀允许 1 至 251 个字母、数字、下划线或短横线。预检和提交均用同一 Gate Bearer 子密钥、同一幂等键。
+2. POST /api/v1-gateway/route-preview，Content-Type 为 application/json。请求示例中的模型 ID 应替换为目录中的具体模型，不能用分组或 auto。仅接受单张或单段。
+
+    {"endpoint":"/v1/images/tasks","body":{"model":"local-photo/picture","prompt":"示例","n":1}}
+
+3. 200 返回 quoteToken、expiresAt（毫秒时间戳）、id、category、billing 和 quota。协议上限为 60 秒，Gate 实际签发最多 59 秒，为两端读钟偏差预留 1 秒。费用声明更早到期时沿用其期限。凭证仅存于当前 Gate 进程内，禁止记录或转发给上游。
+4. POST /v1/images/tasks 或 /v1/videos，增加 X-Prism-Quote 请求头，值为 quoteToken。请求体只发送预检中的 body，对象属性顺序可变。校验调用方、账号、会话修订、地址、模型、费用证据、端点和全部参数。禁用重启账号、改密钥、变更额度或换账号均不能使用原报价。拒绝时不切换模型或账号。
+5. 重试时保持原来的子密钥、请求体和幂等键。已经入库的相同操作返回任务当前状态，即使报价已失效也只读重放。未提交的报价随进程重启失效，可持原键重新预检。结果不确定时禁止自动换键。普通无前缀请求仍为兼容接口，不提供此保护。
+
+| HTTP | code | 含义 |
+| --- | --- | --- |
+| 400 | INVALID_QUOTE_REQUEST | 键格式、模型或端点不支持 |
+| 403 | UNKNOWN_COST_BLOCKED | 没有可核实的零费用证据或额度不足 |
+| 403 | QUOTE_INVALID | 缺少凭证、调用方或键不匹配、凭证已清理 |
+| 409 | QUOTE_MISMATCH | 提交参数或端点与未使用的报价不符 |
+| 409 | QUOTE_STALE | 凭证过期或绑定的执行条件变化 |
+| 429 | QUOTE_LIMIT | 活跃报价达到上限 |
+
+示例拒绝响应为 {"code":"UNKNOWN_COST_BLOCKED","error":"UNKNOWN_COST_BLOCKED"}。已入库任务若使用同一键提交不同请求，沿用原有 HTTP 409 幂等冲突响应。
+
+## 迁移边界
+
+| 现有产品 | 可验证的迁移路径 | 尚未满足的条件 |
+| --- | --- | --- |
+| Gemini、AI Studio | 两者可网页登录，仅 AI Studio 提供 [Google OpenAI 兼容接口](https://ai.google.dev/gemini-api/docs/openai)可接 API Key | Web 登录、会话隔离和原订阅权益需单独验收 |
+| Flow、Vids | [Google 视频 API](https://ai.google.dev/gemini-api/docs/video)可用于评估视频生成 | Flow 已用模拟网页响应验证操作编号、提交和重启查询。两者均需真实授权验收 |
+| FlowMusic | [Lyria](https://ai.google.dev/gemini-api/docs/music-generation)可用于评估音乐生成 | 验证模型、配额、音频返回与授权差异 |
+| Grok | [视频 API](https://docs.x.ai/developers/model-capabilities/video/generation)提供调研入口 | 分别验证 Web、Build 授权和任务状态，不自动启用付费渠道 |
+| Muse | 保留图像、视频、文本作为验收项 | 暂未确认等价的公开接口，不能承诺网页登录迁移 |
+| Colab | 账号权益、13 项配方与算力预检，见上方 Colab 算力插件 | 已恢复网页打开和定位本地文件，仍需连接远端算力与会话，不能保证 A100 分配 |
+
+
+旧 Python/Go 网关源码、core、driver.py 与 runtime 已从主工作区移除（保留在 Git 历史中可追溯）。新桌面、开发与发布链路完全基于 Node 24 运行。Colab 的 Notebook 是由用户在远端环境运行的示例，不由本机后台执行。

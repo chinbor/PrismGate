@@ -1,0 +1,19 @@
+{
+  "id": "flowmusic",
+  "version": "1.0.0",
+  "protocolVersion": 1,
+  "name": "Flow Music",
+  "family": "Google",
+  "service": "flowmusic2api",
+  "summary": "使用 Google Flow Music（Lyria）根据风格提示词与歌词异步生成音乐音轨。",
+  "notices": [
+    "套餐到期时间、积分和 tokens 由产品接口分别返回，登录会话有效期与会员套餐有效期不同。",
+    "音乐任务采用异步轮询等待音轨就绪，请勿在生成中反复重复提交相同请求。"
+  ],
+  "accountDriver": "web",
+  "adapter": "flowmusic",
+  "capabilities": [
+    "music"
+  ],
+  "entry": "index.mjs"
+}

@@ -1,0 +1,24 @@
+{
+  "id": "vids",
+  "version": "1.0.0",
+  "protocolVersion": 1,
+  "name": "Vids",
+  "family": "Google",
+  "service": "vids2api",
+  "summary": "通过 Google Vids 文档编辑器上下文调用图片、视频、语音和音乐 4 项内置创作能力。",
+  "riskNote": "需打开 Vids 文档编辑页",
+  "notices": [
+    "Google Vids 的额度查询与生成均依赖具体文档编辑页（/videos/d/.../edit）的初始化上下文（espresso_api_key 与 docs-est）。",
+    "停留在列表首页时，插件不会自动新建文档，也不会伪造模型或把未知额度显示成零。",
+    "vids-image 与 vids-video 需具备对应 Google AI Pro / Workspace 权限。"
+  ],
+  "accountDriver": "web",
+  "adapter": "vids",
+  "capabilities": [
+    "image",
+    "video",
+    "speech",
+    "music"
+  ],
+  "entry": "index.mjs"
+}

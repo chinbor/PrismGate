@@ -1,0 +1,140 @@
+{
+  "schemaVersion": 2,
+  "registry": {
+    "name": "PrismGate Plugin Registry",
+    "officialScope": "@prismgate",
+    "repository": "https://github.com/prismgate-dev/PrismGate"
+  },
+  "official": [
+    {
+      "id": "aistudio",
+      "name": "AI Studio",
+      "version": "1.0.0",
+      "packageName": "@prismgate/plugin-aistudio",
+      "family": "Google",
+      "summary": "使用 Google AI Studio 网页订阅或开发者 API Key 进行对话、生图、语音合成、音频转写与视频/音乐生成。",
+      "capabilities": [
+        "text",
+        "image",
+        "video",
+        "music",
+        "speech"
+      ],
+      "accountDriver": "web+api-key",
+      "license": "MIT",
+      "riskNote": "需本机正版 Chrome/Edge",
+      "tier": "official",
+      "kind": "npm",
+      "spec": "@prismgate/plugin-aistudio@1.0.0"
+    },
+    {
+      "id": "flow",
+      "name": "Flow",
+      "version": "1.0.0",
+      "packageName": "@prismgate/plugin-flow",
+      "family": "Google",
+      "summary": "使用 Google Flow 生成高质量图片与 Veo 3.1 视频，支持多参考图缓存复用及视频续写。",
+      "capabilities": [
+        "image",
+        "video"
+      ],
+      "accountDriver": "web",
+      "license": "MIT",
+      "tier": "official",
+      "kind": "npm",
+      "spec": "@prismgate/plugin-flow@1.0.0"
+    },
+    {
+      "id": "flowmusic",
+      "name": "Flow Music",
+      "version": "1.0.0",
+      "packageName": "@prismgate/plugin-flowmusic",
+      "family": "Google",
+      "summary": "使用 Google Flow Music（Lyria）根据风格提示词与歌词异步生成音乐音轨。",
+      "capabilities": [
+        "music"
+      ],
+      "accountDriver": "web",
+      "license": "MIT",
+      "tier": "official",
+      "kind": "npm",
+      "spec": "@prismgate/plugin-flowmusic@1.0.0"
+    },
+    {
+      "id": "gemini",
+      "name": "Gemini",
+      "version": "1.0.0",
+      "packageName": "@prismgate/plugin-gemini",
+      "family": "Google",
+      "summary": "使用 Google Gemini 网页账号进行多模型对话、图像生成与语音朗读（TTS）。",
+      "capabilities": [
+        "text",
+        "image",
+        "speech"
+      ],
+      "accountDriver": "web",
+      "license": "MIT",
+      "tier": "official",
+      "kind": "npm",
+      "spec": "@prismgate/plugin-gemini@1.0.0"
+    },
+    {
+      "id": "grok",
+      "name": "Grok",
+      "version": "1.0.0",
+      "packageName": "@prismgate/plugin-grok",
+      "family": "Grok",
+      "summary": "使用 Grok 网页账号进行流式/非流式对话与 Imagine 图像创作，按账号订阅权限自动发现可用模型。",
+      "capabilities": [
+        "text",
+        "image",
+        "video"
+      ],
+      "accountDriver": "web",
+      "license": "MIT",
+      "tier": "official",
+      "kind": "npm",
+      "spec": "@prismgate/plugin-grok@1.0.0"
+    },
+    {
+      "id": "muse",
+      "name": "Muse",
+      "version": "1.0.0",
+      "packageName": "@prismgate/plugin-muse",
+      "family": "Muse",
+      "summary": "使用 Muse 网页账号进行对话、图片生成（含 2.0）与两阶段异步视频创作。",
+      "capabilities": [
+        "image",
+        "video",
+        "text"
+      ],
+      "accountDriver": "web",
+      "license": "MIT",
+      "tier": "official",
+      "kind": "npm",
+      "spec": "@prismgate/plugin-muse@1.0.0"
+    },
+    {
+      "id": "vids",
+      "name": "Vids",
+      "version": "1.0.0",
+      "packageName": "@prismgate/plugin-vids",
+      "family": "Google",
+      "summary": "通过 Google Vids 文档编辑器上下文调用图片、视频、语音和音乐 4 项内置创作能力。",
+      "capabilities": [
+        "image",
+        "video",
+        "speech",
+        "music"
+      ],
+      "accountDriver": "web",
+      "license": "MIT",
+      "riskNote": "需打开 Vids 文档编辑页",
+      "tier": "official",
+      "kind": "npm",
+      "spec": "@prismgate/plugin-vids@1.0.0"
+    }
+  ],
+  "community": [],
+  "plugins": []
+}

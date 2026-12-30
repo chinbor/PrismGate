@@ -1,0 +1,33 @@
+name: Plugin market review
+on:
+  pull_request:
+    paths:
+      - config/market-submissions.json
+      - config/plugin-market.json
+      - plugins/**
+      - scripts/build-market.mjs
+      - desktop/src/code-bundle.ts
+      - packages/plugin-sdk/check.mjs
+      - .github/workflows/plugin-market-review.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  review:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Install archive reader for npm submissions
+        run: |
+          if node -e "process.exit(require('./config/market-submissions.json').community.some(x => x.kind === 'npm') ? 0 : 1)"; then
+            npm ci --prefix desktop --omit=dev --ignore-scripts --no-audit --no-fund
+          fi
+      - run: node scripts/build-market.mjs --check

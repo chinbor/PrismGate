@@ -1,0 +1,17 @@
+{
+  "name": "@prismgate/plugin-muse",
+  "version": "1.0.0",
+  "license": "MIT",
+  "private": true,
+  "files": [
+    "prism-plugin.json",
+    "README.md",
+    "index.mjs"
+  ],
+  "prismGate": {
+    "manifest": "./prism-plugin.json",
+    "entry": "./index.mjs"
+  },
+  "type": "module",
+  "main": "./index.mjs"
+}

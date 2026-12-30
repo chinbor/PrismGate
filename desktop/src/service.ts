@@ -1,0 +1,825 @@
+import { analytics } from './analytics.js';
+import { archivePath, archiveRows, archiveDetail, withArchive } from './archive.js';
+import Fastify from 'fastify';
+import { DatabaseSync } from 'node:sqlite';
+import fs from 'node:fs';
+import path from 'node:path';
+import { randomBytes, randomUUID } from 'node:crypto';
+import { bundleDigest } from './code-bundle.js';
+import { products, preview, discover } from './packages.js';
+import { executor, resultText, parseBackupPayload, resolveBackupPath } from './executor.js';
+import { HealthTracker } from './health.js';
+import { router, fetchHttpModels } from './routes.js';
+import { localProviders } from './local-providers.js';
+import { PluginHost } from './plugin-host.js';
+
+import { get as httpsGet } from 'node:https';
+import { lookup } from 'node:dns';
+import { BlockList, isIP } from 'node:net';
+
+const blocked = new BlockList();
+for (const cidr of [
+  '0.0.0.0/8', '10.0.0.0/8', '100.64.0.0/10', '127.0.0.0/8', '169.254.0.0/16',
+  '172.16.0.0/12', '192.0.0.0/24', '192.0.2.0/24', '192.88.99.0/24', '192.168.0.0/16',
+  '198.18.0.0/15', '198.51.100.0/24', '203.0.113.0/24', '224.0.0.0/3',
+]) {
+  const [ip, bits] = cidr.split('/');
+  blocked.addSubnet(ip, Number(bits));
+}
+blocked.addSubnet('2001::', 23, 'ipv6');
+blocked.addSubnet('2001:db8::', 32, 'ipv6');
+blocked.addSubnet('2002::', 16, 'ipv6');
+function publicAddress(ip: string) {
+  return isIP(ip) === 4 ? !blocked.check(ip)
+    : isIP(ip) === 6 && /^[23]/i.test(ip) && !blocked.check(ip, 'ipv6');
+}
+
+// Validate the actual socket lookup on each hop, avoiding a second DNS resolution.
+function requestPreview(url: URL, signal: AbortSignal) {
+  return new Promise<import('node:http').IncomingMessage>((resolve, reject) => {
+    const host = url.hostname.replace(/^\[|\]$/g, '');
+    if (url.protocol !== 'https:' || url.username || url.password ||
+        (isIP(host) && !publicAddress(host)) || /(^|\.)(localhost|local)\.?$/i.test(host))
+      return reject(Error('媒体地址不可访问'));
+    httpsGet(url, {
+      agent: false, signal,
+      lookup(name, options, done) {
+        lookup(name, { all: true }, (err, entries) => {
+          const address = entries?.find(x => x.family === 4) || entries?.[0];
+          if (err || !address || entries.some(x => !publicAddress(x.address)))
+            return done(err || Error('媒体地址不可访问'), '', 4);
+          if (options.all) done(null, entries);
+          else done(null, address.address, address.family);
+        });
+      },
+    }, resolve).on('error', reject);
+  });
+}
+
+async function fetchMediaPreview({ url, kind }: { url: string; kind: 'image' | 'audio' | 'video'; taskId?: string }) {
+  const limit = 24 * 1024 * 1024;
+  const tooLarge = { error: '媒体文件超过 24 MB，请点击在浏览器打开' };
+  const signal = AbortSignal.timeout(15000);
+  if (typeof url !== 'string' || !/^https:\/\//i.test(url) || !['image', 'audio', 'video'].includes(kind))
+    return { error: '媒体地址或类型无效' };
+  try {
+    let target = new URL(url);
+    for (let hop = 0; hop <= 5; hop++) {
+      const res = await requestPreview(target, signal);
+      try {
+        const status = res.statusCode || 0;
+        if ([301, 302, 303, 307, 308].includes(status) && res.headers.location) {
+          target = new URL(res.headers.location, target);
+          continue;
+        }
+        if (status === 401 || status === 403) return { error: '媒体需要授权，请在浏览器打开' };
+        if (status !== 200) return { error: '媒体加载失败（HTTP ' + status + '）' };
+        if (Number(res.headers['content-length']) > limit) return tooLarge;
+        let mime = res.headers['content-type']?.split(';')[0].trim().toLowerCase() || '';
+        if (mime === 'application/octet-stream') {
+          const types: Record<string, string> = {
+            png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', webp: 'image/webp', gif: 'image/gif',
+            mp4: 'video/mp4', webm: 'video/webm', mp3: 'audio/mpeg', wav: 'audio/wav', ogg: 'audio/ogg',
+          };
+          mime = types[path.extname(target.pathname).slice(1).toLowerCase()] || '';
+        }
+        if (typeof mime !== 'string' || !mime.startsWith(kind + '/') || !/^[a-z]+\/[a-z0-9.+-]+$/.test(mime))
+          return { error: '媒体格式与预期类型不符' };
+        const chunks: Buffer[] = [];
+        let bytes = 0;
+        for await (const chunk of res) {
+          bytes += chunk.length;
+          if (bytes > limit) return tooLarge;
+          chunks.push(chunk);
+        }
+        if (!bytes) return { error: '媒体文件为空' };
+        return { dataUrl: 'data:' + mime + ';base64,' + Buffer.concat(chunks).toString('base64'), mime, bytes };
+      } finally {
+        res.destroy();
+      }
+    }
+    return { error: '媒体链接重定向次数过多' };
+  } catch {
+    return { error: signal.aborted ? '媒体加载超时' : '媒体地址不可访问或下载失败' };
+  }
+}
+
+const home = process.env.PRISMGATE_NEXT_HOME || path.resolve(__dirname, '../.runtime');
+fs.mkdirSync(home, { recursive: true, mode: 0o700 });
+const db = new DatabaseSync(path.join(home, 'gate.sqlite'));
+db.exec('PRAGMA journal_mode=WAL;CREATE TABLE IF NOT EXISTS config(id TEXT PRIMARY KEY,value TEXT NOT NULL)');
+const read = (id: string) =>
+  JSON.parse(String(db.prepare('SELECT value FROM config WHERE id=?').get(id)?.value || 'null'));
+function save(id: string, value: any) {
+  db.prepare('INSERT OR REPLACE INTO config VALUES(?,?)').run(id, JSON.stringify(value));
+}
+
+function getHttpPlugin(installed: Record<string, any>, id: string) {
+  const entry = installed[id];
+  if (entry?.current?.runtime?.type === 'openai-http') return entry;
+  return null;
+}
+
+function httpAccounts(
+  pluginId: string,
+): { id: string; label: string; apiKey: string; baseUrl?: string; enabled: boolean; revision?: string }[] {
+  return read('ext-accounts/' + pluginId) || [];
+}
+
+function saveHttpAccounts(pluginId: string, list: any[]) {
+  save('ext-accounts/' + pluginId, list);
+}
+
+function summarizeHttpAccounts(list: any[]) {
+  const total = list.length;
+  if (!total) return { total: 0, ready: 0, warn: 0, disabled: 0, state: 'missing', summary: '未登录' };
+  const ready = list.filter((x) => x.enabled !== false).length;
+  const disabled = total - ready;
+  return {
+    total,
+    ready,
+    warn: 0,
+    disabled,
+    state: ready > 0 ? 'ok' : 'warn',
+    summary: `${ready}/${total} 可用`,
+  };
+}
+
+function redactProxyUrl(raw?: string): { masked: string | null; valid: boolean } {
+  const trimmed = String(raw || '').trim();
+  if (!trimmed) return { masked: null, valid: true };
+  try {
+    const u = new URL(trimmed);
+    const valid = ['http:', 'https:', 'socks:', 'socks4:', 'socks4a:', 'socks5:', 'socks5h:'].includes(
+      u.protocol,
+    );
+    if (u.username || u.password) {
+      u.username = '***';
+      u.password = '***';
+    }
+    return { masked: u.toString(), valid };
+  } catch {
+    return { masked: trimmed.replace(/:\/\/[^/@]+@/, '://***:***@'), valid: false };
+  }
+}
+
+function isPidAlive(pid: unknown): boolean {
+  if (!Number.isInteger(pid) || (pid as number) <= 0) return false;
+  try {
+    process.kill(pid as number, 0);
+    return true;
+  } catch (e: any) {
+    return e?.code === 'EPERM';
+  }
+}
+
+const pluginsRoot = path.resolve(__dirname, '../../plugins');
+const pluginHost = new PluginHost({
+  pluginsRoot,
+  home,
+  read,
+  save,
+  onReload: (id) => {
+    if (process.env.PRISMGATE_DEV === '1') {
+      process.stderr.write(`[plugin-hot-reload] reloaded ${id}\n`);
+    }
+  },
+});
+const local = localProviders(home, pluginHost, read, save);
+const installedRoot = path.resolve(home, 'installed-plugins');
+fs.mkdirSync(installedRoot, { recursive: true, mode: 0o700 });
+function codeDir(id: string) {
+  if (!/^[a-z][a-z0-9-]{1,62}$/.test(id) || !fs.lstatSync(installedRoot).isDirectory())
+    throw Error('插件目录无效');
+  return path.join(installedRoot, id);
+}
+for (const [id, record] of Object.entries<any>(read('plugins') || {})) {
+  if (!record.enabled || !record.current?.codePlugin || record.current.id !== id) continue;
+  try {
+    const dir = codeDir(id);
+    if (fs.lstatSync(dir).isDirectory()) pluginHost.registerExternal(record.current, dir);
+  } catch { console.error('社区插件目录不可用', id); }
+}
+
+async function installCode(item: any, files: Record<string, string>, installed: any) {
+  const { id, fileList } = item;
+  const dir = codeDir(id);
+  const old = installed[id];
+  if (!files || Object.keys(files).length !== fileList.length || bundleDigest(fileList, files) !== item.bundleSha256)
+    throw Error('安装文件与预览不一致');
+  if (products.some(p => p.service === item.service) ||
+      Object.values(installed).some((x: any) => x.current.id !== id && x.current.service === item.service))
+    throw Error('插件服务标识冲突');
+  const stage = fs.mkdtempSync(path.join(installedRoot, '.stage-'));
+  const backup = stage + '-old';
+  let moved = false, replaced = false;
+  try {
+    for (const name of fileList)
+      fs.writeFileSync(path.join(stage, name), files[name], { flag: 'wx', mode: 0o600 });
+    await pluginHost.unregisterExternal(id);
+    if (fs.existsSync(dir)) {
+      if (!old?.current.codePlugin || !fs.lstatSync(dir).isDirectory()) throw Error('插件目录冲突');
+      fs.renameSync(dir, backup);
+      moved = true;
+    }
+    fs.renameSync(stage, dir);
+    replaced = true;
+    const enabled = old?.enabled ?? true;
+    if (enabled) pluginHost.registerExternal(item, dir);
+    installed[id] = { current: item, previous: null, enabled };
+    save('plugins', installed);
+  } catch (error) {
+    if (replaced) {
+      await pluginHost.unregisterExternal(id);
+      fs.renameSync(dir, stage);
+    }
+    if (moved) fs.renameSync(backup, dir);
+    if (old?.enabled && !pluginHost.has(id) && fs.existsSync(dir)) pluginHost.registerExternal(old.current, dir);
+    throw error;
+  } finally {
+    fs.rmSync(stage, { recursive: true, force: true });
+  }
+  if (moved) fs.rmSync(backup, { recursive: true, force: true });
+  return true;
+}
+const health = new HealthTracker();
+const gateway = executor(home, pluginHost, read, health);
+const routes = router(gateway, read, save, health, id => pluginHost.has(id));
+let apiPort = 0;
+const pending = new Map<string, { until: number; item: any; before: any }>();
+
+async function collectStatuses(installed: Record<string, any>) {
+  const baseStatus = await pluginHost.statusAll();
+  const httpStatuses = Object.values(installed)
+    .filter((x: any) => x?.current?.runtime?.type === 'openai-http')
+    .map((x: any) => {
+      const list = httpAccounts(x.current.id);
+      return {
+        id: x.current.service,
+        running: Boolean(x.enabled && list.some((acc) => acc.enabled !== false)),
+        account: summarizeHttpAccounts(list),
+      };
+    });
+  return [...baseStatus, ...httpStatuses];
+}
+
+// 串行更新插件表，避免等待子进程退出时覆盖另一笔安装。
+let changes = Promise.resolve();
+function run(action: string, a: any): Promise<any> {
+  if (!['install', 'toggle', 'uninstall', 'rollback'].includes(action)) return dispatch(action, a);
+  const result = changes.then(() => dispatch(action, a));
+  changes = result.then(() => {}, () => {});
+  return result;
+}
+async function dispatch(action: string, a: any): Promise<any> {
+  const installed = read('plugins') || {};
+  const settings = {
+    refresh: 10,
+    start: 1,
+    theme: 'dark',
+    enableTray: true,
+    closeToBackground: true,
+    autoLaunch: false,
+    ...(read('settings') || {}),
+  };
+  if (settings.start === 2) settings.start = 1;
+  settings.enableTray = settings.enableTray !== false;
+  settings.closeToBackground = settings.closeToBackground !== false;
+  settings.autoLaunch = settings.autoLaunch === true;
+  const httpExt = a?.product ? getHttpPlugin(installed, a.product) : null;
+
+  switch (action) {
+    case 'attachArchive': {
+      const file = archivePath(a.folder);
+      withArchive(file, (db) => archiveRows(db));
+      save('archivePath', file);
+      return true;
+    }
+    case 'detachArchive':
+      save('archivePath', null);
+      return true;
+    case 'archiveUsage':
+      return withArchive(read('archivePath'), (db) =>
+        analytics(db, [1, 7, 30, 90, 365].includes(a.days) ? a.days : 30, undefined, true),
+      );
+    case 'archiveRows':
+      return withArchive(read('archivePath'), (db) =>
+        archiveRows(
+          db,
+          Number.isSafeInteger(a.offset) && a.offset >= 0 ? a.offset : 0,
+          String(a.query || '').slice(0, 256),
+        ),
+      );
+    case 'archiveDetail': {
+      const file = read('archivePath');
+      return withArchive(file, (db) => archiveDetail(db, file, a.id));
+    }
+    case 'importProvider':
+      return local.install(a.path);
+    case 'removeProvider':
+      return local.remove(a.id);
+    case 'providerDigest':
+      return pluginHost.fingerprint(a.id);
+    case 'trustProvider':
+      return pluginHost.authorize(a.id, a.digest);
+    case 'revokeProvider':
+      return pluginHost.authorize(a.id, null);
+    case 'ping':
+      return 'prismgate-service-ipc-v4';
+    case 'catalog':
+      return {
+        products: products.map((p) =>
+          p.adapter === 'node-stdio' ? { ...p, trusted: !!read('trust/' + p.id) } : p,
+        ),
+        hasArchive: !!read('archivePath'),
+        groups: routes.groups(),
+        apiPort,
+        installed: Object.values(installed),
+        settings,
+        topic: read('topic') || [],
+        community: read('community') || [],
+      };
+    case 'status':
+      return collectStatuses(installed);
+    case 'reloadPlugin': {
+      if (a?.id) {
+        const rec = await pluginHost.loadOne(String(a.id), true);
+        if (!rec) throw Error('找不到该插件');
+        return { reloaded: [rec.id] };
+      }
+      await pluginHost.loadAll();
+      return { reloaded: pluginHost.list().map((x) => x.id) };
+    }
+    case 'alias': {
+      const validTarget =
+        pluginHost.has(a.product) || Boolean(getHttpPlugin(installed, a.product));
+      if (!validTarget || typeof a.label !== 'string' || a.label.length > 48)
+        throw Error('备注最多 48 个字符');
+      const id = 'alias/' + a.product + '/' + String(a.id);
+      save(id, a.label.trim());
+      return true;
+    }
+    case 'revealIdentity': {
+      if (httpExt || !pluginHost.has(a.product) || products.some(p => p.id === a.product && p.adapter === 'node-stdio'))
+        throw Error('仅支持已启用的网页账号');
+      return pluginHost.callPlugin(a.product, action, { id: a.id, profileId: a.profileId, masked: a.masked });
+    }
+    case 'accounts': {
+      if (httpExt) {
+        return httpAccounts(httpExt.current.id).map((item) => ({
+          id: item.id,
+          label: item.label,
+          enabled: item.enabled !== false,
+          status: item.enabled !== false ? 'ok' : 'disabled',
+          alias: read('alias/' + a.product + '/' + String(item.id)) || '',
+        }));
+      }
+      const list = await pluginHost.callPlugin(a.product, action, a);
+      return list.map((item: any) => ({
+        ...item,
+        alias: read('alias/' + a.product + '/' + String(item.id)) || '',
+      }));
+    }
+    case 'login': {
+      if (httpExt) {
+        const label = String(a.label || '').trim();
+        const apiKey = String(a.apiKey || '').trim();
+        if (!label || label.length > 48) throw Error('请输入账号名称，最多 48 个字符');
+        if (!apiKey || apiKey.length > 256) throw Error('请输入有效的 API Key');
+        const list = httpAccounts(httpExt.current.id);
+        const existing = a.id ? list.find((x) => x.id === a.id) : null;
+        if (existing) {
+          existing.label = label;
+          existing.apiKey = apiKey;
+          existing.revision = randomUUID();
+          existing.baseUrl = httpExt.current.runtime.baseUrl;
+          existing.enabled = true;
+        } else {
+          list.push({
+            id: randomUUID().slice(0, 8),
+            label,
+            apiKey,
+            baseUrl: httpExt.current.runtime.baseUrl,
+            enabled: true,
+          });
+        }
+        saveHttpAccounts(httpExt.current.id, list);
+        return { status: 'success' };
+      }
+      return pluginHost.callPlugin(a.product, action, a);
+    }
+    case 'toggleAccount': {
+      if (httpExt) {
+        const list = httpAccounts(httpExt.current.id);
+        const item = list.find((x) => x.id === a.id);
+        if (!item) throw Error('找不到该账号');
+        item.enabled = Boolean(a.enabled);
+        item.revision = randomUUID();
+        saveHttpAccounts(httpExt.current.id, list);
+        return true;
+      }
+      return pluginHost.callPlugin(a.product, action, a);
+    }
+    case 'removeAccount': {
+      if (httpExt) {
+        const list = httpAccounts(httpExt.current.id).filter((x) => x.id !== a.id);
+        saveHttpAccounts(httpExt.current.id, list);
+        return true;
+      }
+      return pluginHost.callPlugin(a.product, action, a);
+    }
+    case 'models':
+    case 'refreshModels': {
+      if (httpExt) {
+        if (!httpExt.enabled) return [];
+        return fetchHttpModels(httpExt.current, httpAccounts(httpExt.current.id));
+      }
+      return pluginHost.callPlugin(a.product, action, { accountId: a.accountId });
+    }
+    case 'testModel': {
+      const t0 = Date.now();
+      const available = httpExt
+        ? httpExt.enabled
+          ? await fetchHttpModels(httpExt.current, httpAccounts(a.product))
+          : []
+        : await pluginHost.callPlugin(a.product, 'models');
+      const candidate = available.find((m: any) => m.id === a.model && !m.offline);
+      if (!candidate) throw Error('该模型当前无法试运行');
+      const kind =
+        new Map([
+          ['image', 'generate'],
+          ['video', 'video'],
+          ['music', 'audio'],
+          ['audio', 'audio'],
+          ['speech', 'speech'],
+        ]).get(candidate.category) || 'chat';
+      const prompt = String(a.prompt || '').trim();
+      if (!prompt) throw Error('请输入测试提示词');
+      const input =
+        kind === 'chat'
+          ? { messages: [{ role: 'user', content: prompt }] }
+          : kind === 'speech'
+            ? { input: prompt }
+            : { prompt };
+      const result = await gateway('execute', {
+        product: a.product,
+        accountId: candidate.accountId,
+        principal: 'desktop',
+        model: candidate.id,
+        port: apiPort,
+        kind,
+        external: !!httpExt,
+        body: { ...input, model: a.product + '/' + candidate.id },
+      });
+      const body = result.body || {};
+      const pending = body.status === 'processing';
+      const ok = result.status < 400 && !['failed', 'cancelled', 'unknown'].includes(body.status);
+      const text = resultText(body);
+      const detail =
+        result.localId && ok && !pending && kind !== 'chat'
+          ? await gateway('taskDetail', { id: result.localId })
+          : {};
+      return {
+        ok,
+        pending,
+        text: pending
+          ? '任务已提交，请在「任务与作品」中查询进度。'
+          : text,
+        images: detail.images || [],
+        videos: detail.videos || [],
+        audios: detail.audios || [],
+        error: ok ? '' : '试运行未完成，请检查任务状态和账号授权',
+        elapsed_ms: Date.now() - t0,
+      };
+    }
+    case 'settings': {
+      const theme = a.theme ?? settings.theme ?? 'dark';
+      const enableTray = a.enableTray === undefined ? settings.enableTray !== false : a.enableTray;
+      const closeToBackground =
+        a.closeToBackground === undefined ? settings.closeToBackground !== false : a.closeToBackground;
+      const autoLaunch = a.autoLaunch === undefined ? settings.autoLaunch === true : a.autoLaunch;
+      if (
+        ![5, 10, 30, 60].includes(a.refresh) ||
+        ![0, 1].includes(a.start) ||
+        !['dark', 'light', 'system'].includes(theme) ||
+        typeof enableTray !== 'boolean' ||
+        typeof closeToBackground !== 'boolean' ||
+        typeof autoLaunch !== 'boolean'
+      )
+        throw Error('设置无效');
+      save('settings', { refresh: a.refresh, start: a.start, theme, enableTray, closeToBackground, autoLaunch });
+      return true;
+    }
+    case 'discover': {
+      const entries = await discover(a.kind);
+      save(a.kind, entries);
+      return entries;
+    }
+    case 'preview': {
+      const item = await preview(a),
+        ticket = randomUUID(),
+        before = installed[item.id]?.current || null;
+      if (pending.size >= 32) pending.delete(pending.keys().next().value!);
+      pending.set(ticket, { until: Date.now() + 600000, item, before });
+      const { bundleFiles, ...summary } = item;
+      return { ticket, item: summary, before };
+    }
+    case 'install': {
+      const t = pending.get(a.ticket);
+      pending.delete(a.ticket);
+      if (!t || t.until < Date.now()) throw Error('请重新预览');
+      const { item: { bundleFiles, ...item }, before } = t,
+        old = installed[item.id];
+      if (
+        JSON.stringify(old?.current || null) !== JSON.stringify(before) ||
+        (before && (Boolean(before.codePlugin) !== Boolean(item.codePlugin) || before.adapter !== item.adapter || before.packageName !== item.packageName))
+      )
+        throw Error('安装冲突，请重新核对');
+      if (before?.runtime?.baseUrl !== item.runtime?.baseUrl && httpAccounts(item.id).length)
+        throw Error('请先移除旧地址的账号');
+      if (products.some((p) => p.id === item.id)) throw Error('插件标识冲突');
+      if (item.codePlugin) return installCode(item, bundleFiles, installed);
+      installed[item.id] = { current: item, previous: before, enabled: old?.enabled ?? true };
+      save('plugins', installed);
+      return true;
+    }
+    case 'toggle':
+    case 'uninstall':
+    case 'rollback': {
+      if (!Object.hasOwn(installed, a.id)) throw Error('插件不存在');
+      const old = installed[a.id];
+      if (old.current.codePlugin && action !== 'rollback') {
+        const dir = codeDir(a.id);
+        if (action === 'toggle' && !old.enabled) {
+          if (!fs.lstatSync(dir).isDirectory()) throw Error('插件目录无效');
+          pluginHost.registerExternal(old.current, dir);
+        } else await pluginHost.unregisterExternal(a.id);
+        if (action === 'uninstall') {
+          fs.rmSync(dir, { recursive: true, force: true });
+          db.prepare('DELETE FROM config WHERE id GLOB ? OR id GLOB ?').run('plugin/' + a.id + '/*', 'alias/' + a.id + '/*');
+        }
+      }
+      if (action === 'toggle') old.enabled = !old.enabled;
+      if (action === 'uninstall') {
+        delete installed[a.id];
+        saveHttpAccounts(a.id, []);
+      }
+      if (action === 'rollback') {
+        if (!old.previous) throw Error('没有旧版本');
+        if (old.current.runtime?.baseUrl !== old.previous.runtime?.baseUrl && httpAccounts(a.id).length)
+          throw Error('请先移除旧地址的账号');
+        old.current = old.previous;
+        old.previous = null;
+      }
+      save('plugins', installed);
+      return true;
+    }
+    case 'route':
+    case 'options':
+    case 'saveGroup':
+    case 'deleteGroup':
+      return routes.edit(action, a);
+    case 'execute':
+    case 'power':
+    case 'sync':
+    case 'poll':
+    case 'submitCode':
+    case 'syncWebAccount':
+    case 'webAuthConfig':
+    case 'externalLogin':
+    case 'externalKeepalive':
+      return pluginHost.callPlugin(a.product, action, a);
+    case 'powerAll':
+      if (!['start', 'stop'].includes(a.op)) throw Error('操作无效');
+      return pluginHost.powerAll(a.op);
+    case 'refreshTask':
+      return gateway(action, { id: a.id, port: apiPort });
+    case 'restoreBackup': {
+      const backupFile = resolveBackupPath(path.join(home, 'backups'), a?.id);
+      const payload = parseBackupPayload(fs.readFileSync(backupFile, 'utf8'));
+      const restored: { settings: boolean; groups: number | null } = { settings: false, groups: null };
+      if (payload.settings) {
+        save('settings', payload.settings);
+        restored.settings = true;
+      }
+      if (payload.groups) {
+        save('groups', payload.groups);
+        restored.groups = payload.groups.length;
+      }
+      return { ok: true, id: a.id, restored };
+    }
+    case 'diagnostics': {
+      const httpProxy = redactProxyUrl(process.env.HTTP_PROXY || process.env.http_proxy);
+      const httpsProxy = redactProxyUrl(process.env.HTTPS_PROXY || process.env.https_proxy);
+      const gmProxy = redactProxyUrl(process.env.GM_PROXY_URL);
+      const proxyVars = {
+        HTTP_PROXY: httpProxy.masked,
+        HTTPS_PROXY: httpsProxy.masked,
+        GM_PROXY_URL: gmProxy.masked,
+      };
+      const proxyConfigured = Boolean(httpProxy.masked || httpsProxy.masked || gmProxy.masked);
+      const proxyValid = httpProxy.valid && httpsProxy.valid && gmProxy.valid;
+
+      const loadedProcesses = pluginHost.list().map((proc) => ({
+        id: proc.id,
+        service: proc.service,
+        alive: proc.alive,
+        power: proc.power,
+      }));
+      const aliveCount = loadedProcesses.filter((proc) => proc.alive).length;
+
+      const bridgePath = path.join(home, 'web-bridge.json');
+      let webBridge: {
+        exists: boolean;
+        port: number | null;
+        pid: number | null;
+        alive: boolean;
+        status: 'ok' | 'warn' | 'err';
+      } = { exists: false, port: null, pid: null, alive: false, status: 'warn' };
+      if (fs.existsSync(bridgePath)) {
+        try {
+          const parsed = JSON.parse(fs.readFileSync(bridgePath, 'utf8'));
+          const port = Number.isInteger(parsed?.port) ? parsed.port : null;
+          const pid = Number.isInteger(parsed?.pid) ? parsed.pid : null;
+          const alive = isPidAlive(pid);
+          webBridge = { exists: true, port, pid, alive, status: alive ? 'ok' : 'err' };
+        } catch {
+          webBridge = { exists: true, port: null, pid: null, alive: false, status: 'err' };
+        }
+      }
+
+      const statuses = await collectStatuses(installed);
+      const accountItems = statuses.map((s: any) => {
+        const prod = products.find((pr) => pr.service === s.id);
+        return {
+          id: s.id,
+          name: prod?.name || s.id,
+          running: Boolean(s.running),
+          state: String(s.account?.state || 'unknown'),
+          summary: String(s.account?.summary || '未知'),
+          total: Number(s.account?.total || 0),
+          ready: Number(s.account?.ready || 0),
+        };
+      });
+      const runningProducts = accountItems.filter((item) => item.running).length;
+      const totalAccounts = accountItems.reduce((sum, item) => sum + item.total, 0);
+      const readyAccounts = accountItems.reduce((sum, item) => sum + item.ready, 0);
+      const warnProducts = accountItems.filter((item) => !item.running || item.state !== 'ok').length;
+
+      const coolingItems = health.snapshot().filter((item) => item.cooling);
+      const gatewayOnline = apiPort > 0;
+      const proxyDetails = proxyConfigured
+        ? Object.entries(proxyVars)
+            .filter(([, val]) => Boolean(val))
+            .map(([k, val]) => `${k}=${val}`)
+            .join(' · ')
+        : '未配置代理环境变量（直连）';
+
+      const checks = [
+        {
+          id: 'node',
+          label: 'Node 运行时',
+          status: 'ok' as const,
+          summary: process.version,
+          detail: `${process.platform} / ${process.arch}`,
+        },
+        {
+          id: 'gateway',
+          label: 'API 网关',
+          status: (gatewayOnline ? 'ok' : 'err') as 'ok' | 'err',
+          summary: gatewayOnline ? `在线 · 端口 ${apiPort}` : '未监听',
+          detail: gatewayOnline ? `127.0.0.1:${apiPort}` : '网关端口未就绪',
+        },
+        {
+          id: 'proxy',
+          label: '代理环境变量',
+          status: (proxyValid ? 'ok' : 'warn') as 'ok' | 'warn',
+          summary: proxyConfigured ? (proxyValid ? '已配置（已脱敏）' : '配置格式异常') : '未配置',
+          detail: proxyDetails,
+        },
+        {
+          id: 'plugins',
+          label: '插件子进程',
+          status: (aliveCount > 0 || products.length === 0 ? 'ok' : 'warn') as 'ok' | 'warn',
+          summary: `${aliveCount}/${loadedProcesses.length} 存活`,
+          detail: `内置产品 ${products.length} 个，已加载进程 ${loadedProcesses.length} 个`,
+        },
+        {
+          id: 'webBridge',
+          label: '网页桥接 (web-bridge.json)',
+          status: webBridge.status,
+          summary: webBridge.exists ? (webBridge.alive ? '进程存活' : '进程未存活') : '未生成',
+          detail: webBridge.exists
+            ? `端口 ${webBridge.port ?? '未知'} · PID ${webBridge.pid ?? '未知'}`
+            : '仅在桌面端 Electron 主进程运行期间生成',
+        },
+        {
+          id: 'accounts',
+          label: '产品账号健康',
+          status: (accountItems.length === 0 || (warnProducts === 0 && readyAccounts > 0)
+            ? 'ok'
+            : 'warn') as 'ok' | 'warn',
+          summary: `${readyAccounts}/${totalAccounts} 可用`,
+          detail: `${runningProducts}/${accountItems.length} 服务运行中${warnProducts ? ` · ${warnProducts} 项需注意` : ''}`,
+        },
+        {
+          id: 'circuitBreakers',
+          label: '模型熔断冷却',
+          status: (coolingItems.length === 0 ? 'ok' : 'warn') as 'ok' | 'warn',
+          summary: coolingItems.length === 0 ? '无冷却项' : `${coolingItems.length} 项冷却中`,
+          detail:
+            coolingItems.length === 0
+              ? '所有模型健康可用'
+              : coolingItems
+                  .map(
+                    (c) =>
+                      `${c.modelId}${c.accountId ? ` (${c.accountId})` : ''} · 剩余 ${Math.ceil(c.cooldownRemainingMs / 1000)}s`,
+                  )
+                  .join('；'),
+        },
+      ];
+
+      return {
+        checkedAt: new Date().toISOString(),
+        nodeVersion: process.version,
+        platform: process.platform,
+        arch: process.arch,
+        gateway: {
+          port: apiPort,
+          online: gatewayOnline,
+          status: gatewayOnline ? 'ok' : 'err',
+        },
+        proxy: {
+          configured: proxyConfigured,
+          valid: proxyValid,
+          vars: proxyVars,
+        },
+        plugins: {
+          loadedCount: loadedProcesses.length,
+          aliveCount,
+          items: loadedProcesses,
+        },
+        webBridge,
+        accounts: {
+          totalProducts: accountItems.length,
+          runningProducts,
+          totalAccounts,
+          readyAccounts,
+          warnProducts,
+          items: accountItems,
+        },
+        cooling: coolingItems,
+        checks,
+      };
+    }
+    case 'fetchMediaPreview':
+      return fetchMediaPreview(a);
+    case 'tasks':
+    case 'taskDetail':
+    case 'cancel':
+    case 'usage':
+    case 'keys':
+    case 'revoke':
+    case 'issueKey':
+    case 'logs':
+    case 'backups':
+    case 'createBackup':
+      return gateway(action, a);
+    default:
+      throw Error('未知操作');
+  }
+}
+
+async function start() {
+  if (process.env.PRISMGATE_DEV === '1') pluginHost.watch();
+  apiPort = await routes.listen().catch(() => 0);
+  const app = Fastify({ logger: false, bodyLimit: 13 * 1024 * 1024 });
+  const token = randomBytes(32).toString('hex');
+  const file = path.join(home, 'runtime.json');
+  app.post('/rpc', async (req, reply) => {
+    if (req.headers.origin || req.headers.authorization !== 'Bearer ' + token)
+      return reply.code(403).send({ error: '无权限' });
+    const { action, args } = req.body as any;
+    try {
+      return { data: await run(action, args || {}) };
+    } catch (e) {
+      return {
+        error:
+          e instanceof Error && /^[\u4e00-\u9fff]/.test(e.message)
+            ? e.message
+            : '无法访问来源或网关，请检查服务和包格式',
+      };
+    }
+  });
+  const port = Number(new URL(await app.listen({ host: '127.0.0.1', port: 0 })).port);
+  fs.writeFileSync(file + '.tmp', JSON.stringify({ port, token, pid: process.pid }), { mode: 0o600 });
+  fs.renameSync(file + '.tmp', file);
+  process.on('SIGTERM', async () => {
+    await pluginHost.close();
+    await app.close();
+    gateway.close();
+    db.close();
+    process.exit();
+  });
+}
+start().catch(() => process.exit(1));

@@ -6,7 +6,7 @@ __pycache__/
 .ruff_cache/
 .pytest_cache/
 
-# 本地运行态与测试产物（带前导 / 仅忽略仓库根目录，避免误伤 gateways/ 内同名源码目录）
+# 本地运行态与测试产物（带前导 / 仅忽略仓库根目录，避免误伤插件内同名源码目录）
 /.app-profile/
 /profiles/
 /browser-profiles/
@@ -28,23 +28,27 @@ __pycache__/
 /settings.json
 *.log
 
-# 内置 gateways/ 下的运行态数据、凭证、日志、虚拟环境与编译产物（仅提交纯净源码，单层 * 避免误伤 internal/auth 等源码包）
-gateways/*/.venv/
-gateways/*/auth/
-gateways/*/data/
-gateways/*/tmp/
-gateways/*/runtime/
-gateways/*/.deps/
-gateways/*/.tools/
-gateways/*/.env
-gateways/*/config/setting.toml
-gateways/**/*.db
-gateways/**/*.db-wal
-gateways/**/*.db-shm
-gateways/**/*.exe
-gateways/**/*.exe.bak
-gateways/*/service.pid
-gateways/*/logs.txt
-gateways/*/后台导入说明.json
-gateways/*/Flow模型代号抓包结论.md
-gateways/*/使用说明.md
+# 内置插件 plugins/*/runtime/ 下的运行态数据、凭证、日志、虚拟环境与编译产物（仅提交纯净源码）
+plugins/*/runtime/.venv/
+plugins/*/runtime/auth/
+plugins/*/runtime/data/
+plugins/*/runtime/tmp/
+plugins/*/runtime/src/tmp/
+plugins/*/runtime/runtime/
+plugins/*/runtime/.deps/
+plugins/*/runtime/.tools/
+plugins/*/runtime/.env
+plugins/*/runtime/config/setting.toml
+plugins/*/runtime/web/node_modules/
+plugins/*/runtime/internal/webui/dist/
+plugins/*/runtime/frontend/
+plugins/*/runtime/**/*.db
+plugins/*/runtime/**/*.db-wal
+plugins/*/runtime/**/*.db-shm
+plugins/*/runtime/**/*.exe
+plugins/*/runtime/**/*.exe.bak
+plugins/*/runtime/service.pid
+plugins/*/runtime/logs.txt
+plugins/*/runtime/后台导入说明.json
+plugins/*/runtime/Flow模型代号抓包结论.md
+plugins/*/runtime/使用说明.md
