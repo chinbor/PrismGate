@@ -34,9 +34,9 @@ function parseFlags(args) {
 
 const flags = parseFlags(rest);
 
-if (cmd === 'new') {
+if (cmd === 'new' || cmd === 'check') {
   await import('../packages/plugin-sdk/cli.mjs');
-  process.exit(0);
+  process.exit(process.exitCode ?? 0);
 }
 
 if (cmd === 'dev') {

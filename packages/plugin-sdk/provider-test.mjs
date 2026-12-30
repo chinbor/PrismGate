@@ -116,11 +116,11 @@ test('内置官方 npm 包可在仓库外离线加载，独立管理并移除账
   for (const pkg of packed) {
     if (pkg.name === '@prismgate/plugin-sdk') continue;
     const files = pkg.files.map((item) => item.path).sort();
-    for (const required of ['index.mjs', 'package.json', 'prism-plugin.json']) {
+    for (const required of ['icon.svg', 'index.mjs', 'package.json', 'prism-plugin.json', 'README.md']) {
       assert.ok(files.includes(required), `${pkg.name} 缺少必需文件 ${required}`);
     }
     for (const file of files) {
-      assert.match(file, /^[a-z0-9_.-]+\.(?:mjs|json|md)$/i, `${pkg.name} 包含非预期的打包文件 ${file}`);
+      assert.match(file, /^(?:[a-z0-9_-]+\/){0,2}[a-z0-9_.-]+\.(?:mjs|json|md|svg)$/i, `${pkg.name} 包含非预期的打包文件 ${file}`);
     }
   }
   npm('install', ...packed.map((pkg) => './' + pkg.filename));

@@ -63,6 +63,7 @@ class PluginProcess {
       HTTP_PROXY: process.env.HTTP_PROXY,
       HTTPS_PROXY: process.env.HTTPS_PROXY,
       GM_PROXY_URL: process.env.GM_PROXY_URL,
+      ...(manifest.permissions ? { PRISMGATE_PLUGIN_PERMISSIONS: JSON.stringify(manifest.permissions) } : {}),
     };
     if (process.env.NODE_ENV === 'test') {
       passEnv.NODE_ENV = 'test';
@@ -342,7 +343,9 @@ export class PluginHost {
         if (!safeFile(name)) throw Error('插件文件名无效');
         const file = path.join(dir, name), stat = fs.lstatSync(file);
         if (!stat.isFile() || stat.size > 262144) throw Error('插件文件无效');
-        files[name] = fs.readFileSync(file, 'utf8');
+        const real = fs.realpathSync(file);
+        if (!real.startsWith(dir + path.sep)) throw Error('插件文件路径越界');
+        files[name] = fs.readFileSync(real, 'utf8');
       }
       if (bundleDigest(product.fileList, files) !== product.bundleSha256) throw Error('插件文件已变更');
     }

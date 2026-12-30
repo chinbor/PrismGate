@@ -5,7 +5,8 @@ import { DatabaseSync } from 'node:sqlite';
 import fs from 'node:fs';
 import path from 'node:path';
 import { randomBytes, randomUUID } from 'node:crypto';
-import { bundleDigest } from './code-bundle.js';
+import { execFileSync } from 'node:child_process';
+import { bundleDigest, safeFile, validatePrerequisites } from './code-bundle.js';
 import { products, preview, discover } from './packages.js';
 import { executor, resultText, parseBackupPayload, resolveBackupPath } from './executor.js';
 import { HealthTracker } from './health.js';
@@ -193,6 +194,25 @@ function codeDir(id: string) {
     throw Error('插件目录无效');
   return path.join(installedRoot, id);
 }
+function prevCodeDir(id: string) {
+  return codeDir(id) + '.prev';
+}
+function verifyCodeSnapshot(dir: string, item: any) {
+  if (!item?.codePlugin || !Array.isArray(item.fileList) || !fs.existsSync(dir) || !fs.lstatSync(dir).isDirectory())
+    throw Error('上一版本快照目录不可用');
+  const realDir = fs.realpathSync(dir);
+  const files: Record<string, string> = {};
+  for (const name of item.fileList) {
+    if (!safeFile(name)) throw Error('快照文件名无效');
+    const full = path.join(realDir, name);
+    const stat = fs.lstatSync(full);
+    if (!stat.isFile() || stat.size > 262144) throw Error('快照文件无效');
+    const real = fs.realpathSync(full);
+    if (!real.startsWith(realDir + path.sep)) throw Error('快照文件路径越界');
+    files[name] = fs.readFileSync(real, 'utf8');
+  }
+  if (bundleDigest(item.fileList, files) !== item.bundleSha256) throw Error('上一版本快照完整性校验失败');
+}
 for (const [id, record] of Object.entries<any>(read('plugins') || {})) {
   if (!record.enabled || !record.current?.codePlugin || record.current.id !== id) continue;
   try {
@@ -201,9 +221,33 @@ for (const [id, record] of Object.entries<any>(read('plugins') || {})) {
   } catch { console.error('社区插件目录不可用', id); }
 }
 
+// 插件切换和清除旧代码生成的模型缓存必须一起提交，保留账号和登录态。
+function saveCodeVersion(id: string, installed: any) {
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    const key = 'ext-accounts/' + id;
+    const accounts = read(key);
+    if (Array.isArray(accounts)) {
+      for (const account of accounts) {
+        if (!account || typeof account !== 'object') continue;
+        delete account.cachedModels;
+        delete account.modelsUpdatedAt;
+        delete account.discoveryRevision;
+      }
+      save(key, accounts);
+    }
+    save('plugins', installed);
+    db.exec('COMMIT');
+  } catch (error) {
+    db.exec('ROLLBACK');
+    throw error;
+  }
+}
+
 async function installCode(item: any, files: Record<string, string>, installed: any) {
   const { id, fileList } = item;
   const dir = codeDir(id);
+  const prevDir = prevCodeDir(id);
   const old = installed[id];
   if (!files || Object.keys(files).length !== fileList.length || bundleDigest(fileList, files) !== item.bundleSha256)
     throw Error('安装文件与预览不一致');
@@ -212,10 +256,14 @@ async function installCode(item: any, files: Record<string, string>, installed: 
     throw Error('插件服务标识冲突');
   const stage = fs.mkdtempSync(path.join(installedRoot, '.stage-'));
   const backup = stage + '-old';
-  let moved = false, replaced = false;
+  const retired = stage + '-prev';
+  let moved = false, replaced = false, snapshotSaved = false, retiredPrev = false;
   try {
-    for (const name of fileList)
-      fs.writeFileSync(path.join(stage, name), files[name], { flag: 'wx', mode: 0o600 });
+    for (const name of fileList) {
+      const dest = path.join(stage, name);
+      fs.mkdirSync(path.dirname(dest), { recursive: true, mode: 0o700 });
+      fs.writeFileSync(dest, files[name], { flag: 'wx', mode: 0o600 });
+    }
     await pluginHost.unregisterExternal(id);
     if (fs.existsSync(dir)) {
       if (!old?.current.codePlugin || !fs.lstatSync(dir).isDirectory()) throw Error('插件目录冲突');
@@ -226,21 +274,99 @@ async function installCode(item: any, files: Record<string, string>, installed: 
     replaced = true;
     const enabled = old?.enabled ?? true;
     if (enabled) pluginHost.registerExternal(item, dir);
-    installed[id] = { current: item, previous: null, enabled };
-    save('plugins', installed);
+    let previous = null;
+    if (moved && old?.current?.codePlugin) {
+      if (fs.existsSync(prevDir)) {
+        fs.renameSync(prevDir, retired);
+        retiredPrev = true;
+      }
+      fs.renameSync(backup, prevDir);
+      previous = old.current;
+      snapshotSaved = true;
+    }
+    installed[id] = { current: item, previous, enabled };
+    saveCodeVersion(id, installed);
   } catch (error) {
     if (replaced) {
       await pluginHost.unregisterExternal(id);
       fs.renameSync(dir, stage);
     }
-    if (moved) fs.renameSync(backup, dir);
+    if (moved) fs.renameSync(snapshotSaved ? prevDir : backup, dir);
+    if (retiredPrev) fs.renameSync(retired, prevDir);
     if (old?.enabled && !pluginHost.has(id) && fs.existsSync(dir)) pluginHost.registerExternal(old.current, dir);
     throw error;
   } finally {
     fs.rmSync(stage, { recursive: true, force: true });
   }
-  if (moved) fs.rmSync(backup, { recursive: true, force: true });
+  if (retiredPrev) cleanupSnapshot(retired);
   return true;
+}
+
+function cleanupSnapshot(dir: string) {
+  try { fs.rmSync(dir, { recursive: true, force: true }); }
+  catch { console.warn('插件临时快照清理失败'); }
+}
+
+async function rollbackCode(id: string, installed: any) {
+  const old = installed[id];
+  if (!old?.current?.codePlugin || !old?.previous?.codePlugin) throw Error('没有可回滚的代码插件旧版本');
+  const dir = codeDir(id);
+  const prevDir = prevCodeDir(id);
+  if (old.previous.id !== id || products.some(p => p.service === old.previous.service) ||
+      Object.values(installed).some((x: any) => x.current.id !== id && x.current.service === old.previous.service))
+    throw Error('旧版本插件标识或服务冲突');
+  verifyCodeSnapshot(prevDir, old.previous);
+  const temp = path.join(installedRoot, '.rollback-' + randomUUID().slice(0, 8));
+  let movedCur = false, restoredPrev = false;
+  try {
+    await pluginHost.unregisterExternal(id);
+    if (fs.existsSync(dir)) {
+      fs.renameSync(dir, temp);
+      movedCur = true;
+    }
+    fs.renameSync(prevDir, dir);
+    restoredPrev = true;
+    if (old.enabled) pluginHost.registerExternal(old.previous, dir);
+    installed[id] = { current: old.previous, previous: null, enabled: old.enabled };
+    saveCodeVersion(id, installed);
+  } catch (error) {
+    if (restoredPrev) {
+      await pluginHost.unregisterExternal(id);
+      fs.renameSync(dir, prevDir);
+    }
+    if (movedCur) fs.renameSync(temp, dir);
+    if (old.enabled && !pluginHost.has(id) && fs.existsSync(dir)) pluginHost.registerExternal(old.current, dir);
+    throw error;
+  }
+  if (movedCur) cleanupSnapshot(temp);
+  return true;
+}
+
+function probePrerequisites(list: any[]) {
+  if (!Array.isArray(list) || !list.length) return [];
+  const finder = process.platform === 'win32' ? 'where' : 'which';
+  return list.map((item) => {
+    let ok = false;
+    if (item.kind === 'cli' && typeof item.name === 'string') {
+      try {
+        execFileSync(finder, [item.name], { windowsHide: true, stdio: 'ignore', timeout: 2000 });
+        ok = true;
+      } catch {
+        ok = false;
+      }
+    } else if (item.kind === 'env' && typeof item.name === 'string') {
+      ok = Boolean(process.env[item.name]?.trim());
+    }
+    return {
+      kind: item.kind,
+      name: item.name,
+      label: item.label || item.name,
+      hint: item.hint || '',
+      command: item.command || '',
+      optional: Boolean(item.optional),
+      ok,
+    };
+  });
 }
 const health = new HealthTracker();
 const gateway = executor(home, pluginHost, read, health);
@@ -556,6 +682,7 @@ async function dispatch(action: string, a: any): Promise<any> {
         } else await pluginHost.unregisterExternal(a.id);
         if (action === 'uninstall') {
           fs.rmSync(dir, { recursive: true, force: true });
+          fs.rmSync(prevCodeDir(a.id), { recursive: true, force: true });
           db.prepare('DELETE FROM config WHERE id GLOB ? OR id GLOB ?').run('plugin/' + a.id + '/*', 'alias/' + a.id + '/*');
         }
       }
@@ -566,6 +693,7 @@ async function dispatch(action: string, a: any): Promise<any> {
       }
       if (action === 'rollback') {
         if (!old.previous) throw Error('没有旧版本');
+        if (old.current.codePlugin) return rollbackCode(a.id, installed);
         if (old.current.runtime?.baseUrl !== old.previous.runtime?.baseUrl && httpAccounts(a.id).length)
           throw Error('请先移除旧地址的账号');
         old.current = old.previous;
@@ -573,6 +701,13 @@ async function dispatch(action: string, a: any): Promise<any> {
       }
       save('plugins', installed);
       return true;
+    }
+    case 'checkPrerequisites': {
+      const target =
+        products.find((p) => p.id === a.product) ||
+        (Object.hasOwn(installed, a.product) ? installed[a.product]?.current : null);
+      const list = Array.isArray(a.prerequisites) ? a.prerequisites : target?.prerequisites || [];
+      return probePrerequisites(validatePrerequisites(list) ?? []);
     }
     case 'route':
     case 'options':

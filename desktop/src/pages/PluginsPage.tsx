@@ -8,6 +8,7 @@ export type CatalogItem = {
   name?: string;
   fullName?: string;
   version?: string;
+  commit?: string;
   summary?: string;
   author?: string;
   capabilities?: string[];
@@ -52,6 +53,8 @@ const CAP_FILTERS = [
   ['video', '视频'],
   ['music', '音乐'],
   ['audio', '音频 / 语音'],
+  ['web', '网页'],
+  ['build', '构建'],
 ] as const;
 
 function extensionSourceLabel(current: any): string {
@@ -72,28 +75,48 @@ function normalizeGitBase(spec?: string): string {
     .toLowerCase();
 }
 
-function isCatalogItemInstalled(item: CatalogItem, installed: any[], products: any[]): boolean {
-  if (item.id && products.some((p) => p.id === item.id)) return true;
+function findInstalledRecord(item: CatalogItem, installed: any[]): any | null {
   const spec = (item.spec || '').trim();
-  if (!spec) return false;
   const specLower = spec.toLowerCase();
-  const gitBase = item.kind === 'git' ? normalizeGitBase(spec) : '';
+  const gitBase = item.kind === 'git' ? normalizeGitBase(spec) : normalizeGitBase(item.repository);
 
-  return installed.some((entry: any) => {
+  for (const entry of installed) {
     const c = entry?.current;
-    if (!c) return false;
-    if (item.id && c.id === item.id) return true;
-    if (typeof c.source === 'string' && c.source.trim().toLowerCase() === specLower) return true;
+    if (!c) continue;
+    if (item.id && c.id) {
+      if (c.id === item.id) return entry;
+      continue;
+    }
+    if (specLower && typeof c.source === 'string' && c.source.trim().toLowerCase() === specLower) return entry;
     if (item.kind === 'npm' && typeof c.packageName === 'string' && c.packageName) {
       const pkgLower = c.packageName.toLowerCase();
-      if (specLower === pkgLower || specLower.startsWith(pkgLower + '@')) return true;
+      if (specLower === pkgLower || specLower.startsWith(pkgLower + '@')) return entry;
     }
-    if (item.kind === 'git' && gitBase) {
-      if (normalizeGitBase(c.source) === gitBase) return true;
-      if (normalizeGitBase(c.repository) === gitBase) return true;
+    if (gitBase) {
+      if (normalizeGitBase(c.source) === gitBase) return entry;
+      if (normalizeGitBase(c.repository) === gitBase) return entry;
     }
-    return false;
-  });
+  }
+  return null;
+}
+
+function isUpdateAvailable(installedCurrent: any, latest: CatalogItem): boolean {
+  if (!installedCurrent || !latest) return false;
+  if (latest.version && installedCurrent.version && latest.version !== installedCurrent.version) {
+    return latest.version.localeCompare(installedCurrent.version, 'en', { numeric: true }) > 0;
+  }
+  return Boolean(latest.commit && installedCurrent.commit && latest.commit !== installedCurrent.commit);
+}
+
+export function findCommunityUpdate(installedCurrent: any, community: CatalogItem[]): CatalogItem | null {
+  if (!installedCurrent) return null;
+  return community.find(item => findInstalledRecord(item, [{ current: installedCurrent }]) &&
+    isUpdateAvailable(installedCurrent, item)) ?? null;
+}
+
+function isCatalogItemInstalled(item: CatalogItem, installed: any[], products: any[]): boolean {
+  if (item.id && products.some((p) => p.id === item.id)) return true;
+  return Boolean(findInstalledRecord(item, installed));
 }
 
 function parseRepoName(spec: string): string {
@@ -151,6 +174,8 @@ export function PluginsPage({
   onDiscover,
 }: PluginsPageProps) {
   const [discoverSource, setDiscoverSource] = useState<'community' | 'topic'>('community');
+  const [discoverCap, setDiscoverCap] = useState('');
+  const [discoverSort, setDiscoverSort] = useState<'default' | 'stars' | 'updated' | 'name'>('default');
   const autoFetched = useRef<{ community: boolean; topic: boolean }>({ community: false, topic: false });
 
   // 首次切入「发现插件」或切换发现源时静默拉取一次，告别空白页手动点同步；同时确保社区精选已加载以便对 GitHub 开源去重
@@ -334,6 +359,7 @@ export function PluginsPage({
               const adapterProduct = products.find((x) => x.id === c.adapter);
               const summary = c.summary || c.usage?.summary || c.packageName || '';
               const sourceLabel = extensionSourceLabel(c);
+              const availableUpdate = findCommunityUpdate(c, community);
               const status = !enabled
                 ? { text: '已停用', good: false }
                 : s?.account
@@ -355,6 +381,19 @@ export function PluginsPage({
                         {c.name} · {c.version}
                       </b>
                       <Tag className="shrink-0">{sourceLabel}</Tag>
+                      {availableUpdate && (
+                        <button
+                          type="button"
+                          className="inline-flex items-center rounded px-1.5 py-0.5 text-[10px] font-medium text-accent-bright bg-accent/15 border border-accent/35 hover:bg-accent/25 transition-colors shrink-0"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onPreview(availableUpdate.kind, availableUpdate.spec);
+                          }}
+                          title={`发现新版本${availableUpdate.version ? ' v' + availableUpdate.version : ''}，点击预览升级`}
+                        >
+                          可更新
+                        </button>
+                      )}
                     </div>
                     {summary && (
                       <div className="text-xs text-soft truncate mt-0.5" title={summary}>
@@ -414,16 +453,29 @@ export function PluginsPage({
             const base = normalizeGitBase(x.spec);
             return !base || !curatedRepos.has(base);
           });
+    const matchesDiscoverCap = (caps: string[] = []) => {
+      if (!discoverCap || discoverSource !== 'community') return true;
+      if (discoverCap === 'audio') return caps.includes('audio') || caps.includes('speech');
+      return caps.includes(discoverCap);
+    };
     // 在社区精选里隐藏本地已经内置的官方插件，避免和「已安装」重复刷屏；未来在线新发布的官方扩展仍会展示
     const items = rawItems
       .filter((x) => !(x.tier === 'official' && x.id && products.some((p) => p.id === x.id)))
+      .filter((x) => matchesDiscoverCap(x.capabilities || []))
       .filter((x) =>
         match(
           [x.name || '', x.fullName || '', x.spec || '', x.summary || '', x.author || '', ...(x.capabilities || []).map(tr)].join(
             ' ',
           ),
         ),
-      );
+      )
+      .slice()
+      .sort((a, b) => {
+        if (discoverSort === 'stars') return Number(b.stars || 0) - Number(a.stars || 0);
+        if (discoverSort === 'updated') return String(b.updatedAt || '').localeCompare(String(a.updatedAt || ''));
+        if (discoverSort === 'name') return String(a.name || a.spec).localeCompare(String(b.name || b.spec));
+        return 0;
+      });
 
     return (
       <>
@@ -435,7 +487,7 @@ export function PluginsPage({
                 'px-2.5 py-1 rounded text-xs font-medium transition-colors ' +
                 (discoverSource === 'community' ? 'bg-raised text-ink' : 'text-soft hover:text-ink')
               }
-              onClick={() => setDiscoverSource('community')}
+              onClick={() => { setDiscoverSource('community'); if (discoverSort !== 'name') setDiscoverSort('default'); }}
             >
               社区精选
             </button>
@@ -451,6 +503,33 @@ export function PluginsPage({
             </button>
           </div>
           <SearchBox value={query} placeholder="搜索插件、作者或仓库" onChange={onQueryChange} />
+          {discoverSource === 'community' && (
+            <Select
+              compact
+              aria-label="发现页按能力筛选"
+              value={discoverCap}
+              onChange={(e) => setDiscoverCap(e.target.value)}
+              className="min-w-[100px]"
+            >
+              {CAP_FILTERS.map(([code, label]) => (
+                <option key={code || 'all'} value={code}>
+                  {label}
+                </option>
+              ))}
+            </Select>
+          )}
+          <Select
+            compact
+            aria-label="发现页排序"
+            value={discoverSort}
+            onChange={(e) => setDiscoverSort(e.target.value as any)}
+            className="min-w-[100px]"
+          >
+            <option value="default">默认排序</option>
+            {discoverSource === 'topic' && <option value="stars">星标最多</option>}
+            {discoverSource === 'topic' && <option value="updated">最近更新</option>}
+            <option value="name">按名称</option>
+          </Select>
           <span className="fill" />
           <Button
             loading={busyKey === 'discover'}
@@ -477,7 +556,9 @@ export function PluginsPage({
           </Empty>
         ) : (
           items.map((x) => {
+            const installedEntry = findInstalledRecord(x, installed);
             const installedFlag = isCatalogItemInstalled(x, installed, products);
+            const hasUpdate = Boolean(installedEntry?.current && isUpdateAvailable(installedEntry.current, x));
             const title = x.name || (x.kind === 'git' ? parseRepoName(x.spec) : x.spec);
             const metaParts = [
               x.author ? `@${x.author}` : '',
@@ -523,7 +604,9 @@ export function PluginsPage({
                 </div>
                 {renderCapabilities(x.capabilities || [])}
                 <div className="shrink-0 flex items-center gap-2">
-                  {installedFlag ? (
+                  {hasUpdate ? (
+                    <span className="text-xs text-accent-bright font-medium whitespace-nowrap">预览更新</span>
+                  ) : installedFlag ? (
                     <Badge good value="已安装" />
                   ) : (
                     <span className="text-xs text-accent-bright font-medium whitespace-nowrap">预览安装</span>

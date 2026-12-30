@@ -1,5 +1,5 @@
 import fs from 'node:fs';
-import { capabilities as allowedCapabilities, codeFiles, isCodeManifest, safeFile, readBundle, safeSvgDataUrl, safeIconDataUrl } from './code-bundle.js';
+import { capabilities as allowedCapabilities, codeFiles, isCodeManifest, safeFile, readBundle, safeSvgDataUrl, safeIconDataUrl, validatePermissions, validatePrerequisites } from './code-bundle.js';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { list } from 'tar';
@@ -182,6 +182,8 @@ function parse(p: any, builtin = false) {
     'riskNote',
     'usage',
     'runtime',
+    'permissions',
+    'prerequisites',
     ...(builtin || isCodePlugin ? ['entry'] : []),
   ]);
   check(
@@ -193,6 +195,8 @@ function parse(p: any, builtin = false) {
       m.name.length <= 48,
   );
   checkDocsMeta(m);
+  const permissions = validatePermissions(m.permissions);
+  const prerequisites = validatePrerequisites(m.prerequisites);
   const isHttpRuntime = !builtin && m.adapter === 'openai-http';
   check(isCodePlugin || isHttpRuntime || (ids.includes(m.adapter) && preinstalled.includes(m.adapter)), '不支持的产品适配器');
   check(builtin ? m.id === m.adapter : !ids.includes(m.id), '内置产品不可覆盖');
@@ -215,6 +219,8 @@ function parse(p: any, builtin = false) {
   }
   return {
     ...m,
+    ...(permissions ? { permissions } : {}),
+    ...(prerequisites ? { prerequisites } : {}),
     ...(isCodePlugin && { codePlugin: true, fileList: codeFiles(meta, m) }),
     ...extractDocsFields(meta, m, p),
     family:
@@ -340,7 +346,21 @@ function marketEntries(data: any) {
       ? x.capabilities.filter((c: unknown) => typeof c === 'string' && allowedCapabilities.includes(c))
       : undefined;
     const icon = safeIconDataUrl(x.icon);
-    return { kind, spec, tier, ...(x.codePlugin === true && { codePlugin: true }), ...fields, ...(icon ? { icon } : {}), ...(capabilities && { capabilities }) };
+    let permissions: any;
+    let prerequisites: any;
+    try { permissions = validatePermissions(x.permissions); } catch {}
+    try { prerequisites = validatePrerequisites(x.prerequisites); } catch {}
+    return {
+      kind,
+      spec,
+      tier,
+      ...(x.codePlugin === true && { codePlugin: true }),
+      ...fields,
+      ...(icon ? { icon } : {}),
+      ...(permissions ? { permissions } : {}),
+      ...(prerequisites ? { prerequisites } : {}),
+      ...(capabilities && { capabilities }),
+    };
   }
   return [
     ...community.map(x => normalize(x, 'verified')),

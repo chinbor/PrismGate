@@ -6,6 +6,7 @@
   "files": [
     "prism-plugin.json",
     "README.md",
+    "icon.svg",
     "index.mjs",
     "waa-bridge.mjs",
     "chrome-driver.mjs"

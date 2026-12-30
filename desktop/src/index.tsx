@@ -35,7 +35,7 @@ import { StatsPage } from './pages/StatsPage.js';
 import { AccessPage } from './pages/AccessPage.js';
 import { SettingsPage } from './pages/SettingsPage.js';
 import { PluginAboutView } from './pages/PluginAboutView.js';
-import { PluginsPage } from './pages/PluginsPage.js';
+import { PluginsPage, findCommunityUpdate } from './pages/PluginsPage.js';
 import { AppModals } from './modals/AppModals.js';
 declare global {
   interface Window {
@@ -1307,16 +1307,20 @@ function App() {
             ))}
           </>
         );
-      case 'about':
+      case 'about': {
+        const availableUpdate = findCommunityUpdate(ext?.current, cat.community || []);
         return (
           <PluginAboutView
+            key={[target.id, pack.version, pack.bundleSha256, pack.commit].join(':')}
             target={target}
             pack={pack}
             ext={ext}
             serviceState={state(p)}
-            logo={logo(target)}
+            logo={logo(pack.icon ? pack : target)}
             tr={tr}
             rows={rows}
+            availableUpdate={availableUpdate}
+            onCheckPrerequisites={() => api('checkPrerequisites', { product: pack.id })}
             renderProfileGuide={(g) => (
               <ProfileGuide key={target.id} product={target.id} guide={g} rows={rows} onError={showToast} />
             )}
@@ -1339,6 +1343,7 @@ function App() {
             onCopy={copyText}
             onAction={{
               toggle: () => mutate('toggle', { id: product }),
+              upgrade: () => availableUpdate && preview(availableUpdate.kind, availableUpdate.spec),
               reload: () =>
                 pack.kind === 'example'
                   ? preview('example')
@@ -1357,6 +1362,7 @@ function App() {
             }}
           />
         );
+      }
 
       case 'route':
         return (
