@@ -2,16 +2,27 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { bundleDigest, safeFile } from './code-bundle.js';
+import { isOfficialOverridePackage } from './plugin-registry.js';
 import type { PluginHost } from './plugin-host.js';
 
 type CodeInstallDependencies = {
   home: string;
-  pluginHost: Pick<PluginHost, 'registerExternal' | 'unregisterExternal' | 'has'>;
-  products: readonly { service: string }[];
+  pluginHost: Pick<PluginHost, 'registerExternal' | 'unregisterExternal' | 'has'> & {
+    registerOverride?: PluginHost['registerOverride'];
+    loadOne?: (id: string, reload?: boolean) => Promise<unknown>;
+  };
+  products: readonly { id?: string; service: string; version?: string }[];
   saveCodeVersion: (id: string, installed: Record<string, any>) => void;
+  saveOverrideVersion?: (id: string, overrides: Record<string, any>) => void;
 };
 
-export function createCodeInstaller({ home, pluginHost, products, saveCodeVersion }: CodeInstallDependencies) {
+export function createCodeInstaller({
+  home,
+  pluginHost,
+  products,
+  saveCodeVersion,
+  saveOverrideVersion,
+}: CodeInstallDependencies) {
   const installedRoot = path.resolve(home, 'installed-plugins');
   fs.mkdirSync(installedRoot, { recursive: true, mode: 0o700 });
   function codeDir(id: string) {
@@ -137,5 +148,136 @@ export function createCodeInstaller({ home, pluginHost, products, saveCodeVersio
     return true;
   }
 
-  return { codeDir, prevCodeDir, installCode, rollbackCode };
+  async function tryRegisterOfficialOverride(item: any, dir: string): Promise<boolean> {
+    if (typeof pluginHost.registerOverride === 'function') {
+      await pluginHost.registerOverride(item, dir);
+      return true;
+    }
+    try {
+      pluginHost.registerExternal(item, dir);
+      return true;
+    } catch (error) {
+      if (error instanceof Error && error.message === '社区插件标识或目录无效') {
+        return false;
+      }
+      throw error;
+    }
+  }
+
+  async function installOfficialOverride(item: any, files: Record<string, string>, overrides: Record<string, any>) {
+    const { id, fileList } = item;
+    const builtinIds = products.map((p) => p.id).filter((x): x is string => typeof x === 'string' && x.length > 0);
+    const builtinTarget = products.find((p) => p.id === id);
+    if (!item?.officialOverride || !builtinTarget || !isOfficialOverridePackage(item.packageName, id, builtinIds)) {
+      throw Error('内置产品不可覆盖');
+    }
+    if (!item.codePlugin || !Array.isArray(fileList) || !files || Object.keys(files).length !== fileList.length ||
+        bundleDigest(fileList, files) !== item.bundleSha256) {
+      throw Error('安装文件与预览不一致');
+    }
+    if (item.service !== builtinTarget.service) {
+      throw Error('官方热覆盖服务标识与内置插件不一致');
+    }
+    if (products.some((p) => p.id !== id && p.service === item.service)) {
+      throw Error('插件服务标识冲突');
+    }
+    const dir = codeDir(id);
+    const prevDir = prevCodeDir(id);
+    const old = overrides[id];
+    const stage = fs.mkdtempSync(path.join(installedRoot, '.stage-'));
+    const backup = stage + '-old';
+    const retired = stage + '-prev';
+    let moved = false, replaced = false, snapshotSaved = false, retiredPrev = false, hostRegistered = false;
+    const persist = saveOverrideVersion ?? saveCodeVersion;
+    try {
+      for (const name of fileList) {
+        const dest = path.join(stage, name);
+        fs.mkdirSync(path.dirname(dest), { recursive: true, mode: 0o700 });
+        fs.writeFileSync(dest, files[name], { flag: 'wx', mode: 0o600 });
+      }
+      await pluginHost.unregisterExternal(id);
+      if (fs.existsSync(dir)) {
+        if (!fs.lstatSync(dir).isDirectory()) throw Error('插件目录冲突');
+        fs.renameSync(dir, backup);
+        moved = true;
+      }
+      fs.renameSync(stage, dir);
+      replaced = true;
+      hostRegistered = await tryRegisterOfficialOverride(item, dir);
+      let previous = null;
+      if (moved && old?.current?.codePlugin) {
+        if (fs.existsSync(prevDir)) {
+          fs.renameSync(prevDir, retired);
+          retiredPrev = true;
+        }
+        fs.renameSync(backup, prevDir);
+        previous = old.current;
+        snapshotSaved = true;
+      }
+      overrides[id] = { current: { ...item, officialOverride: true }, previous, enabled: true };
+      persist(id, overrides);
+      if (hostRegistered && pluginHost.loadOne) {
+        await pluginHost.loadOne(id, true).catch(() => {});
+      }
+    } catch (error) {
+      if (replaced) {
+        await pluginHost.unregisterExternal(id);
+        fs.renameSync(dir, stage);
+      }
+      if (moved) fs.renameSync(snapshotSaved ? prevDir : backup, dir);
+      if (retiredPrev) fs.renameSync(retired, prevDir);
+      if (old?.current && fs.existsSync(dir)) {
+        await tryRegisterOfficialOverride(old.current, dir);
+      }
+      throw error;
+    } finally {
+      fs.rmSync(stage, { recursive: true, force: true });
+    }
+    if (retiredPrev) cleanupSnapshot(retired);
+    if (moved && !snapshotSaved) cleanupSnapshot(backup);
+    return { ok: true, id, version: item.version, hostRegistered };
+  }
+
+  async function restoreBuiltin(id: string, overrides: Record<string, any>) {
+    const builtinTarget = products.find((p) => p.id === id);
+    if (!builtinTarget || !Object.hasOwn(overrides, id)) {
+      throw Error('该插件未安装官方热覆盖版本');
+    }
+    const old = overrides[id];
+    const dir = codeDir(id);
+    const prevDir = prevCodeDir(id);
+    const tempDir = path.join(installedRoot, '.restore-' + randomUUID().slice(0, 8));
+    const tempPrev = tempDir + '-prev';
+    let movedCur = false, movedPrev = false;
+    const persist = saveOverrideVersion ?? saveCodeVersion;
+    try {
+      await pluginHost.unregisterExternal(id);
+      if (fs.existsSync(dir)) {
+        fs.renameSync(dir, tempDir);
+        movedCur = true;
+      }
+      if (fs.existsSync(prevDir)) {
+        fs.renameSync(prevDir, tempPrev);
+        movedPrev = true;
+      }
+      delete overrides[id];
+      persist(id, overrides);
+    } catch (error) {
+      overrides[id] = old;
+      if (movedCur && fs.existsSync(tempDir)) fs.renameSync(tempDir, dir);
+      if (movedPrev && fs.existsSync(tempPrev)) fs.renameSync(tempPrev, prevDir);
+      if (old?.current && fs.existsSync(dir)) {
+        await tryRegisterOfficialOverride(old.current, dir);
+      }
+      throw error;
+    }
+    if (movedCur) cleanupSnapshot(tempDir);
+    if (movedPrev) cleanupSnapshot(tempPrev);
+    if (pluginHost.loadOne) {
+      await pluginHost.loadOne(id, true).catch(() => {});
+    }
+    return { ok: true, id, restoredVersion: builtinTarget.version };
+  }
+
+  return { codeDir, prevCodeDir, installCode, rollbackCode, installOfficialOverride, restoreBuiltin };
 }

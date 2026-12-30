@@ -26,14 +26,20 @@ function store(op, key, value) {
 }
 
 async function callWebBridge(endpoint, payload) {
-  const bridgePath = home ? path.join(home, 'web-bridge.json') : '';
-  if (!bridgePath || !fs.existsSync(bridgePath)) {
-    throw Error('需要保持 PrismGate 桌面端运行以使用网页会话网络栈');
+  let bridgeUrl = process.env.PRISMGATE_BRIDGE_URL || '';
+  let bridgeToken = process.env.PRISMGATE_BRIDGE_TOKEN || '';
+  if (!bridgeUrl || !bridgeToken) {
+    const bridgePath = home ? path.join(home, 'web-bridge.json') : '';
+    if (!bridgePath || !fs.existsSync(bridgePath)) {
+      throw Error('需要保持 PrismGate 桌面端运行以使用网页会话网络栈');
+    }
+    const info = JSON.parse(fs.readFileSync(bridgePath, 'utf8'));
+    bridgeUrl = bridgeUrl || `http://127.0.0.1:${info.port}`;
+    bridgeToken = bridgeToken || info.token;
   }
-  const { port: bPort, token } = JSON.parse(fs.readFileSync(bridgePath, 'utf8'));
-  const r = await fetch(`http://127.0.0.1:${bPort}${endpoint}`, {
+  const r = await fetch(`${bridgeUrl}${endpoint}`, {
     method: 'POST',
-    headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
+    headers: { Authorization: 'Bearer ' + bridgeToken, 'Content-Type': 'application/json' },
     body: JSON.stringify({ product: manifest.id, ...payload }),
     signal: AbortSignal.timeout(170000),
   });
@@ -42,8 +48,10 @@ async function callWebBridge(endpoint, payload) {
   return data;
 }
 
+const dataDir = process.env.PRISMGATE_PLUGIN_DATA_DIR || undefined;
 const ctx = {
   pluginDir: dir,
+  ...(dataDir ? { dataDir } : {}),
   manifest,
   store: { read: (key) => store('read', key), save: (key, value) => store('save', key, value) },
   async webFetch(profileId, url, init = {}) {
@@ -88,46 +96,119 @@ const ctx = {
 const fixture =
   process.env.NODE_ENV === 'test' && typeof entry === 'function' ? await import('./fixture.mjs') : null;
 
-async function invoke(action, args) {
+const activeRuns = new Map();
+const capabilities = {
+  streaming: typeof plugin.executeStream === 'function' || manifest.protocolVersion === 2,
+  cancel:
+    typeof plugin.cancel === 'function' ||
+    typeof plugin.executeStream === 'function' ||
+    manifest.protocolVersion === 2,
+};
+
+async function invoke(action, args = {}) {
   if (fixture && !['syncWebAccount', 'webAuthConfig', 'execute'].includes(action) &&
       !(action === 'accounts' && ctx.store.read('ext-accounts/' + manifest.id)?.length)) {
     const result = fixture.respond(manifest, action, plugin);
     if (result !== undefined) return result;
   }
-  switch (action) {
-    case 'endpoint':
-      return plugin.endpoint(ctx, args);
-    case 'status':
-      return plugin.status(ctx);
-    case 'isRunning':
-      return plugin.isRunning?.(ctx) ?? false;
-    case 'models':
-      return plugin.models(ctx, args);
-    case 'refreshModels':
-      return plugin.refreshModels ? plugin.refreshModels(ctx, args) : plugin.models(ctx, args);
-    case 'power':
-      return plugin.power(ctx, args.op);
-    case 'testModel':
-      return plugin.testModel(ctx, args);
-    case 'webAuthConfig':
-      return plugin.webAuthConfig ? plugin.webAuthConfig(ctx) : { cookieDomains: [], requiredCookies: [] };
-    case 'syncWebAccount':
-      if (!plugin.syncWebAccount) throw Error('该插件不支持网页登录同步');
-      return plugin.syncWebAccount(ctx, args);
-    case 'execute':
-      if (!plugin.execute) return { delegateHttp: true };
-      return plugin.execute(ctx, args);
-    default:
-      return plugin.accounts(ctx, action, args);
+  if (action === 'cancel') {
+    const runId = args?.runId;
+    let cancelled = false;
+    if (typeof runId === 'string' && activeRuns.has(runId)) {
+      activeRuns.get(runId).abort(Error('任务已取消'));
+      cancelled = true;
+    }
+    if (typeof plugin.cancel === 'function') {
+      const res = await plugin.cancel(ctx, args);
+      return res ?? { ok: true, cancelled };
+    }
+    return { ok: true, cancelled };
+  }
+  const runId = typeof args?.runId === 'string' && args.runId ? args.runId : '';
+  const controller = runId ? new AbortController() : null;
+  if (controller) activeRuns.set(runId, controller);
+  let ended = false;
+  const runCtx = controller
+    ? {
+        ...ctx,
+        signal: controller.signal,
+        emit(data) {
+          if (!ended) port.postMessage({ type: 'stream/chunk', runId, data });
+        },
+        end(status = 'ok', error) {
+          if (ended) return;
+          ended = true;
+          port.postMessage({ type: 'stream/end', runId, status, error });
+        },
+      }
+    : ctx;
+  try {
+    switch (action) {
+      case 'endpoint':
+        return plugin.endpoint(ctx, args);
+      case 'status':
+        return plugin.status(ctx);
+      case 'isRunning':
+        return plugin.isRunning?.(ctx) ?? false;
+      case 'models':
+        return plugin.models(ctx, args);
+      case 'refreshModels':
+        return plugin.refreshModels ? plugin.refreshModels(ctx, args) : plugin.models(ctx, args);
+      case 'power':
+        return plugin.power(ctx, args.op);
+      case 'testModel': {
+        const res = await plugin.testModel(runCtx, args);
+        if (controller && args.stream && !ended) {
+          runCtx.end(controller.signal.aborted ? 'cancelled' : 'ok');
+        }
+        return res;
+      }
+      case 'webAuthConfig':
+        return plugin.webAuthConfig ? plugin.webAuthConfig(ctx) : { cookieDomains: [], requiredCookies: [] };
+      case 'syncWebAccount':
+        if (!plugin.syncWebAccount) throw Error('该插件不支持网页登录同步');
+        return plugin.syncWebAccount(ctx, args);
+      case 'execute': {
+        if (args.stream && typeof plugin.executeStream === 'function') {
+          const res = await plugin.executeStream(runCtx, args);
+          if (controller && !ended) {
+            runCtx.end(controller.signal.aborted ? 'cancelled' : 'ok');
+          }
+          return res;
+        }
+        if (!plugin.execute) return { delegateHttp: true };
+        const res = await plugin.execute(runCtx, args);
+        if (controller && args.stream && !ended) {
+          runCtx.end(controller.signal.aborted ? 'cancelled' : 'ok');
+        }
+        return res;
+      }
+      default:
+        return plugin.accounts(ctx, action, args);
+    }
+  } catch (error) {
+    if (controller && args.stream && !ended) {
+      runCtx.end(controller.signal.aborted ? 'cancelled' : 'error', error?.message || '插件执行失败');
+    }
+    throw error;
+  } finally {
+    if (controller && activeRuns.get(runId) === controller) activeRuns.delete(runId);
   }
 }
 
 port.on('message', async (msg) => {
   try {
     const value = await invoke(msg.action, msg.args);
-    port.postMessage({ type: 'result', id: msg.id, value });
+    if (!msg.notification) port.postMessage({ type: 'result', id: msg.id, value });
   } catch (error) {
-    port.postMessage({ type: 'result', id: msg.id, error: error?.message || '插件执行失败' });
+    if (!msg.notification) {
+      port.postMessage({ type: 'result', id: msg.id, error: error?.message || '插件执行失败' });
+    }
   }
 });
-port.postMessage({ type: 'ready', power: Boolean(typeof plugin.power === 'function') });
+port.postMessage({
+  type: 'ready',
+  protocolVersion: manifest.protocolVersion === 2 ? 2 : 1,
+  power: Boolean(typeof plugin.power === 'function'),
+  capabilities,
+});

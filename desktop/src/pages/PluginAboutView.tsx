@@ -52,6 +52,7 @@ export function PluginAboutView({
     upgrade?: () => void;
     rollback?: () => void;
     uninstall?: () => void;
+    restoreBuiltin?: () => void | Promise<void>;
     power?: () => void;
     manageAuth?: () => void;
   };
@@ -61,6 +62,29 @@ export function PluginAboutView({
   const [digestOpen, setDigestOpen] = useState(false);
   const [prereqs, setPrereqs] = useState<any[]>([]);
   const [checkingPrereqs, setCheckingPrereqs] = useState(false);
+  const [restoringBuiltin, setRestoringBuiltin] = useState(false);
+  const [restoreError, setRestoreError] = useState('');
+
+  const handleRestoreBuiltin = async () => {
+    if (restoringBuiltin) return;
+    setRestoreError('');
+    setRestoringBuiltin(true);
+    try {
+      if (onAction.restoreBuiltin) {
+        await onAction.restoreBuiltin();
+        return;
+      }
+      const gate = typeof window !== 'undefined' ? (window as any).gate : null;
+      if (!gate?.call) throw Error('当前环境不支持恢复内置版');
+      const res = await gate.call('restoreBuiltin', { id: pack.id });
+      if (res?.error) throw Error(res.error);
+      window.location.reload();
+    } catch (e: any) {
+      setRestoreError(e?.message || '恢复内置版失败');
+    } finally {
+      setRestoringBuiltin(false);
+    }
+  };
 
   const hasPrereqs = Array.isArray(pack.prerequisites) && pack.prerequisites.length > 0;
   const runPrereqCheck = async () => {
@@ -132,6 +156,17 @@ export function PluginAboutView({
             <div className="min-w-0">
               <div className="r wrap gap-2">
                 <b className="text-[15px] font-semibold text-ink">{pack.name || target.name}</b>
+                {pack.officialOverride && (
+                  <span
+                    title={
+                      pack.builtinVersion
+                        ? `当前运行官方热更新版本 v${pack.version}（随包内置版 v${pack.builtinVersion}）`
+                        : `当前运行官方热更新版本 v${pack.version}`
+                    }
+                  >
+                    <Tag accent>已热更新 v{pack.version}</Tag>
+                  </span>
+                )}
                 {pack.riskNote && (
                   <span className="inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-[11px] font-medium text-warning bg-warning/10 border border-warning/25">
                     <span className="w-1.5 h-1.5 rounded-full bg-warning" />
@@ -177,7 +212,12 @@ export function PluginAboutView({
         <div className="mt-4 rounded-panel border border-edge bg-base/45 p-3 grid grid-cols-2 sm:grid-cols-4 gap-3">
           <div>
             <small className="block text-[11px] text-muted">版本</small>
-            <span className="text-xs font-mono text-ink mt-0.5 block">v{pack.version}</span>
+            <span className="text-xs font-mono text-ink mt-0.5 block">
+              v{pack.version}
+              {pack.officialOverride && pack.builtinVersion && (
+                <span className="text-[11px] text-muted ml-1.5">(内置 v{pack.builtinVersion})</span>
+              )}
+            </span>
           </div>
           <div>
             <small className="block text-[11px] text-muted">许可证</small>
@@ -186,7 +226,7 @@ export function PluginAboutView({
           <div>
             <small className="block text-[11px] text-muted">安装来源</small>
             <span className="text-xs text-ink mt-0.5 block truncate">
-              {pack.local ? '本地压缩包' : pack.source || '内置核心插件'}
+              {pack.local ? '本地压缩包' : pack.source || (pack.officialOverride ? '官方热更新' : '内置核心插件')}
             </span>
           </div>
           <div>
@@ -256,7 +296,7 @@ export function PluginAboutView({
         </div>
 
         {/* 快捷链接与扩展管理操作栏（内置插件的启停已固定在页头，此处不再重复） */}
-        {(npmUrl || sourceUrl || ext || pack.accountDriver === 'none') && (
+        {(npmUrl || sourceUrl || ext || pack.officialOverride || pack.accountDriver === 'none') && (
           <div className="r wrap gap-2 mt-3.5">
             {npmUrl && (
               <Button size="sm" onClick={() => onOpenUrl(npmUrl)}>
@@ -291,13 +331,31 @@ export function PluginAboutView({
                   卸载
                 </Button>
               </>
-            ) : pack.accountDriver === 'none' ? (
-              <Button size="sm" onClick={onAction.manageAuth}>
-                管理授权
-              </Button>
-            ) : null}
+            ) : (
+              <>
+                {pack.accountDriver === 'none' && (
+                  <Button size="sm" onClick={onAction.manageAuth}>
+                    管理授权
+                  </Button>
+                )}
+                {pack.officialOverride && (
+                  <>
+                    <span className="fill" />
+                    <Button
+                      size="sm"
+                      variant="danger"
+                      loading={restoringBuiltin}
+                      onClick={handleRestoreBuiltin}
+                    >
+                      恢复内置版
+                    </Button>
+                  </>
+                )}
+              </>
+            )}
           </div>
         )}
+        {restoreError && <div className="mt-2 text-xs text-danger">{restoreError}</div>}
 
         {/* 可折叠更新日志（当插件附带 CHANGELOG.md 时展示） */}
         {pack.changelog && (

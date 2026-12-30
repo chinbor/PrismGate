@@ -270,6 +270,7 @@ export function PluginsPage({
       x.family || '',
       x.summary || '',
       x.usage?.summary || '',
+      x.officialOverride ? '已热更新 热覆盖' : '',
       ...(x.capabilities || []).map(tr),
     ].join(' ');
     return (
@@ -383,6 +384,18 @@ export function PluginsPage({
                   <div className="flex-1 min-w-0">
                     <div className="flex items-center gap-2 min-w-0">
                       <b className="text-[13.5px] font-semibold text-ink tracking-tight truncate">{x.name}</b>
+                      {x.officialOverride && (
+                        <span
+                          className="shrink-0"
+                          title={
+                            x.builtinVersion
+                              ? `当前运行官方热更新版本 v${x.version}（随包内置版 v${x.builtinVersion}）`
+                              : `当前运行官方热更新版本 v${x.version}`
+                          }
+                        >
+                          <Tag accent>已热更新 v{x.version}</Tag>
+                        </span>
+                      )}
                       {officialUpdate?.version && (
                         <button
                           type="button"
