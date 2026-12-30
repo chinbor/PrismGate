@@ -200,13 +200,18 @@ test('隔离会话桥仅请求受信媒体域，逐段核对偏移，对其他�
   await once(server, 'listening');
   t.after(() => { server.close(); rmSync(home, { recursive: true, force: true }); });
   writeFileSync(join(home, 'web-bridge.json'), JSON.stringify({ port: server.address().port, token: 'local-fixture' }));
-  const client = offline([{ status: 401 }, { status: 403 }]);
+  const client = offline([{ status: 401 }, { status: 403 }, { status: 302, headers: { location: 'https://accounts.google.com/ServiceLogin?continue=x' } }]);
   client.dependencies.bridge = () => ({ home, product: 'demo', profileId: 'isolated', origin: 'https://docs.google.com/videos/' });
   assert.ok((await client.preview()).error);
   assert.deepEqual(seen, []);
   const result = await client.preview('https://contribution-rt.usercontent.google.com/track', 'audio');
   assert.deepEqual(seen, [0, 3]);
   assert.equal(result.dataUrl, 'data:audio/mpeg;base64,SUQzYWJj');
+  // 302 跳转至登录页（如 Google accounts.google.com）时同样触发隔离会话桥，不误判为 text/html。
+  seen.length = 0;
+  const redirected = await client.preview('https://contribution-rt.usercontent.google.com/track', 'audio');
+  assert.deepEqual(seen, [0, 3]);
+  assert.equal(redirected.dataUrl, 'data:audio/mpeg;base64,SUQzYWJj');
 });
 
 test('真实网关与预览 RPC 均按 Range 读取大文件，隔离任务、子密钥与预览令牌', { timeout: 20000 }, async t => {

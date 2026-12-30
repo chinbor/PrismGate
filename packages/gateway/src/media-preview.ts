@@ -272,6 +272,28 @@ async function isolatedMedia(target: URL, deps: PreviewDependencies, signal: Abo
     headers: { ...first.headers, 'content-length': String(first.total) } });
 }
 
+function isAuthRedirect(status: number | undefined, location: string | undefined, base: URL) {
+  if (![301, 302, 303, 307, 308].includes(status || 0) || !location) return false;
+  try {
+    const next = new URL(location, base);
+    return (
+      next.hostname === 'accounts.google.com' ||
+      /(?:^|\.)(?:accounts|login|signin)\./i.test(next.hostname) ||
+      /\/(?:ServiceLogin|v3\/signin|signin|login)(?:\/|$|\?)/i.test(next.pathname)
+    );
+  } catch {
+    return false;
+  }
+}
+
+function isAuthChallenge(res: Pick<IncomingMessage, 'headers' | 'statusCode'>, target: URL) {
+  const status = res.statusCode || 0;
+  if (status === 401 || status === 403) return true;
+  if (isAuthRedirect(status, res.headers.location, target)) return true;
+  const ct = String(res.headers['content-type'] || '').split(';')[0].trim().toLowerCase();
+  return status === 200 && ct === 'text/html';
+}
+
 export async function downloadMedia<T>(
   { url, kind }: MediaRequest, dependencies: PreviewDependencies,
   consume: (mime: string, chunks: AsyncIterable<Buffer>) => Promise<T>,
@@ -293,15 +315,18 @@ export async function downloadMedia<T>(
         res = bridged;
       }
       try {
-        if (res.statusCode === 401 || res.statusCode === 403) {
+        if (isAuthChallenge(res, target)) {
           const cookie = dependencies.cookies?.(target);
           if (cookie) {
             res.destroy();
             res = await requestPreview(target, signal, dependencies, cookie);
           }
-          if (res.statusCode === 401 || res.statusCode === 403) {
-            res.destroy();
-            res = await isolatedMedia(target, dependencies, signal, limit).catch(() => undefined) ?? res;
+          if (isAuthChallenge(res, target)) {
+            const bridged = await isolatedMedia(target, dependencies, signal, limit).catch(() => undefined);
+            if (bridged) {
+              res.destroy();
+              res = bridged;
+            }
           }
         }
         const status = res.statusCode || 0;
