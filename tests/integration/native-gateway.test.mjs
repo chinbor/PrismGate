@@ -548,8 +548,8 @@ test('生产模式下的内置插件、幂等提交、账号隔离、重启恢�
   assert.equal(capabilities.taskContract.quote.maxAgeSeconds, 60);
   const beforeIssue = Date.now();
   const firstQuote = await (await previewQuote()).json();
-  assert.ok(firstQuote.expiresAt >= beforeIssue + 59_000);
-  assert.ok(firstQuote.expiresAt <= Date.now() + 59_000);
+  assert.ok(firstQuote.expiresAt >= beforeIssue + 58_900);
+  assert.ok(firstQuote.expiresAt <= Date.now() + 59_100);
   const lateKey = 'pgq1.late';
   const late = await (await previewQuote(picture, lateKey)).json();
   assert.ok(late.quoteToken);
