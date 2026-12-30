@@ -36,6 +36,7 @@ import { SettingsPage } from './pages/SettingsPage.js';
 import { PluginAboutView } from './pages/PluginAboutView.js';
 import { PluginsPage, findCommunityUpdate } from './pages/PluginsPage.js';
 import { AppModals } from './modals/AppModals.js';
+import { AppUpdateModal, type AppUpdateInfo } from './modals/AppUpdateModal.js';
 declare global {
   interface Window {
     gate: {
@@ -208,6 +209,9 @@ function App() {
       Record<string, { latestCommit: string; latestSpec: string; compareUrl?: string }>
     >({}),
     [usageByProduct, setUsageByProduct] = useState<Record<string, number>>({}),
+    [appUpdate, setAppUpdate] = useState<AppUpdateInfo | null>(null),
+    [appUpdateOpen, setAppUpdateOpen] = useState(false),
+    [appUpdateChecking, setAppUpdateChecking] = useState(false),
     [seq, refresh] = useState(0);
 
   const ext = cat.installed.find((x: any) => x.current.id === product);
@@ -335,6 +339,81 @@ function App() {
       })
       .catch((e) => E(e.message));
   }, []);
+  useEffect(() => {
+    let live = true;
+    const timer = setTimeout(() => {
+      window.gate
+        .call('appUpdateCheck', { force: false })
+        .then((res) => {
+          if (live && res?.data && !res.error) setAppUpdate(res.data);
+        })
+        .catch(() => {});
+    }, 3000);
+    return () => {
+      live = false;
+      clearTimeout(timer);
+    };
+  }, []);
+  useEffect(() => {
+    if (appUpdate?.status !== 'downloading' && appUpdate?.status !== 'verifying') return;
+    let live = true;
+    const timer = setInterval(() => {
+      window.gate
+        .call('appUpdateStatus')
+        .then((res) => {
+          if (live && res?.data && !res.error) setAppUpdate(res.data);
+        })
+        .catch(() => {});
+    }, 500);
+    return () => {
+      live = false;
+      clearInterval(timer);
+    };
+  }, [appUpdate?.status]);
+  async function checkAppUpdate(force = true) {
+    if (appUpdateChecking) return;
+    setAppUpdateChecking(true);
+    try {
+      const res = await window.gate.call('appUpdateCheck', { force });
+      if (res?.data) {
+        setAppUpdate(res.data);
+        if (force) {
+          if (res.data.error) showToast(res.data.error);
+          else if (res.data.hasUpdate) setAppUpdateOpen(true);
+          else showToast(`当前已是最新版本 v${res.data.currentVersion}`);
+        }
+      } else if (res?.error && force) {
+        showToast(res.error);
+      }
+    } catch {
+      if (force) showToast('检查更新失败，请稍后重试');
+    } finally {
+      setAppUpdateChecking(false);
+    }
+  }
+  async function startAppUpdateDownload() {
+    try {
+      const res = await window.gate.call('appUpdateDownload');
+      if (res?.data) setAppUpdate(res.data);
+      else if (res?.error) {
+        setAppUpdate((prev) => (prev ? { ...prev, status: 'error', error: res.error } : prev));
+      }
+    } catch (e: any) {
+      setAppUpdate((prev) => (prev ? { ...prev, status: 'error', error: e?.message || '更新下载失败' } : prev));
+    }
+  }
+  async function applyAppUpdate() {
+    try {
+      const res = await window.gate.call('appUpdateApply');
+      if (res?.error) {
+        setAppUpdate((prev) => (prev ? { ...prev, status: 'error', error: res.error } : prev));
+        return;
+      }
+      if (res?.data?.message) showToast(res.data.message);
+    } catch (e: any) {
+      setAppUpdate((prev) => (prev ? { ...prev, status: 'error', error: e?.message || '应用更新失败' } : prev));
+    }
+  }
   useEffect(() => {
     let live = true;
     const poll = async () => {
@@ -858,6 +937,7 @@ function App() {
             rows={rows}
             availableUpdate={availableUpdate}
             onCheckPrerequisites={() => api('checkPrerequisites', { product: pack.id })}
+            onRefreshModels={() => refresh((x) => x + 1)}
             renderProfileGuide={(g) => (
               <ProfileGuide key={target.id} product={target.id} guide={g} rows={rows} onError={showToast} />
             )}
@@ -889,6 +969,8 @@ function App() {
                     : install(pack.kind === 'git' ? 1 : 0, pack.source),
               rollback: () =>
                 ext?.previous && confirm('回滚到 ' + ext.previous.version, 'rollback', { id: product }),
+              restoreBuiltin: () =>
+                confirm('恢复为随包内置版本（保留当前账号与登录态）', 'restoreBuiltin', { id: product }),
               uninstall: () => confirm('卸载扩展并清除回滚记录', 'uninstall', { id: product }),
               manageAuth: () => T(0),
               power: () =>
@@ -982,6 +1064,10 @@ function App() {
             loading={loading}
             cacheStats={cacheStats}
             cacheBusy={cacheBusy}
+            appUpdate={appUpdate}
+            appUpdateChecking={appUpdateChecking}
+            onCheckAppUpdate={() => void checkAppUpdate(true)}
+            onOpenAppUpdate={() => setAppUpdateOpen(true)}
             storage={{
               report: storageReport,
               busy: storageBusy,
@@ -1148,6 +1234,34 @@ function App() {
             </>
           )}
           <span className="fill" />
+          {appUpdate?.hasUpdate && (
+            <button
+              type="button"
+              onClick={() => setAppUpdateOpen(true)}
+              className="inline-flex items-center gap-1.5 rounded-full border border-accent/40 bg-accent/15 px-2.5 py-1 text-xs font-medium text-accent-bright hover:bg-accent/25 transition-colors cursor-pointer"
+              title={`点击查看 PrismGate v${appUpdate.latestVersion} 更新详情`}
+            >
+              <span
+                className={
+                  'h-1.5 w-1.5 rounded-full ' +
+                  (appUpdate.status === 'ready'
+                    ? 'bg-emerald-400'
+                    : appUpdate.status === 'downloading' || appUpdate.status === 'verifying'
+                      ? 'bg-amber-400 animate-pulse'
+                      : 'bg-accent-bright')
+                }
+              />
+              <span>
+                {appUpdate.status === 'downloading'
+                  ? `更新中 ${appUpdate.percent}%`
+                  : appUpdate.status === 'verifying'
+                    ? '校验中…'
+                    : appUpdate.status === 'ready'
+                      ? '就绪 · 点击重启'
+                      : `新版本 v${appUpdate.latestVersion}`}
+              </span>
+            </button>
+          )}
           <ThemeToggle compact value={resolveTheme(themeMode)} onChange={changeTheme} />
           <Button
             variant="ghost"
@@ -1332,6 +1446,21 @@ function App() {
             setTestResult(res);
           })
         }
+      />
+      <AppUpdateModal
+        open={appUpdateOpen}
+        update={appUpdate}
+        checking={appUpdateChecking}
+        onClose={() => setAppUpdateOpen(false)}
+        onCheck={() => void checkAppUpdate(true)}
+        onDownload={() => void startAppUpdateDownload()}
+        onApply={() => void applyAppUpdate()}
+        onOpenUrl={(url) =>
+          work(async () => {
+            await api('openUrl', { url });
+          })
+        }
+        onCopy={copyText}
       />
     </section>
   );

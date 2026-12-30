@@ -5,8 +5,12 @@ import { DatabaseSync } from 'node:sqlite';
 import fs from 'node:fs';
 import path from 'node:path';
 import { randomBytes, randomUUID } from 'node:crypto';
-import { execFileSync } from 'node:child_process';
 import { validatePrerequisites } from './code-bundle.js';
+import {
+  installPrerequisite,
+  probePrerequisites,
+  type PrerequisiteDecl,
+} from './prerequisite-manager.js';
 import { products, preview, discover, checkGitHubTopicUpdates } from './packages.js';
 import { diffPermissions, extractChangelogRange, fetchGitHubCompareSummary } from './changelog.js';
 import { createStorageManager } from './storage-manager.js';
@@ -170,32 +174,6 @@ function saveOverrideVersion(id: string, overrides: any) {
   }
 }
 
-function probePrerequisites(list: any[]) {
-  if (!Array.isArray(list) || !list.length) return [];
-  const finder = process.platform === 'win32' ? 'where' : 'which';
-  return list.map((item) => {
-    let ok = false;
-    if (item.kind === 'cli' && typeof item.name === 'string') {
-      try {
-        execFileSync(finder, [item.name], { windowsHide: true, stdio: 'ignore', timeout: 2000 });
-        ok = true;
-      } catch {
-        ok = false;
-      }
-    } else if (item.kind === 'env' && typeof item.name === 'string') {
-      ok = Boolean(process.env[item.name]?.trim());
-    }
-    return {
-      kind: item.kind,
-      name: item.name,
-      label: item.label || item.name,
-      hint: item.hint || '',
-      command: item.command || '',
-      optional: Boolean(item.optional),
-      ok,
-    };
-  });
-}
 const health = new HealthTracker();
 const storageManager = createStorageManager({
   userDataDir: process.env.PRISMGATE_USER_DATA_DIR || path.dirname(home),
@@ -280,7 +258,14 @@ async function collectStatuses(installed: Record<string, any>) {
 
 // 串行更新插件表，避免等待子进程退出时覆盖另一笔安装。
 let changes = Promise.resolve();
+// 独立串行锁保护 CLI 依赖安装/更新，避免并发修改包管理器环境。
+let prereqChanges = Promise.resolve();
 function run(action: string, a: any): Promise<any> {
+  if (action === 'installPrerequisite') {
+    const result = prereqChanges.then(() => dispatch(action, a));
+    prereqChanges = result.then(() => {}, () => {});
+    return result;
+  }
   if (!['install', 'toggle', 'uninstall', 'rollback', 'restoreBuiltin'].includes(action)) return dispatch(action, a);
   const result = changes.then(() => dispatch(action, a));
   changes = result.then(() => {}, () => {});
@@ -466,7 +451,11 @@ async function dispatch(action: string, a: any): Promise<any> {
           ? await fetchHttpModels(httpExt.current, httpAccounts(a.product))
           : []
         : await pluginHost.callPlugin(a.product, 'models');
-      const candidate = available.find((m: any) => m.id === a.model && !m.offline);
+      const candidate = available.find(
+        (m: any) =>
+          m.id === a.model &&
+          (!m.offline || m.canTestWhenOffline === true || m.computePlan?.cliBinaryFound === true),
+      );
       if (!candidate) throw Error('该模型当前无法试运行');
       const kind =
         new Map([
@@ -498,6 +487,12 @@ async function dispatch(action: string, a: any): Promise<any> {
       const pending = body.status === 'processing';
       const ok = result.status < 400 && !['failed', 'cancelled', 'unknown'].includes(body.status);
       const text = resultText(body);
+      const rawErrorMsg = [body?.error?.message, body?.error, body?.message, text]
+        .find((v): v is string => typeof v === 'string' && v.trim().length > 0);
+      const pluginError =
+        rawErrorMsg && /[\u4e00-\u9fff]/.test(rawErrorMsg)
+          ? resultText({ text: rawErrorMsg }).trim().slice(0, 320)
+          : '';
       const detail =
         result.localId && ok && !pending
           ? await gateway('taskDetail', { id: result.localId })
@@ -512,7 +507,7 @@ async function dispatch(action: string, a: any): Promise<any> {
         images: detail.images || [],
         videos: detail.videos || [],
         audios: detail.audios || [],
-        error: ok ? '' : '试运行未完成，请检查任务状态和账号授权',
+        error: ok ? '' : pluginError || '试运行未完成，请检查任务状态和账号授权',
         elapsed_ms: Date.now() - t0,
       };
     }
@@ -639,7 +634,28 @@ async function dispatch(action: string, a: any): Promise<any> {
       const registry = createPluginRegistry({ builtins: products, installed, overrides });
       const target = registry.resolve(a.product)?.manifest ?? null;
       const list = Array.isArray(a.prerequisites) ? a.prerequisites : target?.prerequisites || [];
-      return probePrerequisites(validatePrerequisites(list) ?? []);
+      return probePrerequisites((validatePrerequisites(list) ?? []) as PrerequisiteDecl[], {
+        checkLatest: a?.checkLatest !== false,
+      });
+    }
+    case 'installPrerequisite': {
+      const product = typeof a?.product === 'string' ? a.product.trim() : '';
+      const name = typeof a?.name === 'string' ? a.name.trim() : '';
+      if (!product || !name) throw Error('缺少插件标识或依赖名称');
+      const registry = createPluginRegistry({ builtins: products, installed, overrides });
+      const target = registry.resolve(product)?.manifest ?? null;
+      if (!target) throw Error('找不到该插件');
+      const list = (validatePrerequisites(target.prerequisites) ?? []) as PrerequisiteDecl[];
+      const decl = list.find((item) => item.kind === 'cli' && item.name === name);
+      if (!decl) throw Error('未找到对应的 CLI 依赖声明');
+      const result = await installPrerequisite(decl, {
+        upgrade: Boolean(a?.upgrade),
+        checkLatest: true,
+      });
+      if (result.ok && pluginHost.has(product)) {
+        await pluginHost.callPlugin(product, 'models', { refresh: true }).catch(() => {});
+      }
+      return result;
     }
     case 'route':
     case 'options':

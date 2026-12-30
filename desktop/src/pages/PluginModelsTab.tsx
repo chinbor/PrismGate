@@ -43,6 +43,50 @@ function modelTierMeta(raw?: unknown): { label: string; className: string } | nu
   }
 }
 
+function offlineReasonMeta(model: any): { label: string; detail: string } {
+  const plan = model?.computePlan;
+  if (typeof model?.unavailableReason === 'string' && model.unavailableReason.trim()) {
+    const text = model.unavailableReason.trim();
+    if (plan?.cliBinaryFound === false) return { label: '需安装 CLI', detail: text };
+    if (plan?.cliBinaryFound === true) return { label: '需绑定账号', detail: text };
+    return { label: model?.notebookUrl ? '需初始化' : '前置未就绪', detail: text };
+  }
+  if (plan) {
+    if (plan.cliBinaryFound === false) {
+      return {
+        label: '需安装 CLI',
+        detail: '尚未检测到所需 CLI 可执行文件，请在「关于」页完成一键安装',
+      };
+    }
+    if (plan.cliBinaryFound === true && !plan.bound) {
+      return {
+        label: '需绑定账号',
+        detail: '已检测到 CLI，但尚未绑定或登录账号；可点击试运行查看引导提示',
+      };
+    }
+    if (model?.notebookUrl) {
+      return {
+        label: '需初始化',
+        detail: '运行环境尚未初始化，请先查看部署说明完成准备',
+      };
+    }
+    return {
+      label: '前置未就绪',
+      detail: '部分运行前置条件尚未完成，请检查插件「关于」页依赖自检',
+    };
+  }
+  if (model?.notebookUrl) {
+    return {
+      label: '需初始化',
+      detail: '运行环境尚未初始化，请先查看部署说明',
+    };
+  }
+  return {
+    label: '未连接',
+    detail: '当前模型尚未连接可用服务或账号',
+  };
+}
+
 export function PluginModelsTab({
   target,
   pack,
@@ -102,13 +146,17 @@ export function PluginModelsTab({
         const hasTotalCount = typeof x.totalAccountCount === 'number';
         const noEligibleAccount = hasEligibleCount && x.eligibleAccountCount === 0;
         const isUnavailable = isExhausted || noEligibleAccount;
+        const offlineMeta = x.offline ? offlineReasonMeta(x) : null;
+        const allowOfflineTest = Boolean(
+          x.offline && (x.canTestWhenOffline === true || x.computePlan?.cliBinaryFound === true),
+        );
         const disabledReason =
-          x.unavailableReason ||
-          (isExhausted ? '当前无可用账号或额度已耗尽' : '当前无可用账号或额度已耗尽');
+          (typeof x.unavailableReason === 'string' && x.unavailableReason.trim()) ||
+          '当前无可用账号或额度已耗尽';
         return (
           <Row key={x.id}>
             {renderLogo(target)}
-            <span className="fill min-w-0 text-xs text-ink">
+            <span className="fill min-w-0 text-xs text-ink" title={offlineMeta?.detail}>
               <span className="inline-flex items-center gap-1.5 flex-wrap">
                 <span>{x.title || x.id}</span>
                 {tierInfo && (
@@ -127,10 +175,15 @@ export function PluginModelsTab({
                   {x.id} · 输入{x.input} · 超时 {x.timeoutSeconds} 秒
                 </small>
               )}
+              {offlineMeta && (
+                <small className="block text-warning/90 mt-0.5">{offlineMeta.detail}</small>
+              )}
             </span>
             {x.source === 'live' && <Tag accent>实时发现</Tag>}
-            {x.offline && (
-              <Tag>{x.computePlan ? (x.notebookUrl ? '需初始化' : 'CLI 未绑定') : '未连接'}</Tag>
+            {offlineMeta && (
+              <span title={offlineMeta.detail}>
+                <Tag>{offlineMeta.label}</Tag>
+              </span>
             )}
             {x.computeTier && <Tag>{x.computeTier}</Tag>}
             {isExhausted ? (
@@ -149,23 +202,27 @@ export function PluginModelsTab({
               />
             )}
             <Tag>{tr(x.category)}</Tag>
-            {x.notebookUrl && x.offline ? (
+            {x.notebookUrl && x.offline && !allowOfflineTest ? (
               <Button size="sm" variant="primary" onClick={onOpenDeployGuide}>
                 查看部署说明
               </Button>
-            ) : (
-              !x.offline && (
-                <Button
-                  size="sm"
-                  disabled={isUnavailable}
-                  title={isUnavailable ? disabledReason : undefined}
-                  className={isUnavailable ? 'opacity-50 cursor-not-allowed' : undefined}
-                  onClick={() => onOpenModelTest(x.id)}
-                >
-                  试运行
-                </Button>
-              )
-            )}
+            ) : !x.offline || allowOfflineTest ? (
+              <Button
+                size="sm"
+                disabled={!allowOfflineTest && isUnavailable}
+                title={
+                  allowOfflineTest
+                    ? offlineMeta?.detail
+                    : isUnavailable
+                      ? disabledReason
+                      : undefined
+                }
+                className={!allowOfflineTest && isUnavailable ? 'opacity-50 cursor-not-allowed' : undefined}
+                onClick={() => onOpenModelTest(x.id)}
+              >
+                试运行
+              </Button>
+            ) : null}
             {!x.offline && (
               <Button size="sm" onClick={() => onOpenRouteCheck(target.id + '/' + x.id)}>
                 路由预检

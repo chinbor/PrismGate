@@ -6,6 +6,10 @@ const RESERVED_SEG = /^(?:con|prn|aux|nul|com\d|lpt\d)(?:\..*)?$/i;
 const HOST_PATTERN = /^(?:\*\.)?[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/i;
 const CLI_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,47}$/;
 const ENV_PATTERN = /^[A-Z][A-Z0-9_]{1,63}$/;
+const VERSION_ARG_PATTERN = /^[A-Za-z0-9._:/-]{1,40}$/;
+const PACKAGE_NAME_PATTERN = /^(?:@[a-z0-9][a-z0-9._-]{0,63}\/)?[A-Za-z0-9][A-Za-z0-9._-]{0,100}$/;
+const INSTALL_MANAGERS = new Set(['pip', 'npm', 'uv']);
+const REGISTRY_TYPES = new Set(['pypi', 'npm']);
 
 export const UNSAFE_SVG_RE =
   /<script\b|<foreignObject\b|<iframe\b|<object\b|<embed\b|\bon[a-z]+\s*=|javascript:|data:|(?:xlink:)?href\s*=\s*["']?\s*(?:https?:|\/\/|javascript:)/i;
@@ -97,10 +101,25 @@ export function validatePermissions(raw) {
   return Object.keys(out).length ? out : undefined;
 }
 
+function isSafePackageName(raw) {
+  return typeof raw === 'string' && !raw.includes('..') && PACKAGE_NAME_PATTERN.test(raw);
+}
+
 export function validatePrerequisites(raw) {
   if (raw === undefined) return undefined;
   if (!Array.isArray(raw) || raw.length > 8) throw Error('插件环境依赖声明格式无效');
-  const allowed = new Set(['kind', 'name', 'label', 'hint', 'command', 'optional']);
+  const allowed = new Set([
+    'kind',
+    'name',
+    'label',
+    'hint',
+    'command',
+    'optional',
+    'versionArgs',
+    'install',
+    'registry',
+    'postInstallHint',
+  ]);
   const out = [];
   for (const item of raw) {
     if (!item || typeof item !== 'object' || Array.isArray(item)) throw Error('插件环境依赖条目无效');
@@ -121,6 +140,67 @@ export function validatePrerequisites(raw) {
     if (item.optional !== undefined) {
       if (typeof item.optional !== 'boolean') throw Error('插件环境依赖 optional 字段无效');
       entry.optional = item.optional;
+    }
+    if (kind !== 'cli') {
+      for (const cliOnly of ['versionArgs', 'install', 'registry', 'postInstallHint']) {
+        if (item[cliOnly] !== undefined) throw Error(`插件环境依赖 ${cliOnly} 仅支持 cli 类型`);
+      }
+      out.push(entry);
+      continue;
+    }
+    if (item.versionArgs !== undefined) {
+      if (
+        !Array.isArray(item.versionArgs) ||
+        item.versionArgs.length > 4 ||
+        !item.versionArgs.every((arg) => typeof arg === 'string' && VERSION_ARG_PATTERN.test(arg))
+      ) {
+        throw Error('插件环境依赖 versionArgs 参数无效');
+      }
+      entry.versionArgs = [...item.versionArgs];
+    }
+    if (item.install !== undefined) {
+      if (!item.install || typeof item.install !== 'object' || Array.isArray(item.install)) {
+        throw Error('插件环境依赖 install 声明格式无效');
+      }
+      const installKeys = Object.keys(item.install);
+      if (installKeys.some((k) => k !== 'manager' && k !== 'package')) {
+        throw Error('插件环境依赖 install 包含未知字段');
+      }
+      const { manager, package: pkg } = item.install;
+      if (typeof manager !== 'string' || !INSTALL_MANAGERS.has(manager)) {
+        throw Error('插件环境依赖 install.manager 仅支持 pip、npm 或 uv');
+      }
+      if (!isSafePackageName(pkg)) {
+        throw Error('插件环境依赖 install.package 包名不安全或格式无效');
+      }
+      entry.install = { manager, package: pkg };
+    }
+    if (item.registry !== undefined) {
+      if (!item.registry || typeof item.registry !== 'object' || Array.isArray(item.registry)) {
+        throw Error('插件环境依赖 registry 声明格式无效');
+      }
+      const regKeys = Object.keys(item.registry);
+      if (regKeys.some((k) => k !== 'type' && k !== 'package')) {
+        throw Error('插件环境依赖 registry 包含未知字段');
+      }
+      const { type, package: pkg } = item.registry;
+      if (typeof type !== 'string' || !REGISTRY_TYPES.has(type)) {
+        throw Error('插件环境依赖 registry.type 仅支持 pypi 或 npm');
+      }
+      if (!isSafePackageName(pkg)) {
+        throw Error('插件环境依赖 registry.package 包名不安全或格式无效');
+      }
+      entry.registry = { type, package: pkg };
+    }
+    if (item.postInstallHint !== undefined) {
+      if (
+        typeof item.postInstallHint !== 'string' ||
+        !item.postInstallHint.trim() ||
+        item.postInstallHint.length > 240
+      ) {
+        throw Error('插件环境依赖 postInstallHint 字段无效');
+      }
+      entry.postInstallHint = item.postInstallHint.trim();
     }
     out.push(entry);
   }

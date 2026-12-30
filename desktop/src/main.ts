@@ -1,3 +1,11 @@
+import {
+  type AppUpdateStatus,
+  buildWindowsApplyScript,
+  checkForAppUpdate,
+  computeFileSha256,
+  downloadAppUpdate,
+  getAppVersion,
+} from '../../packages/gateway/src/app-updater.js';
 import { codeFiles } from '../../packages/gateway/src/code-bundle.js';
 import { webProfiles } from './profiles.js';
 import { installTray } from './tray.js';
@@ -17,6 +25,267 @@ const home = process.env.PRISMGATE_NEXT_HOME || path.join(app.getPath('userData'
 const entry = pathToFileURL(path.join(__dirname, 'index.html')).href;
 let win: BrowserWindow | undefined;
 let trayCtrl: { applySettings: (opts: { enableTray: boolean; closeToBackground: boolean }) => void } | undefined;
+
+const APP_UPDATE_CACHE_TTL_MS = 10 * 60 * 1000;
+const portableExePath = path.join(portableRoot, 'PrismGate.exe');
+const portableResourcesApp = path.join(portableRoot, 'resources', 'app');
+
+function isPortablePackaged(): boolean {
+  return (
+    process.platform === 'win32' &&
+    app.isPackaged &&
+    fs.existsSync(portableExePath) &&
+    fs.existsSync(portableResourcesApp)
+  );
+}
+
+function getCurrentDesktopVersion(): string {
+  const fromEnv = process.env.PRISMGATE_APP_VERSION?.trim();
+  if (fromEnv) return getAppVersion({ currentVersion: fromEnv });
+  const electronVer = typeof app.getVersion === 'function' ? app.getVersion() : '';
+  return getAppVersion({ currentVersion: electronVer, baseDir: portableRoot });
+}
+
+type DesktopAppUpdateState = {
+  currentVersion: string;
+  latestVersion: string;
+  hasUpdate: boolean;
+  releaseName: string;
+  releaseUrl: string;
+  releaseNotes: string;
+  publishedAt: string;
+  assetName: string;
+  assetUrl: string;
+  assetSize: number;
+  sha256SumsUrl: string;
+  canAutoApply: boolean;
+  status: AppUpdateStatus;
+  percent: number;
+  downloadedBytes: number;
+  totalBytes: number;
+  downloadPath: string;
+  downloadedSha256: string;
+  checkedAt: number;
+  error: string;
+};
+
+const appUpdateState: DesktopAppUpdateState = {
+  currentVersion: getCurrentDesktopVersion(),
+  latestVersion: '',
+  hasUpdate: false,
+  releaseName: '',
+  releaseUrl: '',
+  releaseNotes: '',
+  publishedAt: '',
+  assetName: '',
+  assetUrl: '',
+  assetSize: 0,
+  sha256SumsUrl: '',
+  canAutoApply: isPortablePackaged(),
+  status: 'idle',
+  percent: 0,
+  downloadedBytes: 0,
+  totalBytes: 0,
+  downloadPath: '',
+  downloadedSha256: '',
+  checkedAt: 0,
+  error: '',
+};
+
+let appUpdateDownloadPromise: Promise<void> | null = null;
+
+function getPublicAppUpdateState() {
+  return {
+    currentVersion: appUpdateState.currentVersion,
+    latestVersion: appUpdateState.latestVersion,
+    hasUpdate: appUpdateState.hasUpdate,
+    releaseName: appUpdateState.releaseName,
+    releaseUrl: appUpdateState.releaseUrl,
+    releaseNotes: appUpdateState.releaseNotes,
+    publishedAt: appUpdateState.publishedAt,
+    assetName: appUpdateState.assetName,
+    assetSize: appUpdateState.assetSize,
+    canAutoApply: appUpdateState.canAutoApply,
+    status: appUpdateState.status,
+    percent: appUpdateState.percent,
+    downloadedBytes: appUpdateState.downloadedBytes,
+    totalBytes: appUpdateState.totalBytes,
+    downloadPath: appUpdateState.downloadPath,
+    error: appUpdateState.error,
+  };
+}
+
+async function handleAppUpdateCheck(args?: { force?: boolean }) {
+  const force = Boolean(args?.force);
+  appUpdateState.currentVersion = getCurrentDesktopVersion();
+  appUpdateState.canAutoApply = isPortablePackaged();
+
+  if (appUpdateDownloadPromise) {
+    return { data: getPublicAppUpdateState() };
+  }
+
+  if (
+    !force &&
+    appUpdateState.checkedAt > 0 &&
+    Date.now() - appUpdateState.checkedAt < APP_UPDATE_CACHE_TTL_MS &&
+    appUpdateState.status !== 'error'
+  ) {
+    return { data: getPublicAppUpdateState() };
+  }
+
+  if (process.env.NODE_ENV === 'test' && !process.env.PRISMGATE_RELEASE_API_URL) {
+    appUpdateState.checkedAt = Date.now();
+    appUpdateState.hasUpdate = false;
+    appUpdateState.status = 'up-to-date';
+    appUpdateState.error = '';
+    return { data: getPublicAppUpdateState() };
+  }
+
+  appUpdateState.status = 'checking';
+  appUpdateState.error = '';
+  try {
+    const res = await checkForAppUpdate({ currentVersion: appUpdateState.currentVersion });
+    const sameDownloadedVersion =
+      appUpdateState.latestVersion === res.latestVersion &&
+      appUpdateState.downloadPath &&
+      fs.existsSync(appUpdateState.downloadPath);
+
+    appUpdateState.currentVersion = res.currentVersion;
+    appUpdateState.latestVersion = res.latestVersion;
+    appUpdateState.hasUpdate = res.hasUpdate;
+    appUpdateState.releaseName = res.releaseName;
+    appUpdateState.releaseUrl = res.releaseUrl;
+    appUpdateState.releaseNotes = res.releaseNotes;
+    appUpdateState.publishedAt = res.publishedAt;
+    appUpdateState.assetName = res.assetName;
+    appUpdateState.assetUrl = res.assetUrl;
+    appUpdateState.assetSize = res.assetSize;
+    appUpdateState.sha256SumsUrl = res.sha256SumsUrl;
+    appUpdateState.checkedAt = Date.now();
+    appUpdateState.error = '';
+
+    if (!sameDownloadedVersion) {
+      appUpdateState.percent = 0;
+      appUpdateState.downloadedBytes = 0;
+      appUpdateState.totalBytes = res.assetSize;
+      appUpdateState.downloadPath = '';
+      appUpdateState.downloadedSha256 = '';
+      appUpdateState.status = res.hasUpdate ? 'available' : 'up-to-date';
+    } else {
+      appUpdateState.status = res.hasUpdate ? 'ready' : 'up-to-date';
+    }
+    return { data: getPublicAppUpdateState() };
+  } catch (err) {
+    appUpdateState.status = 'error';
+    appUpdateState.error = err instanceof Error ? err.message : '检查更新失败';
+    return { data: getPublicAppUpdateState() };
+  }
+}
+
+function handleAppUpdateDownload() {
+  if (appUpdateDownloadPromise) {
+    return { data: getPublicAppUpdateState() };
+  }
+  if (!appUpdateState.hasUpdate || !appUpdateState.assetUrl || !appUpdateState.assetName) {
+    return { error: '当前没有可下载的更新包' };
+  }
+
+  appUpdateState.status = 'downloading';
+  appUpdateState.percent = 0;
+  appUpdateState.downloadedBytes = 0;
+  appUpdateState.totalBytes = appUpdateState.assetSize;
+  appUpdateState.downloadPath = '';
+  appUpdateState.downloadedSha256 = '';
+  appUpdateState.error = '';
+
+  const updatesDir = path.join(app.getPath('userData'), 'updates');
+  appUpdateDownloadPromise = downloadAppUpdate({
+    version: appUpdateState.latestVersion,
+    assetName: appUpdateState.assetName,
+    assetUrl: appUpdateState.assetUrl,
+    assetSize: appUpdateState.assetSize,
+    sha256SumsUrl: appUpdateState.sha256SumsUrl || undefined,
+    updatesDir,
+    onProgress: (progress) => {
+      appUpdateState.status = progress.state;
+      appUpdateState.percent = progress.percent;
+      appUpdateState.downloadedBytes = progress.downloadedBytes;
+      appUpdateState.totalBytes = progress.totalBytes;
+    },
+  })
+    .then((result) => {
+      appUpdateState.status = 'ready';
+      appUpdateState.percent = 100;
+      appUpdateState.downloadedBytes = result.bytes;
+      appUpdateState.totalBytes = result.bytes;
+      appUpdateState.downloadPath = result.filePath;
+      appUpdateState.downloadedSha256 = result.sha256;
+      appUpdateState.error = '';
+    })
+    .catch((err) => {
+      appUpdateState.status = 'error';
+      appUpdateState.downloadPath = '';
+      appUpdateState.downloadedSha256 = '';
+      appUpdateState.error = err instanceof Error ? err.message : '更新包下载失败';
+    })
+    .finally(() => {
+      appUpdateDownloadPromise = null;
+    });
+
+  return { data: getPublicAppUpdateState() };
+}
+
+async function handleAppUpdateApply() {
+  if (!appUpdateState.downloadPath || !fs.existsSync(appUpdateState.downloadPath)) {
+    return { error: '未找到已下载的更新包，请先重新下载' };
+  }
+
+  if (!isPortablePackaged()) {
+    shell.showItemInFolder(appUpdateState.downloadPath);
+    return {
+      data: {
+        mode: 'source',
+        downloadPath: appUpdateState.downloadPath,
+        message: '当前为源码开发模式，已打开更新包目录；也可执行 git pull && npm run build 更新。',
+      },
+    };
+  }
+
+  if (!appUpdateState.downloadedSha256) {
+    return { error: '缺少更新包 SHA-256 校验记录，请重新下载' };
+  }
+  const actualSha = await computeFileSha256(appUpdateState.downloadPath);
+  if (actualSha !== appUpdateState.downloadedSha256.toLowerCase()) {
+    return { error: '更新包 SHA-256 校验不匹配，已中止更新，请重新下载' };
+  }
+
+  const scriptText = buildWindowsApplyScript({
+    pid: process.pid,
+    zipPath: appUpdateState.downloadPath,
+    installDir: portableRoot,
+    exePath: portableExePath,
+  });
+  const scriptPath = path.join(path.dirname(appUpdateState.downloadPath), 'apply-update.ps1');
+  fs.writeFileSync(scriptPath, '\uFEFF' + scriptText, 'utf8');
+
+  appUpdateState.status = 'applying';
+  const child = spawn('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', scriptPath], {
+    detached: true,
+    stdio: 'ignore',
+    windowsHide: true,
+  });
+  child.on('error', () => {});
+  child.unref();
+
+  setTimeout(() => app.quit(), 200);
+  return {
+    data: {
+      mode: 'portable',
+      scriptPath,
+      message: '正在退出当前应用并安装更新…',
+    },
+  };
+}
 
 function applyAutoLaunch(openAtLogin: boolean) {
   if (process.env.NODE_ENV === 'test') return;
@@ -217,6 +486,10 @@ else {
             return await profiles(action, args);
           if (action === 'cacheStats') return { data: await collectCacheStats() };
           if (action === 'clearCache') return { data: await clearLocalCache(args) };
+          if (action === 'appUpdateCheck') return await handleAppUpdateCheck(args);
+          if (action === 'appUpdateStatus') return { data: getPublicAppUpdateState() };
+          if (action === 'appUpdateDownload') return handleAppUpdateDownload();
+          if (action === 'appUpdateApply') return await handleAppUpdateApply();
           if (action === 'attachArchive') {
             const result = await dialog.showOpenDialog(win!, {
               title: '选择旧版 PrismGate 程序目录或 data 目录（只读）', properties: ['openDirectory'],
