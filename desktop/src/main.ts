@@ -290,18 +290,34 @@ else {
           if (action === 'folder') {
             const result = await dialog.showOpenDialog(win!, { properties: ['openDirectory'] });
             if (result.canceled) return { cancelled: true };
+            const root = fs.realpathSync(result.filePaths[0]);
             const read = (name: string) => {
               const f = path.join(result.filePaths[0], name),
                 s = fs.lstatSync(f);
               if (!s.isFile() || s.size > 262144) throw Error();
-              return fs.readFileSync(f, 'utf8');
+              const real = fs.realpathSync(f);
+              if (!real.startsWith(path.join(root, path.sep))) throw Error('插件文件路径越界');
+              return fs.readFileSync(real, 'utf8');
+            };
+            const readOptional = (names: string[], max = 262144) => {
+              for (const n of names) {
+                try {
+                  const f = path.join(result.filePaths[0], n);
+                  const s = fs.lstatSync(f);
+                  if (s.isFile() && s.size <= max) return fs.readFileSync(f, 'utf8');
+                } catch {}
+              }
+              return undefined;
             };
             const pkg = read('package.json'), manifest = read('prism-plugin.json');
             const m = JSON.parse(manifest);
             const bundleFiles = m.entry ? Object.fromEntries(codeFiles(JSON.parse(pkg), m)
               .filter(name => !['package.json', 'prism-plugin.json'].includes(name))
               .map(name => [name, read(name)])) : undefined;
-            return await call('preview', { kind: 'folder', package: pkg, manifest, bundleFiles });
+            const readme = bundleFiles?.['README.md'] ?? readOptional(['README.md', 'readme.md']);
+            const changelog = readOptional(['CHANGELOG.md', 'changelog.md']);
+            const icon = bundleFiles?.['icon.svg'] ?? readOptional(['icon.svg'], 16384);
+            return await call('preview', { kind: 'folder', package: pkg, manifest, readme, changelog, icon, bundleFiles });
           }
           const result = await call(action, args);
           if (!result?.error && (action === 'settings' || action === 'restoreBackup')) {

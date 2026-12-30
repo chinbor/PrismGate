@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Badge, Button, Panel, Tag } from '../components.js';
 import { MarkdownView } from './MarkdownView.js';
 
@@ -25,6 +25,8 @@ export function PluginAboutView({
   logo,
   tr,
   rows,
+  availableUpdate,
+  onCheckPrerequisites,
   renderProfileGuide,
   onOpenUrl,
   onRevealFile,
@@ -38,6 +40,8 @@ export function PluginAboutView({
   logo: React.ReactNode;
   tr: (key: string) => string;
   rows: any[];
+  availableUpdate?: any;
+  onCheckPrerequisites?: () => Promise<any[]>;
   renderProfileGuide: (guide: any) => React.ReactNode;
   onOpenUrl: (url: string) => void;
   onRevealFile: (filePath: string) => void;
@@ -45,6 +49,7 @@ export function PluginAboutView({
   onAction: {
     toggle?: () => void;
     reload?: () => void;
+    upgrade?: () => void;
     rollback?: () => void;
     uninstall?: () => void;
     power?: () => void;
@@ -54,6 +59,27 @@ export function PluginAboutView({
   const [noticesOpen, setNoticesOpen] = useState(false);
   const [changelogOpen, setChangelogOpen] = useState(false);
   const [digestOpen, setDigestOpen] = useState(false);
+  const [prereqs, setPrereqs] = useState<any[]>([]);
+  const [checkingPrereqs, setCheckingPrereqs] = useState(false);
+
+  const hasPrereqs = Array.isArray(pack.prerequisites) && pack.prerequisites.length > 0;
+  const runPrereqCheck = async () => {
+    if (!hasPrereqs || !onCheckPrerequisites) return;
+    setCheckingPrereqs(true);
+    try {
+      const list = await onCheckPrerequisites();
+      setPrereqs(Array.isArray(list) ? list : []);
+    } catch {
+      setPrereqs([]);
+    } finally {
+      setCheckingPrereqs(false);
+    }
+  };
+
+  useEffect(() => {
+    setPrereqs([]);
+    if (hasPrereqs && onCheckPrerequisites) runPrereqCheck();
+  }, [target?.id, hasPrereqs]);
 
   const summary = pack.summary || pack.usage?.summary || serviceState?.usage?.summary || '';
   const notices: string[] = Array.isArray(pack.notices) && pack.notices.length
@@ -76,10 +102,10 @@ export function PluginAboutView({
       ? `https://www.npmjs.com/package/${pack.packageName}`
       : undefined;
   const sourceUrl =
-    pack.repository ||
     (pack.kind === 'git' && typeof pack.source === 'string' && pack.source.startsWith('https://')
-      ? pack.source.split('#')[0]
+      ? pack.source.split('#')[0].replace(/\.git$/i, '') + (pack.commit ? '/tree/' + pack.commit : '')
       : undefined) ||
+    pack.repository ||
     pack.homepage;
 
   const accountReady = Number(serviceState?.account?.ready || 0);
@@ -182,6 +208,30 @@ export function PluginAboutView({
               {digestOpen ? '收起清单校验 ▲' : '查看清单校验 ▼'}
             </button>
           </div>
+          {pack.permissions && (
+            <div className="col-span-2 sm:col-span-4 pt-2 border-t border-edge/70 r wrap gap-1.5">
+              <small className="text-[11px] text-muted mr-1">声明权限</small>
+              {pack.permissions.network?.length > 0 && (
+                <Tag>外网：{pack.permissions.network.join(', ')}</Tag>
+              )}
+              {pack.permissions.cli?.length > 0 && (
+                <Tag>CLI：{pack.permissions.cli.join(', ')}</Tag>
+              )}
+              {typeof pack.permissions.browser === 'boolean' && (
+                <Tag>浏览器：{pack.permissions.browser ? '需要' : '不需要'}</Tag>
+              )}
+              {pack.permissions.filesystem && (
+                <Tag>
+                  文件：
+                  {pack.permissions.filesystem === 'none'
+                    ? '无'
+                    : pack.permissions.filesystem === 'plugin-data'
+                      ? '插件数据目录'
+                      : '宿主目录'}
+                </Tag>
+              )}
+            </div>
+          )}
           {digestOpen && (
             <div className="col-span-2 sm:col-span-4 pt-2 border-t border-edge/70 space-y-2">
               {pack.runtime?.baseUrl && (
@@ -220,6 +270,11 @@ export function PluginAboutView({
             )}
             {ext ? (
               <>
+                {availableUpdate && onAction.upgrade && (
+                  <Button size="sm" variant="primary" onClick={onAction.upgrade}>
+                    升级到最新{availableUpdate.version ? ` v${availableUpdate.version}` : ''}
+                  </Button>
+                )}
                 <Button size="sm" onClick={onAction.toggle}>
                   {ext.enabled ? '停用' : '启用'}
                 </Button>
@@ -228,7 +283,7 @@ export function PluginAboutView({
                 </Button>
                 {ext.previous && (
                   <Button size="sm" onClick={onAction.rollback}>
-                    回滚
+                    回滚至 v{ext.previous.version}
                   </Button>
                 )}
                 <span className="fill" />
@@ -263,6 +318,47 @@ export function PluginAboutView({
           </div>
         )}
       </Panel>
+
+      {/* 运行前置依赖自检面板 */}
+      {hasPrereqs && (
+        <Panel>
+          <div className="r split gap-2 mb-2">
+            <div className="text-sm font-medium text-ink">本机环境依赖自检</div>
+            <Button size="sm" variant="ghost" loading={checkingPrereqs} onClick={runPrereqCheck}>
+              重新检测
+            </Button>
+          </div>
+          <div className="space-y-2">
+            {(prereqs.length ? prereqs : pack.prerequisites).map((item: any, idx: number) => (
+              <div
+                key={`${item.kind}-${item.name}-${idx}`}
+                className="r split wrap gap-2 rounded-control border border-edge bg-base/45 px-3 py-2"
+              >
+                <div className="min-w-0">
+                  <div className="r gap-2">
+                    <b className="text-xs text-ink">{item.label || item.name}</b>
+                    <Tag>{item.kind === 'cli' ? 'CLI' : '环境变量'}</Tag>
+                    {item.optional && <Tag>可选</Tag>}
+                  </div>
+                  {item.hint && <div className="text-[11px] text-soft mt-0.5">{item.hint}</div>}
+                </div>
+                <div className="r gap-2 shrink-0">
+                  {item.command && (
+                    <Button size="sm" variant="ghost" onClick={() => onCopy(item.command, '安装命令已复制')}>
+                      复制命令
+                    </Button>
+                  )}
+                  {'ok' in item ? (
+                    <Badge good={item.ok} value={item.ok ? '已就绪' : item.optional ? '未配置' : '缺失'} />
+                  ) : (
+                    <Tag>{checkingPrereqs ? '检测中' : '检测失败'}</Tag>
+                  )}
+                </div>
+              </div>
+            ))}
+          </div>
+        </Panel>
+      )}
 
       {/* 插件动态交互指引（如 Colab A100 Notebook / 本地脚本定位） */}
       {guides.map((g: any) => (

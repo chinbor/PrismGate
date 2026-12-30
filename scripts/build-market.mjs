@@ -1,4 +1,4 @@
-import { readBundle, isCodeManifest, safeFile, safeSvgDataUrl } from '../desktop/src/code-bundle.ts';
+import { readBundle, isCodeManifest, safeFile, safeSvgDataUrl, validatePermissions, validatePrerequisites } from '../desktop/src/code-bundle.ts';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
@@ -101,7 +101,7 @@ function describe(ids, [packageText, manifestText, readme], source, dir) {
     if (isCodeManifest(m)) {
       assert(name.length <= 48 && Object.keys(m).every(k => ['id', 'name', 'version', 'protocolVersion',
         'adapter', 'accountDriver', 'entry', 'capabilities', 'family', 'service', 'summary', 'riskNote',
-        'usage', 'notices'].includes(k)), '代码插件清单无效');
+        'usage', 'notices', 'permissions', 'prerequisites'].includes(k)), '代码插件清单无效');
       source.codePlugin = true;
     } else {
       assert(typeof m.runtime?.baseUrl === 'string', '运行时地址格式无效');
@@ -110,6 +110,8 @@ function describe(ids, [packageText, manifestText, readme], source, dir) {
     }
     assert(!scoped && (source.kind !== 'npm' || source.spec === spec), '社区包名或版本无效');
   }
+  const permissions = validatePermissions(m.permissions);
+  const prerequisites = validatePrerequisites(m.prerequisites);
   assert(!ids.has(id), '重复插件 ID ' + id);
   ids.add(id);
   const summary = text(m.summary) || text(pkg.description) || readme.split(/\r?\n/).find(line => line.trim() && !line.startsWith('#')) || name;
@@ -118,6 +120,8 @@ function describe(ids, [packageText, manifestText, readme], source, dir) {
   return {
     id, name, version, packageName: pkg.name, family: text(family), summary: summary.slice(0, 400),
     capabilities, accountDriver: text(accountDriver), license: text(pkg.license), riskNote,
+    ...(permissions ? { permissions } : {}),
+    ...(prerequisites ? { prerequisites } : {}),
     ...(dir ? { tier: 'official', kind: 'npm', spec, ...(source?.icon ? { icon: source.icon } : {}) } : { author, repository, ...source }),
   };
 }

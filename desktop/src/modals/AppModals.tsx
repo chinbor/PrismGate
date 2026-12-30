@@ -31,7 +31,6 @@ export type AppModalsProps = {
   tr: (value: string) => string;
   state: (p: any) => any;
   logo: (p: any) => React.ReactNode;
-  renderProduct: (p: any) => React.ReactNode;
   fetchMediaPreview?: FetchMediaPreview;
   onOpenUrl?: (url: string) => void;
   mediaPreview?: (url: string, kind: 'image' | 'video' | 'audio', alt?: string) => React.ReactNode;
@@ -70,7 +69,6 @@ export function AppModals({
   tr,
   state,
   logo,
-  renderProduct,
   mediaPreview,
   fetchMediaPreview,
   onOpenUrl,
@@ -267,92 +265,168 @@ export function AppModals({
           )}
         </>
       ) : modal === '确认安装' ? (
-        <>
-          <div className="flex items-start gap-3 mb-3">
-            {logo(info.item)}
-            <div className="flex-1 min-w-0">
-              <div className="flex items-center justify-between gap-2 flex-wrap">
-                <div className="min-w-0">
-                  <div className="text-[15px] font-semibold text-ink truncate">{info.item.name}</div>
-                  <small className="font-mono text-muted">
-                    {info.item.packageName}@{info.item.version}
-                  </small>
-                </div>
-                <div className="r wrap gap-1 shrink-0">
-                  {info.item.capabilities.map((c: string) => (
-                    <Tag key={c}>{tr(c)}</Tag>
-                  ))}
+        (() => {
+          const item = info.item;
+          const isSameVersion = Boolean(
+            info.before &&
+              info.before.version === item.version &&
+              (!item.commit || !info.before.commit || info.before.commit === item.commit),
+          );
+          const repoBase =
+            item.kind === 'git' && typeof item.source === 'string' && item.source.startsWith('https://github.com/')
+              ? item.source.split('#')[0].replace(/\.git$/i, '')
+              : typeof item.repository === 'string' && item.repository.startsWith('https://')
+                ? item.repository.replace(/\.git$/i, '').replace(/\/+$/, '')
+                : '';
+          const inspectSourceUrl =
+            repoBase && item.commit && repoBase.startsWith('https://github.com/')
+              ? `${repoBase}/tree/${item.commit}`
+              : repoBase ||
+                (item.kind === 'npm' && item.packageName
+                  ? `https://www.npmjs.com/package/${item.packageName}`
+                  : '');
+          const perms = item.permissions;
+          const prereqs: any[] = Array.isArray(item.prerequisites) ? item.prerequisites : [];
+          const fsLabel =
+            perms?.filesystem === 'none'
+              ? '无需本地文件'
+              : perms?.filesystem === 'plugin-data'
+                ? '仅插件数据目录'
+                : perms?.filesystem === 'host'
+                  ? '宿主文件读写'
+                  : '';
+          return (
+            <>
+              <div className="flex items-start gap-3 mb-3">
+                {logo(item)}
+                <div className="flex-1 min-w-0">
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                    <div className="min-w-0">
+                      <div className="text-[15px] font-semibold text-ink truncate">{item.name}</div>
+                      <small className="font-mono text-muted">
+                        {item.packageName}@{item.version}
+                      </small>
+                    </div>
+                    <div className="r wrap gap-1 shrink-0">
+                      {item.capabilities.map((c: string) => (
+                        <Tag key={c}>{tr(c)}</Tag>
+                      ))}
+                    </div>
+                  </div>
+                  {item.summary && (
+                    <p className="text-xs text-ink/90 mt-1.5 leading-relaxed">{item.summary}</p>
+                  )}
                 </div>
               </div>
-              {info.item.summary && (
-                <p className="text-xs text-ink/90 mt-1.5 leading-relaxed">{info.item.summary}</p>
+              {item.codePlugin && (
+                <Notice>
+                  <strong className="text-warning">此社区插件含可执行代码，仅在信任来源时确认安装。</strong>
+                  <p className="mt-0.5">
+                    插件在独立进程中运行，仍可访问本机文件和网络 · 安装文件（{item.fileList.length} 个）：
+                    <span className="font-mono text-[11px]">{item.fileList.join(', ')}</span>
+                  </p>
+                </Notice>
               )}
-            </div>
-          </div>
-          {info.item.codePlugin && (
-            <Notice>
-              <strong className="text-amber-400">此社区插件含可执行代码，仅在信任来源时确认安装。</strong>
-              <p className="mt-0.5">
-                插件在独立进程中运行，仍可访问本机文件和网络 · 安装文件（{info.item.fileList.length} 个）：
-                <span className="font-mono text-[11px]">{info.item.fileList.join(', ')}</span>
-              </p>
-            </Notice>
-          )}
-          {Array.isArray(info.item.notices) && info.item.notices.length > 0 && (
-            <Notice>{info.item.notices.join('；')}</Notice>
-          )}
-          <div className="kv-grid my-2.5">
-            <div className="kv-item">
-              <small>安装来源</small>
-              <span className="text-xs text-ink truncate block" title={info.item.source}>
-                {info.item.source}
-              </span>
-            </div>
-            <div className="kv-item">
-              <small>运行时</small>
-              <span className="text-xs text-ink">
-                {info.item.runtime?.type === 'openai-http'
-                  ? 'OpenAI HTTP 独立运行时'
-                  : info.item.codePlugin
-                    ? `独立进程代码插件 (${info.item.adapter})`
-                    : info.item.adapter}
-              </span>
-            </div>
-            <div className="kv-item">
-              <small>版本快照</small>
-              <span className="text-xs font-mono text-ink truncate block" title={info.item.commit || info.item.integrity || '本地快照'}>
-                {info.item.commit || info.item.integrity || '本地快照'}
-              </span>
-            </div>
-            <div className="kv-item">
-              <small>{info.item.bundleSha256 ? '整包 SHA-256' : '清单 SHA-256'}</small>
-              <span className="text-xs font-mono text-ink truncate block" title={info.item.bundleSha256 || info.item.sha256}>
-                {info.item.bundleSha256 || info.item.sha256}
-              </span>
-            </div>
-          </div>
-          {info.item.runtime?.baseUrl && (
-            <small className="block mb-2 font-mono">上游地址：{info.item.runtime.baseUrl}</small>
-          )}
-          {info.item.readme && (
-            <div className="my-2.5 max-h-[46vh] min-h-[180px] overflow-y-auto rounded-panel border border-edge bg-base/55 p-4">
-              <MarkdownView
-                content={info.item.readme}
-                onOpenUrl={onOpenUrl}
-                onCopy={(text, label) => copyText(text, label || '代码已复制')}
-              />
-            </div>
-          )}
-          {info.before && <Notice>将替换已安装版本 {info.before.version}</Notice>}
-          <div className="dialog-footer">
-            <Button variant="ghost" onClick={close}>
-              取消
-            </Button>
-            <Button variant="primary" onClick={() => mutate('install', { ticket: info.ticket })}>
-              确认安装
-            </Button>
-          </div>
-        </>
+              {perms && (
+                <div className="my-2.5 rounded-panel border border-edge bg-base/45 p-3 space-y-1.5">
+                  <div className="text-xs font-medium text-ink">声明权限清单</div>
+                  <div className="flex flex-wrap gap-1.5 text-[11px]">
+                    {perms.network?.length > 0 && (
+                      <Tag>外网域名：{perms.network.join(', ')}</Tag>
+                    )}
+                    {perms.cli?.length > 0 && (
+                      <Tag>外部 CLI：{perms.cli.join(', ')}</Tag>
+                    )}
+                    {typeof perms.browser === 'boolean' && (
+                      <Tag>浏览器控制：{perms.browser ? '需要' : '不需要'}</Tag>
+                    )}
+                    {fsLabel && <Tag>文件范围：{fsLabel}</Tag>}
+                  </div>
+                </div>
+              )}
+              {prereqs.length > 0 && (
+                <div className="my-2 rounded-panel border border-edge bg-base/45 px-3 py-2 text-xs text-soft">
+                  <span className="text-ink font-medium mr-2">运行前置依赖：</span>
+                  {prereqs
+                    .map((p) => `${p.label || p.name} (${p.kind === 'cli' ? 'CLI' : '环境变量'}${p.optional ? '，可选' : ''})`)
+                    .join(' · ')}
+                </div>
+              )}
+              {Array.isArray(item.notices) && item.notices.length > 0 && (
+                <Notice>{item.notices.join('；')}</Notice>
+              )}
+              <div className="kv-grid my-2.5">
+                <div className="kv-item">
+                  <small>安装来源</small>
+                  <span className="text-xs text-ink truncate block" title={item.source}>
+                    {item.source}
+                  </span>
+                </div>
+                <div className="kv-item">
+                  <small>运行时</small>
+                  <span className="text-xs text-ink">
+                    {item.runtime?.type === 'openai-http'
+                      ? 'OpenAI HTTP 独立运行时'
+                      : item.codePlugin
+                        ? `独立进程代码插件 (${item.adapter})`
+                        : item.adapter}
+                  </span>
+                </div>
+                <div className="kv-item">
+                  <small>版本快照</small>
+                  <span className="text-xs font-mono text-ink truncate block" title={item.commit || item.integrity || '本地快照'}>
+                    {item.commit || item.integrity || '本地快照'}
+                  </span>
+                </div>
+                <div className="kv-item">
+                  <small>{item.bundleSha256 ? '整包 SHA-256' : '清单 SHA-256'}</small>
+                  <span className="text-xs font-mono text-ink truncate block" title={item.bundleSha256 || item.sha256}>
+                    {item.bundleSha256 || item.sha256}
+                  </span>
+                </div>
+              </div>
+              {item.runtime?.baseUrl && (
+                <small className="block mb-2 font-mono">上游地址：{item.runtime.baseUrl}</small>
+              )}
+              {item.readme && (
+                <div className="my-2.5 max-h-[46vh] min-h-[180px] overflow-y-auto rounded-panel border border-edge bg-base/55 p-4">
+                  <MarkdownView
+                    content={item.readme}
+                    onOpenUrl={onOpenUrl}
+                    onCopy={(text, label) => copyText(text, label || '代码已复制')}
+                  />
+                </div>
+              )}
+              {info.before && (
+                <Notice>
+                  {isSameVersion ? (
+                    <>当前已安装相同版本 v{item.version}，确认将重新覆盖安装</>
+                  ) : (
+                    <>
+                      将从 {info.before.version}
+                      {info.before.commit ? ` (${info.before.commit.slice(0, 7)})` : ''} 升级为 {item.version}
+                      {item.commit ? ` (${item.commit.slice(0, 7)})` : ''}，旧版本快照将保留以支持回滚
+                    </>
+                  )}
+                </Notice>
+              )}
+              <div className="dialog-footer">
+                {inspectSourceUrl && onOpenUrl && (
+                  <Button variant="ghost" onClick={() => onOpenUrl(inspectSourceUrl)}>
+                    查看源码 ↗
+                  </Button>
+                )}
+                <span className="fill" />
+                <Button variant="ghost" onClick={close}>
+                  取消
+                </Button>
+                <Button variant="primary" onClick={() => mutate('install', { ticket: info.ticket })}>
+                  {!info.before ? '确认安装' : isSameVersion ? '重新安装' : '确认升级'}
+                </Button>
+              </div>
+            </>
+          );
+        })()
       ) : modal === '账号备注' ? (
         <>
           <Field

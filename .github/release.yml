@@ -9,6 +9,10 @@ changelog:
       labels:
         - feat
         - enhancement
+    - title: 插件生态与市场
+      labels:
+        - plugin
+        - market
     - title: 问题修复
       labels:
         - fix

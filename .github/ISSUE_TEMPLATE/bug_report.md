@@ -1,6 +1,6 @@
 ---
 name: 问题反馈 / Bug Report
-about: 报告 PrismGate 的运行故障、异常行为或界面问题
+about: 报告 PrismGate 桌面端、网关或插件的运行故障与界面问题
 labels: bug
 ---
 
@@ -14,13 +14,13 @@ labels: bug
 2. ...
 3. ...
 
-## 环境与脱敏诊断
+## 运行环境与脱敏诊断
 
 - 操作系统：
-- Python 版本：
-- 涉及网关 / 模型：
-- 脱敏诊断摘要（可通过 `GET /api/v1-gateway/diagnostics` 获取；**请勿粘贴 API Key、Cookie、邮箱或原始提示词**）：
+- PrismGate 版本（及 Node.js 版本，若源码运行）：
+- 涉及插件（官方内置 / 社区扩展名称与版本）及模型：
+- 脱敏报错或日志（**请勿粘贴 API Key、Cookie、邮箱或原始提示词**）：
 
 ```text
-（粘贴相关报错或诊断摘要）
+（粘贴相关报错或日志摘要）
 ```

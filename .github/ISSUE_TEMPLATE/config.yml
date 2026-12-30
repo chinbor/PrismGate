@@ -1,8 +1,11 @@
 blank_issues_enabled: false
 contact_links:
+  - name: 插件开发与入驻指南（Plugin Development Guide）
+    url: https://github.com/prismgate-dev/PrismGate/blob/main/docs/plugin-development.md
+    about: 查看声明式 HTTP 与社区代码插件的开发、自检与 PR 入驻社区精选流程。
   - name: 安全漏洞报告（Security Advisory）
-    url: https://github.com/chinbor/PrismGate/security/advisories/new
+    url: https://github.com/prismgate-dev/PrismGate/security/advisories/new
     about: 请勿在公开 Issue 中披露可被利用的安全细节，改走私密安全通道。
   - name: 贡献指南与开发规范
-    url: https://github.com/chinbor/PrismGate/blob/main/CONTRIBUTING.md
-    about: 提交 PR 前请先阅读本地检查、目录规范与脱敏要求。
+    url: https://github.com/prismgate-dev/PrismGate/blob/main/CONTRIBUTING.md
+    about: 提交 PR 前请先阅读本地检查、架构边界与脱敏要求。

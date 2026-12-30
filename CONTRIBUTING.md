@@ -1,102 +1,69 @@
 # 参与 PrismGate 开发
 
-第一次贡献可以从复现一个 Issue 开始。先记录操作步骤、预期结果、实际表现和版本，再用最小用例重现。涉及凭据泄露时请走[安全报告流程](SECURITY.md)，不要把真实日志贴进公开 Issue。
+欢迎通过报告问题、改进文档、修复代码或开发插件参与贡献。报告问题时请说明版本、复现步骤、预期结果和实际表现；安全问题请按 [安全报告流程](SECURITY.md)私下报告，不要公开真实凭据或日志。
 
-## 在 Windows 上准备环境
+## 本地开发
 
-在自己的 Fork 中创建功能分支。`main` 受保护：禁止直接推送和强制推送，合并前必须开 Pull Request 并通过全部 CI。当前仓库由单人维护，审查人数为 0，作者可以在 CI 通过后自行合并；GitHub 仍不允许给自己的 PR 点批准。有第二位维护者后，再把审查人数改回至少 1 人。下列命令从仓库根目录运行，使用 Python 3.12 和 Node.js 24。
-
-```powershell
-git switch -c fix/short-description
-py -3.12 -m venv .venv
-.\.venv\Scripts\python.exe scripts/check.py
-```
-
-要调试 Electron 桌面工作区与独立本机后台，先确认本机 18998 端口空闲。配置仅在首次运行前复制，保留已有账号与设置。
+项目的桌面、后台、测试和发布流程基于 Node.js 24；桌面应用使用 Electron、React 和 Tailwind CSS v4。请在仓库根目录执行以下命令：
 
 ```powershell
-.\.venv\Scripts\python.exe -m pip install -r requirements.txt
-.\.venv\Scripts\python.exe -m core.layout migrate
-if (!(Test-Path data/settings.json)) { Copy-Item config/settings.example.json data/settings.json }
 npm ci --prefix desktop
 node desktop/node_modules/electron/install.js
-npm start --prefix desktop
+npm run dev --prefix desktop
 ```
 
-日常启动也可以运行 `scripts/启动管理器.ps1` 或双击 `scripts/启动管理器.vbs`。关闭主窗口默认隐藏到系统托盘，单击托盘直接打开主窗口，右键托盘可退出桌面端（保留独立后台与已启动的产品网关）。各内置网关的运行时、账号和编译产物独立准备，离线检查不需要登录。
+在自己的 Fork 中创建功能分支，并在修改前检查 `git status -sb`。项目架构和协作约束分别见 [架构说明](docs/architecture.md) 和 [AGENTS.md](AGENTS.md)。
 
-## 文件放在哪里
+## 项目结构
 
-| 场景 | 位置 | 边界 |
-| --- | --- | --- |
-| 内置产品插件包（独立驱动） | `plugins/<产品>/` | 含 `package.json`、`prism-plugin.json` 与 `driver.py`，宿主动态加载 |
-| Electron 桌面、独立后台、路由与托盘 | `desktop/` | React + TypeScript + Tailwind CSS 4 + Fastify + SQLite + `worker.py` |
-| 模型能力、账号托管、任务持久化与 Colab | `core/` | 按业务职责拆分，经 `desktop/worker.py` 私有管道调用 |
-| MCP 本地工具服务 | `mcp_server.py` | 默认连接 `http://127.0.0.1:18998`，使用 `GM_API_KEY_FILE` 鉴权 |
-| 单个内置网关的适配 | `gateways/<名称>/` | 随网关分发的启停脚本留在各自目录 |
-| 启动、巡检、打包、校验与清单生成 | `scripts/` | 仓库级工具从脚本位置定位根目录 |
-| 回归测试 | `tests/unit/`、`tests/integration/`、`tests/e2e/`、`desktop/test.mjs` | 覆盖 Python 核心逻辑、Electron UI 与便携包验收 |
-| 使用说明与设计 | `docs/` | [系统架构与插件协议](docs/architecture.md)与[离线能力清单](docs/inventory.md) |
-| CI、发版与巡检调度 | `.github/workflows/` | PR 自动跑 Python + Electron UI + Gitleaks，打 `v*` Tag 自动发布 Windows 便携版 |
+| 目录 | 职责 |
+| --- | --- |
+| `desktop/` | Electron 桌面应用、React 界面、Node 后台、路由与 MCP 入口 |
+| `packages/ui/` | 共享界面组件 |
+| `packages/plugin-sdk/` | 插件协议、开发辅助工具与 SDK |
+| `plugins/` | 按产品组织的内置 Node ESM 插件包 |
+| `config/` | 配置及插件市场提交记录、生成索引 |
+| `scripts/` | 插件开发、清单生成、市场索引和打包工具 |
+| `tests/` | 单元、集成与桌面端到端测试 |
+| `docs/` | 架构、插件开发和能力清单等文档 |
 
-例如新增视频参数时，先在 `core/model_catalog.py` 描述模型能力，在 `core/v1_gateway.py` 归一化输入，再覆盖未知参数、默认值及 HTTP 请求。控制台和 MCP 若消费该字段，一起验证。保持协议通用，避免绑定某个客户端。
+宿主管理生命周期、路由、任务、存储和授权，产品能力由插件提供。保持宿主与产品解耦，避免按产品名在宿主中硬编码分支。社区代码插件在独立 Node 子进程运行；进程隔离不等于安全沙箱，仅运行可信代码。
 
-## 选择测试
+## 构建与验证
 
-以下命令使用已激活的虚拟环境。若未激活，请用 `.\.venv\Scripts\python.exe` 替换 `python`。
+根据改动范围选择验证，提交 PR 前至少完成模板要求的构建、单元测试、集成测试与清单检查；涉及桌面交互时运行端到端测试：
 
 ```powershell
-# 一个模块
-python -m unittest tests.unit.test_v1_gateway -v
-# 集成测试，覆盖本机 HTTP、临时数据库和模块协作
-python -m unittest discover -s tests/integration -t . -p "test_*.py"
-# 离线检查，与 CI 和 Windows 发布前一致
-python scripts/check.py
-# 首次安装浏览器测试依赖，另需本机已安装 Microsoft Edge
-python -m pip install playwright
-python scripts/check.py --e2e
+npm run build
+npm run test:unit
+npm run test:integration
+npm run test:e2e
+npm run inventory:check
+node scripts/build-market.mjs --check
 ```
 
-单元与集成测试用 `test_*.py` 命名。端到端用 `e2e_*.py`，单独运行可用 `python -m unittest discover -s tests/e2e -t . -p "e2e_*.py"`。新增测试子包保留 `__init__.py`，让仓库根目录的 unittest 发现命令也能找到测试。
+`npm test` 会依次构建并运行单元、集成和端到端测试。修改插件、模型或 MCP 工具后，先运行 `npm run inventory` 更新 [能力清单](docs/inventory.md)，再检查生成结果。市场提交记录变更后运行 `node scripts/build-market.mjs` 生成索引，再执行上述市场检查。请在 PR 中如实说明通过、失败和未运行的检查，以及真实服务与模拟服务的验证范围。
 
-可选的 BeefTV 契约测试默认查找同级仓库。插件位于其他位置时，设置 `$env:BEEFTV_PROVIDER_PATH` 指向可信的 `provider.mjs` 文件。缺失时该用例会跳过，请在 PR 中说明。
+测试应使用临时目录、临时端口和假凭据，显式关闭 SQLite 连接，不得改写用户的真实数据或账号。本地服务仅绑定 `127.0.0.1`，本机 HTTP 调用应直连并跳过系统代理。状态探针的热路径不要执行阻塞网络请求或启动浏览器。
 
-## 使用 AI 编程助手
+## 插件开发与社区入驻
 
-请直接打开 PrismGate 仓库。若从包含多个仓库的父目录启动，请在任务中明确指定读取 `PrismGate/AGENTS.md`，部分客户端只搜索当前目录及其上级。
+在仓库根目录使用脚手架和严格预检：
 
-[AGENTS.md](AGENTS.md) 维护完整协作规范。项目规则入口按加载方式分组。
+```powershell
+npm run plugin:new -- demo-web --template web --name "Demo Web"
+npm run plugin:check -- ./demo-web --strict
+```
 
-| 工具 | 入口 | 使用方式 |
-| --- | --- | --- |
-| Codex、Cursor、Windsurf、Cline、TRAE、OpenCode | [AGENTS.md](AGENTS.md) | 主流 Agent 标准项目规范入口 |
-| Claude Code | [CLAUDE.md](CLAUDE.md) | 显式导入 `AGENTS.md`，可用 `/memory` 核对 |
-| Gemini CLI、Antigravity | [GEMINI.md](GEMINI.md) | 导入 `AGENTS.md` |
-| GitHub Copilot | [.github/copilot-instructions.md](.github/copilot-instructions.md) | 仓库级 Copilot 指引 |
+[插件开发与入驻指南](docs/plugin-development.md)介绍插件类型、协议、权限声明、调试和社区精选 PR 流程。入驻时使用完整 40 位小写 GitHub 提交 SHA 或精确 npm 版本，在 `config/market-submissions.json` 添加记录，生成并一并提交 `config/plugin-market.json`；在插件说明与权限声明中如实说明计费、网络、外部 CLI 和地区限制。
 
-更改协作规则时先更新主指南。入口文件只负责导入或引导读取。客户端版本、工作区信任设置和组织策略可能影响自动加载。无法自动读取时，手动把主指南加入上下文。
+## 安全与提交规范
 
-## 维护与编码约定
+- 禁止提交真实 API Key、Cookie、Token、密码、邮箱、数据库或本地运行数据；日志、测试夹具、截图与提交记录也必须脱敏。使用假凭据和虚构示例。
+- 文件使用无 BOM 的 UTF-8 编码，禁止提交 UTF-8 BOM。检查插件文件时可使用上述严格预检。
+- 检查 `git status --short` 和待提交差异，避免带入个人配置、浏览器资料或无关生成文件。Gitleaks 误报仅按 [AGENTS.md](AGENTS.md) 的规定精确豁免。
+- 推荐使用 Conventional Commits，例如 `fix: 修复插件状态显示` 或 `docs: 更新开发指南`。
 
-### 提交信息与 Changelog 策略
+## 提交 Pull Request
 
-推荐使用 Conventional Commits 前缀：`feat`（新功能）、`fix`（修复）、`refactor`（重构）、`perf`（性能）、`docs`（文档）、`test`（测试）、`ci`（流水线）、`chore`（杂项），格式如 `fix(v1): 修复视频参数归一化`。
-
-- **`CHANGELOG.md` 人工按里程碑维护**：不在 `main` 上挂载自动回写 bot，避免污染提交历史和引发推送冲突。
-- **GitHub Release 说明自动生成**：打 `v*` tag 发版时由 `.github/workflows/release-windows.yml`（`generate_release_notes: true` + `.github/release.yml`）在远端 Release 页生成中文分类说明。合并进 `main` 的提交都应来自带标签的 Pull Request；重要版本建议顺手补全 `CHANGELOG.md` 摘要。
-
-### 常见踩坑与硬性约束
-
-- **`/api/status` 热路径禁忌**：`get_fast_status()` 及其回调链不能做同步 HTTP 请求、查外部命令或扫 Chrome Profile（例如 `ColabClient` 需调用 `AccountSyncManager.list_emails()` 而非 `list_state()`），否则在网关离线或冷启动时会造成数秒阻塞。
-- **英文 Windows / CI 兼容性**：CLI 输出中文前调用 `sys.stdout.reconfigure(encoding="utf-8", errors="replace")`（避开 `cp1252` 崩溃）；测试路径断言统一 `.resolve()`（避开 `RUNNER~1` 短路径差异）；Playwright 断言异步文案必须用 `wait_for_function` 等待。
-- **Electron 与独立后台隔离**：渲染进程强制启用 `contextIsolation` 与 `sandbox`，主进程启动子进程前清理 `ELECTRON_RUN_AS_NODE`，`desktop/src/` 变更需同时通过 `npm test --prefix desktop`。
-- **Gitleaks 误报处理**：仅在 `.gitleaks.toml` 用 `commits + paths + regexes` 精准豁免已核实的假阳性（如 DOM 按钮 ID），禁止全局放宽或关闭扫描。
-
-## 送审前
-
-- 功能改动补充单元和端到端用例。使用临时数据库和虚拟凭据，显式关闭 SQLite 连接。本地请求直连 `127.0.0.1` 并禁用系统代理。
-- 修改服务、路由别名、Colab 或 MCP 清单后执行 `python scripts/generate_inventory.py`，检查 [生成结果](docs/inventory.md)。
-- 本地跑通 `python scripts/check.py --e2e`（涉及 CLI 中文输出时可加 `$env:PYTHONIOENCODING='cp1252'` 自检）；推送功能分支并开 PR 后，确认 GitHub Actions `CI` 全部 3 个 Job 通过，再自行合并。
-- 服务代码变动后确认没有活动任务，重启目标服务，验证 `/api/status`、鉴权后的 `/v1/models` 和改动路径。记录真实验证范围，标明未验证的外部依赖。
-- 检查 `git status --short` 和 `git diff --cached`。不要提交本机配置、账号、数据库、Cookie、令牌、日志、个人路径、浏览器资料或生成产物。
-- PR 写清问题、复现步骤、方案、兼容性、测试结果与回退方法。界面截图先脱敏。
+推送功能分支并创建 PR，按照 [PR 模板](.github/pull_request_template.md)说明变更目的、范围、类型、影响和风险，尤其标明插件协议、鉴权隔离、路由或市场索引是否受影响。填写验证结果；社区插件入驻还需完成模板中的附加清单。界面变更可附脱敏截图。请等待 CI 检查，并根据审查反馈更新 PR。
