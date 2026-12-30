@@ -1,8 +1,15 @@
 import assert from 'node:assert/strict';
-import { EventEmitter } from 'node:events';
+import { EventEmitter, once } from 'node:events';
+import { createServer } from 'node:http';
+import { fork } from 'node:child_process';
+import { existsSync, mkdtempSync, readFileSync, rmSync, truncateSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { setTimeout as wait } from 'node:timers/promises';
 import { Readable } from 'node:stream';
 import test from 'node:test';
-import { fetchMediaPreview } from '../../desktop/src/media-preview.ts';
+import { fetchMediaPreview, sessionCookies } from '../../desktop/src/media-preview.ts';
 
 const url = 'https://media.example/sample.png';
 const denied = { error: '媒体地址不可访问或下载失败' };
@@ -10,8 +17,9 @@ const publicIP = { address: '93.184.216.34', family: 4 };
 
 // 模拟 HTTPS 客户端实际调用的 socket lookup，每一跳都必须先通过地址校验。
 function offline(responses = [], addresses = () => [publicIP]) {
-  const requests = [], resolved = [], streams = [];
+  const requests = [], resolved = [], streams = [], headers = [];
   const dependencies = {
+    proxyUrl: '',
     lookup(name, options, done) {
       assert.deepEqual(options, { all: true });
       done(null, addresses(name));
@@ -19,6 +27,7 @@ function offline(responses = [], addresses = () => [publicIP]) {
     get(target, options, respond) {
       const request = new EventEmitter();
       requests.push(target.href);
+      headers.push(options.headers);
       queueMicrotask(() => {
         options.lookup(target.hostname, { all: true }, (error, entries) => {
           if (error) return request.emit('error', error);
@@ -33,7 +42,7 @@ function offline(responses = [], addresses = () => [publicIP]) {
     },
   };
   return {
-    requests, resolved, streams,
+    requests, resolved, streams, headers, dependencies,
     preview: (target = url, kind = 'image') => fetchMediaPreview({ url: target, kind }, dependencies),
   };
 }
@@ -117,4 +126,183 @@ test('相对重定向后的音频按最终扩展名识别，生成 dataUrl', asy
   assert.deepEqual(await client.preview(url, 'audio'), { dataUrl: 'data:audio/mpeg;base64,SUQz', mime: 'audio/mpeg', bytes: 3 });
   assert.deepEqual(client.requests, [url, 'https://media.example/music.mp3']);
   assert.ok(client.streams.every(stream => stream.destroyed));
+});
+
+test('401/403 后仅按域名、有效期和目录携带会话，重定向不转发凭据', async () => {
+  const client = offline([
+    { status: 403 },
+    { status: 302, headers: { location: 'https://elsewhere.example/track' } },
+    { headers: { 'content-type': 'application/octet-stream' }, chunks: [Buffer.from('ID'), Buffer.from('3audio')] },
+  ]);
+  const cookies = [
+    { name: 'sid', value: 'fixture', domain: '.media.example', path: '/sample' },
+    { name: 'wrong', value: 'other', domain: 'other.example' },
+    { name: 'old', value: 'expired', domain: 'media.example', expirationDate: 1 },
+    { name: 'path', value: 'unrelated', domain: 'media.example', path: '/sam' },
+  ];
+  client.dependencies.cookies = target => sessionCookies(target, cookies);
+  const result = await client.preview('https://media.example/sample/track', 'audio');
+  assert.equal(result.mime, 'audio/mpeg');
+  assert.deepEqual(client.headers, [{}, { Cookie: 'sid=fixture' }, {}]);
+  assert.equal(sessionCookies(new URL('https://notmedia.example/sample'), cookies), undefined);
+  assert.equal(sessionCookies(new URL('https://media.example:99/sample'), cookies), undefined);
+  assert.ok(client.streams.every(s => s.destroyed));
+});
+
+test('代理 CONNECT 固定已校验公网 IP，内网 DNS 不接触代理，隧道内执行 TLS', async t => {
+  const proxy = createServer();
+  const seen = [];
+  proxy.on('connect', (req, socket) => {
+    seen.push(req.url);
+    socket.write('HTTP/1.1 200 Connection Established\r\n\r\n');
+    socket.once('data', data => {
+      seen.push(data[0]);
+      socket.destroy();
+    });
+  });
+  proxy.listen(0, '127.0.0.1');
+  await once(proxy, 'listening');
+  t.after(() => proxy.close());
+  const proxyUrl = 'http://127.0.0.1:' + proxy.address().port;
+  const request = address => fetchMediaPreview({ url, kind: 'image' }, {
+    proxyUrl, lookup: (_host, _opts, done) => done(null, [address]),
+  });
+  assert.deepEqual(await request({ address: '10.0.0.1', family: 4 }), denied);
+  assert.deepEqual(seen, []);
+  assert.deepEqual(await request(publicIP), denied);
+  assert.deepEqual(seen, [publicIP.address + ':443', 22]);
+});
+
+test('隔离会话桥仅请求受信媒体域，逐段核对偏移，对其他来源禁用', async t => {
+  const home = mkdtempSync(join(tmpdir(), 'pg-media-bridge-'));
+  const server = createServer(async (req, res) => {
+    const parts = [];
+    for await (const part of req) parts.push(part);
+    const body = JSON.parse(Buffer.concat(parts));
+    assert.equal(req.url, '/web-fetch');
+    assert.equal(req.headers.authorization, 'Bearer local-fixture');
+    assert.equal(body.redirect, 'error');
+    assert.equal(body.profileId, 'isolated');
+    const start = Number(body.headers.Range.match(/\d+/)[0]);
+    assert.equal(start, seen.length * 3);
+    seen.push(start);
+    res.end(JSON.stringify({
+      url: body.url, status: 206,
+      headers: { 'content-type': 'audio/mpeg', 'content-range': 'bytes ' + start + '-' + (start + 2) + '/6' },
+      bodyBase64: Buffer.from(start === 0 ? 'ID3' : 'abc').toString('base64'),
+    }));
+  });
+  const seen = [];
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => { server.close(); rmSync(home, { recursive: true, force: true }); });
+  writeFileSync(join(home, 'web-bridge.json'), JSON.stringify({ port: server.address().port, token: 'local-fixture' }));
+  const client = offline([{ status: 401 }, { status: 403 }]);
+  client.dependencies.bridge = () => ({ home, product: 'demo', profileId: 'isolated', origin: 'https://docs.google.com/videos/' });
+  assert.ok((await client.preview()).error);
+  assert.deepEqual(seen, []);
+  const result = await client.preview('https://contribution-rt.usercontent.google.com/track', 'audio');
+  assert.deepEqual(seen, [0, 3]);
+  assert.equal(result.dataUrl, 'data:audio/mpeg;base64,SUQzYWJj');
+});
+
+test('真实网关与预览 RPC 均按 Range 读取大文件，隔离任务、子密钥与预览令牌', { timeout: 20000 }, async t => {
+  const home = mkdtempSync(join(tmpdir(), 'pg-media-rpc-'));
+  // 模拟上游：只有所属账号的 Cookie 可以取得媒体，测试不访问外网。
+  const hook = [
+    "import https from 'node:https'; import { Readable } from 'node:stream'; import { EventEmitter } from 'node:events';",
+    "https.get = (url, options, respond) => {",
+    "  const ok = url.hostname === 'media.example' && options.headers.Cookie === 'sid=right';",
+    "  queueMicrotask(() => respond(Object.assign(Readable.from(ok ? [Buffer.from('sample-video')] : []),",
+    "    {statusCode: ok ? 200 : 403, headers: {'content-type': 'video/mp4'}})));",
+    "  return new EventEmitter();",
+    "};",
+  ].join('\n');
+  const child = fork(resolve(import.meta.dirname, '../../desktop/dist/service.cjs'), [], {
+    execArgv: ['--import', 'data:text/javascript,' + encodeURIComponent(hook)],
+    env: { ...process.env, NODE_ENV: 'test', PRISMGATE_NEXT_HOME: home, GM_PROXY_URL: '', HTTPS_PROXY: '',
+      HTTP_PROXY: '', https_proxy: '', http_proxy: '' },
+  });
+  const exited = once(child, 'exit');
+  t.after(async () => {
+    if (child.exitCode === null && !child.signalCode) child.kill();
+    await exited;
+    rmSync(home, { recursive: true, force: true, maxRetries: 4 });
+  });
+  const file = join(home, 'runtime.json');
+  for (let i = 0; i < 300 && !existsSync(file); i++) await wait(25);
+  const { port, token } = JSON.parse(readFileSync(file, 'utf8'));
+  async function rpc(action, args) {
+    const response = await fetch('http://127.0.0.1:' + port + '/rpc', {
+      method: 'POST', headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json' },
+      body: JSON.stringify({ action, args }),
+    });
+    const result = await response.json();
+    assert.equal(result.error, undefined);
+    return result.data;
+  }
+  const key = await rpc('issueKey', { name: 'first' });
+  const other = await rpc('issueKey', { name: 'second' });
+  const config = new DatabaseSync(join(home, 'gate.sqlite'));
+  const db = new DatabaseSync(join(home, 'tasks.db'));
+  try {
+    config.prepare('INSERT OR REPLACE INTO config VALUES(?,?)').run('ext-accounts/vids', JSON.stringify(
+      ['wrong','right'].map(id => ({ id, profileId: id, enabled: true, session: {
+        cookies: [{ domain: 'media.example', name: 'sid', value: id }],
+      } }))));
+    const owner = 'key:' + db.prepare("SELECT id FROM api_keys WHERE name='first'").get().id;
+    const original = 'https://media.example/generation';
+    const request = { taskId: 'video', url: original, kind: 'video' };
+    const insert = db.prepare("INSERT INTO jobs(id,owner,product,account,status,kind,result) VALUES(?,?,'vids','right','succeeded','video',?)");
+    insert.run('video', owner, JSON.stringify({ videos: [original], data: [{ url: original }] }));
+    insert.run('other', owner, '{}');
+    assert.ok((await rpc('fetchMediaPreview', { ...request, taskId: 'other' })).error);
+    const cached = await rpc('fetchMediaPreview', request);
+    assert.equal(cached.local, true);
+    assert.equal(cached.bytes, 12);
+    const detail = await rpc('taskDetail', { id: 'video' });
+    const local = detail.videos[0];
+    assert.match(local, /^http:\/\/127\.0\.0\.1:\d+\/v1\/assets\//);
+    const id = local.split('/').pop();
+    const saved = JSON.parse(db.prepare("SELECT result FROM jobs WHERE id='video'").get().result);
+    assert.equal(saved.originalUrls[id], original);
+    assert.equal(saved.data[0].url, local);
+    assert.equal(detail.originalUrls, undefined);
+    assert.ok((await rpc('fetchMediaPreview', { ...request, url: local, taskId: 'other' })).error);
+    const size = 25 * 1024 * 1024;
+    truncateSync(join(home, 'assets', id), size);
+    const preview = await rpc('fetchMediaPreview', { ...request, url: local });
+    assert.equal(preview.bytes, size);
+    assert.equal(preview.dataUrl, undefined);
+    const { streamUrl } = preview;
+    assert.equal((await fetch(streamUrl + 'x')).status, 403);
+    assert.equal((await fetch(streamUrl, { headers: { Origin: 'https://other.example' } })).status, 403);
+    assert.equal((await fetch(local)).status, 401);
+    assert.equal((await fetch(local, { headers: { authorization: 'Bearer ' + other } })).status, 404);
+    for (const target of [local, streamUrl]) {
+      const headers = target === local ? { authorization: 'Bearer ' + key } : {};
+      const head = await fetch(target, { method: 'HEAD', headers });
+      assert.equal(head.status, 200);
+      assert.equal(head.headers.get('content-length'), String(size));
+      const range = value => fetch(target, { headers: { ...headers, Range: 'bytes=' + value } });
+      const sample = await range('2-5');
+      assert.equal(sample.status, 206);
+      assert.equal(sample.headers.get('accept-ranges'), 'bytes');
+      assert.equal(sample.headers.get('content-range'), 'bytes 2-5/' + size);
+      assert.equal(await sample.text(), 'mple');
+      for (const value of ['-3', (size - 3) + '-']) {
+        const tail = await range(value);
+        assert.equal(tail.status, 206);
+        assert.equal((await tail.arrayBuffer()).byteLength, 3);
+      }
+      for (const invalid of ['-0', '4-1', size + '-', '0-2,4-6']) {
+        const resp = await range(invalid);
+        assert.equal(resp.status, 416);
+        assert.equal(resp.headers.get('content-range'), 'bytes */' + size);
+      }
+    }
+  } finally {
+    db.close();
+    config.close();
+  }
 });

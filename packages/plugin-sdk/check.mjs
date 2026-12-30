@@ -1,94 +1,17 @@
-import { createHash } from 'node:crypto';
 import { existsSync, lstatSync, realpathSync, readFileSync, watch } from 'node:fs';
 import { resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import {
+  capabilities as CAPABILITIES,
+  safeFile,
+  isCodeManifest,
+  validatePermissions,
+  validatePrerequisites,
+  validateSvgIcon,
+  bundleDigest,
+} from '@prismgate/plugin-sdk/validation';
 
-const CAPABILITIES = ['text', 'image', 'video', 'music', 'speech', 'audio', 'web', 'build'];
-const RESERVED_SEG = /^(?:con|prn|aux|nul|com\d|lpt\d)(?:\..*)?$/i;
-const HOST_PATTERN = /^(?:\*\.)?[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/i;
-const CLI_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,47}$/;
-const ENV_PATTERN = /^[A-Z][A-Z0-9_]{1,63}$/;
-const UNSAFE_SVG_RE =
-  /<script\b|<foreignObject\b|<iframe\b|<object\b|<embed\b|\bon[a-z]+\s*=|javascript:|data:|(?:xlink:)?href\s*=\s*["']?\s*(?:https?:|\/\/|javascript:)/i;
-
-export function safeFile(name) {
-  if (typeof name !== 'string' || !name || name.length > 160) return false;
-  if (name.includes('\\') || name.includes('..') || name.startsWith('/') || name.endsWith('/')) return false;
-  const parts = name.split('/');
-  if (parts.length > 3) return false;
-  const file = parts[parts.length - 1];
-  if (!/^[a-z0-9][a-z0-9_.-]*\.(?:mjs|json|md|svg)$/i.test(file) || RESERVED_SEG.test(file)) return false;
-  for (let i = 0; i < parts.length - 1; i++) {
-    const seg = parts[i];
-    if (!/^[a-z0-9][a-z0-9_-]{0,47}$/i.test(seg) || seg.toLowerCase() === 'node_modules' || RESERVED_SEG.test(seg)) {
-      return false;
-    }
-  }
-  return true;
-}
-
-export function isCodeManifest(m) {
-  return (
-    typeof m?.entry === 'string' &&
-    /^[a-zA-Z0-9_-]+\.m?js$/.test(m.entry) &&
-    m.adapter === m.id &&
-    ['web', 'web+api-key'].includes(m.accountDriver)
-  );
-}
-
-export function validatePermissions(raw) {
-  if (raw === undefined) return undefined;
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw Error('插件权限声明格式无效');
-  const allowed = new Set(['network', 'cli', 'browser', 'filesystem']);
-  if (Object.keys(raw).some((k) => !allowed.has(k))) throw Error('插件权限声明包含未知字段');
-  if (
-    raw.network !== undefined &&
-    (!Array.isArray(raw.network) ||
-      raw.network.length > 16 ||
-      !raw.network.every((h) => typeof h === 'string' && h.length <= 128 && HOST_PATTERN.test(h.trim())))
-  )
-    throw Error('插件网络域名权限声明无效');
-  if (
-    raw.cli !== undefined &&
-    (!Array.isArray(raw.cli) ||
-      raw.cli.length > 8 ||
-      !raw.cli.every((c) => typeof c === 'string' && CLI_PATTERN.test(c.trim())))
-  )
-    throw Error('插件 CLI 权限声明无效');
-  if (raw.browser !== undefined && typeof raw.browser !== 'boolean') throw Error('插件浏览器权限声明无效');
-  if (raw.filesystem !== undefined && !['none', 'plugin-data', 'host'].includes(raw.filesystem))
-    throw Error('插件文件系统权限声明无效');
-  return raw;
-}
-
-export function validatePrerequisites(raw) {
-  if (raw === undefined) return undefined;
-  if (!Array.isArray(raw) || raw.length > 8) throw Error('插件环境依赖声明格式无效');
-  const allowed = new Set(['kind', 'name', 'label', 'hint', 'command', 'optional']);
-  for (const item of raw) {
-    if (!item || typeof item !== 'object' || Array.isArray(item)) throw Error('插件环境依赖条目无效');
-    if (Object.keys(item).some((k) => !allowed.has(k))) throw Error('插件环境依赖包含未知字段');
-    if (item.kind !== 'cli' && item.kind !== 'env') throw Error('插件环境依赖类型仅支持 cli 或 env');
-    const name = typeof item.name === 'string' ? item.name.trim() : '';
-    if (item.kind === 'cli' ? !CLI_PATTERN.test(name) : !ENV_PATTERN.test(name))
-      throw Error('插件环境依赖名称无效: ' + name);
-    for (const key of ['label', 'hint', 'command']) {
-      if (item[key] !== undefined && (typeof item[key] !== 'string' || !item[key].trim() || item[key].length > 200))
-        throw Error('插件环境依赖说明字段无效');
-    }
-    if (item.optional !== undefined && typeof item.optional !== 'boolean')
-      throw Error('插件环境依赖 optional 字段无效');
-  }
-  return raw;
-}
-
-export function validateSvgIcon(raw) {
-  const trimmed = String(raw || '').trim();
-  if (!trimmed || Buffer.byteLength(trimmed, 'utf8') > 16384) throw Error('icon.svg 不能为空且须小于 16 KiB');
-  if (!/^(?:<\?xml[^>]*\?>\s*)?<svg\b[\s\S]*<\/svg>$/i.test(trimmed)) throw Error('icon.svg 必须是有效的纯 SVG 矢量文件');
-  if (UNSAFE_SVG_RE.test(trimmed)) throw Error('icon.svg 包含不允许的脚本、事件或外链属性');
-  return true;
-}
+export { safeFile, isCodeManifest, validatePermissions, validatePrerequisites, validateSvgIcon };
 
 function validateCommonDocs(manifest) {
   const text = (s, max = 400) => typeof s === 'string' && s.trim().length > 0 && s.length <= max;
@@ -148,18 +71,13 @@ export function inspect(dir, { marketStrict = false } = {}) {
   if (isCodeManifest(manifest)) {
     validateCodePlugin(pkg, manifest);
     const names = Array.from(new Set([...pkg.files, 'package.json'])).sort();
-    const hash = createHash('sha256');
-    let total = 0;
+    const files = {};
     for (const file of names) {
       const full = resolve(dir, file);
       if (!existsSync(full) || !lstatSync(full).isFile()) throw Error('缺少代码插件文件 ' + file);
-      const data = readFileSync(localFile(file), 'utf8');
-      if (/[\0\uFFFD]/.test(data)) throw Error('代码插件文件编码无效 ' + file);
-      const size = Buffer.byteLength(data);
-      if (size > 262144 || (total += size) > 2097152) throw Error('代码插件文件超过大小限制 ' + file);
-      hash.update(file).update('\0').update(data).update('\0');
+      files[file] = readFileSync(localFile(file), 'utf8');
     }
-    return { ...manifest, codePlugin: true, bundleSha256: hash.digest('hex'), fileList: names };
+    return { ...manifest, codePlugin: true, bundleSha256: bundleDigest(names, files), fileList: names };
   }
   const checked = validate(pkg, manifest);
   if (marketStrict && new URL(checked.runtime.baseUrl).protocol !== 'https:') {

@@ -26,6 +26,7 @@ jobs:
           node-version: "24"
       - run: npm ci --prefix desktop
       - run: node desktop/node_modules/electron/install.js
+      - run: npm run lint
       - run: npm run inventory:check
       - run: npm test
       - run: npm run package:win
@@ -44,6 +45,7 @@ jobs:
         with:
           node-version: "24"
       - run: npm ci --prefix desktop --ignore-scripts
+      - run: npm run lint
       - run: npm run typecheck --prefix desktop
       - run: npm run inventory:check
       - run: node scripts/build-market.mjs --check

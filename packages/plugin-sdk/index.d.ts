@@ -1,3 +1,53 @@
+export type PluginCapability = 'text' | 'image' | 'video' | 'music' | 'speech' | 'audio' | 'web' | 'build';
+
+export type QuotaState = 'ok' | 'low' | 'exhausted' | 'unknown';
+
+export interface PluginPermissions {
+  network?: string[];
+  cli?: string[];
+  browser?: boolean;
+  filesystem?: 'none' | 'plugin-data' | 'host';
+}
+
+export interface PluginPrerequisite {
+  kind: 'cli' | 'env';
+  name: string;
+  label?: string;
+  hint?: string;
+  command?: string;
+  optional?: boolean;
+}
+
+export interface PluginUsage {
+  summary: string;
+  steps: string[];
+  note?: string;
+}
+
+export interface PluginManifest {
+  id: string;
+  name: string;
+  family?: string;
+  version: string;
+  protocolVersion: 1;
+  adapter: string;
+  entry?: string;
+  capabilities: PluginCapability[];
+  service?: string;
+  accountDriver?: 'web' | 'web+api-key' | 'api-key';
+  runtime?: {
+    type: 'openai-http';
+    baseUrl: string;
+  };
+  summary?: string;
+  notices?: string[];
+  riskNote?: string;
+  usage?: PluginUsage;
+  permissions?: PluginPermissions;
+  prerequisites?: PluginPrerequisite[];
+  [key: string]: unknown;
+}
+
 export interface AccountSummary {
   total: number;
   ready: number;
@@ -5,6 +55,57 @@ export interface AccountSummary {
   disabled: number;
   state: 'ok' | 'warn' | 'missing' | 'unknown';
   summary: string;
+}
+
+export interface AccountQuotaItem {
+  label: string;
+  remaining: number;
+  total: number;
+}
+
+export interface AccountInfo {
+  source?: string;
+  checkedAt: number;
+  quotaState?: QuotaState;
+  tier: string | null;
+  refreshAt?: number;
+  expiresAt: number | null;
+  credits: number | null;
+  computeUnits?: number;
+  unitsPerHour?: number;
+  tokens?: number;
+  quotas?: AccountQuotaItem[];
+  runtimeCount?: number;
+  eligibleGpus?: string[];
+  modelCount: number | null;
+  note: string;
+}
+
+export interface AccountRecord {
+  id: string;
+  label: string;
+  identity?: string;
+  mode?: 'web' | 'api-key';
+  profileId?: string;
+  baseUrl?: string;
+  enabled: boolean;
+  status: string;
+  statusReason?: string;
+  modelCount?: number;
+  modelsUpdatedAt?: number;
+  accountInfo?: AccountInfo;
+}
+
+export interface StoredAccount extends AccountRecord {
+  apiKey?: string;
+  session?: Record<string, unknown>;
+  sessionRevision?: string;
+  tier?: string;
+  quotaState?: QuotaState;
+  quota?: { remaining?: number; total?: number };
+  cachedModels?: ModelInfo[];
+  discoveryRevision?: string;
+  updatedAt?: number;
 }
 
 export interface PluginGuide {
@@ -22,15 +123,198 @@ export interface PluginStatus {
   running: boolean;
   account: AccountSummary;
   guides?: PluginGuide[];
+  webUrl?: string;
+  accountDriver?: PluginManifest['accountDriver'];
+  usage?: PluginUsage;
+  defaultUrl?: string;
+  supportsWebAuth?: boolean;
+}
+
+export interface WebFetchInit {
+  method?: string;
+  headers?: Record<string, string>;
+  redirect?: 'follow' | 'error' | 'manual';
+  body?: string | Uint8Array | Buffer;
+}
+
+export interface WebFetchResponse {
+  status: number;
+  ok: boolean;
+  url: string;
+  headers: Record<string, string | string[]>;
+  buffer: () => Buffer;
+  text: () => string;
+  json: () => any;
+}
+
+export interface WebEvalOptions {
+  passive?: boolean;
+  reload?: boolean;
+  initScript?: string;
+}
+
+export interface PluginStore {
+  read: (key: string) => any;
+  save: (key: string, value: any) => void;
 }
 
 export interface PluginContext {
   pluginDir: string;
-  manifest: Record<string, unknown>;
-  store: {
-    read: (key: string) => any;
-    save: (key: string, value: any) => void;
-  };
+  manifest: PluginManifest;
+  store: PluginStore;
+  webFetch?: (profileId: string, url: string, init?: WebFetchInit) => Promise<WebFetchResponse>;
+  webEval?: (profileId: string, url: string, script: string, opts?: WebEvalOptions) => Promise<any>;
+}
+
+export interface ModelAccountOption {
+  accountId: string;
+  tier: string | null;
+  requiredTier: string | null;
+  quotaState: QuotaState;
+  unavailableReason: 'offline' | 'tier' | 'exhausted' | 'busy' | null;
+}
+
+export interface ModelInfo {
+  id: string;
+  category: string;
+  title?: string;
+  computeTier?: string;
+  notebookUrl?: string;
+  tier?: string | null;
+  requiredTier?: string | null;
+  quotaState?: QuotaState;
+  quota?: { remaining?: number; total?: number };
+  remaining?: number;
+  eligibleAccountCount?: number;
+  totalAccountCount?: number;
+  accountId?: string;
+  accountIds?: string[];
+  accountOptions?: ModelAccountOption[];
+  unavailableReason?: 'offline' | 'tier' | 'exhausted' | 'busy' | null;
+  source?: 'live' | 'cached' | 'capability' | string;
+  offline?: boolean;
+  allowed?: boolean;
+  enabled?: boolean;
+  [key: string]: unknown;
+}
+
+export interface WebCookie {
+  name: string;
+  value: string | number | boolean;
+  domain?: string;
+  path?: string;
+  [key: string]: unknown;
+}
+
+export interface WebAuthConfig {
+  webUrl?: string;
+  cookieDomains: string[];
+  requiredCookies: string[] | string[][];
+  externalBrowserAuth?: boolean;
+}
+
+export interface SyncWebAccountArgs {
+  profileId: string;
+  label?: string;
+  cookies?: WebCookie[];
+  currentUrl?: string;
+  interactive?: boolean;
+  manual?: boolean;
+  refreshInfo?: boolean;
+}
+
+export interface SyncWebAccountResult {
+  ok: boolean;
+  label: string;
+  closeLogin: boolean;
+  profileDir?: string;
+}
+
+export interface ExternalLoginResult {
+  ok: boolean;
+  label?: string;
+  cookies?: WebCookie[];
+  currentUrl?: string;
+  profileDir?: string;
+  error?: string;
+}
+
+export interface ExternalKeepaliveResult {
+  ok: boolean;
+  label?: string;
+  cookies?: WebCookie[];
+  currentUrl?: string;
+  failure?: 'expired' | 'verification' | 'network' | 'error';
+  error?: string;
+}
+
+export interface PluginExecuteRequest {
+  model: string;
+  accountId?: string;
+  profileId?: string;
+  webRevision?: string;
+  kind?: string;
+  task?: unknown;
+  body?: Record<string, unknown>;
+  [field: string]: unknown;
+}
+
+export interface PluginExecuteResult {
+  status?: number;
+  body?: any;
+  audio?: unknown;
+  delegateHttp?: boolean;
+  markSessionFailure?: 'expired' | 'verification' | 'network' | 'error';
+  invalidateModels?: boolean;
+  [key: string]: unknown;
+}
+
+export interface WebProviderOptions {
+  id: string;
+  webUrl: string;
+  defaultUrl?: string;
+  cookieDomains?: string[];
+  requiredCookies?: string[] | string[][];
+  externalBrowserAuth?: boolean;
+  googleIdentity?: boolean;
+  accountInfoNote?: string;
+  loginReady?: (page: URL) => boolean;
+  pageIdentity?: (origin: string, mask: (value: string) => string | null, reveal: boolean) => string | null;
+  externalIdentity?: (
+    ctx: PluginContext,
+    args: { profileId: string; account?: StoredAccount; refresh: boolean; reveal: boolean },
+  ) => Promise<string | null | undefined> | string | null | undefined;
+  extractSession?: (
+    ctx: PluginContext,
+    args: { cookies: WebCookie[]; currentUrl: string; profileId: string; label?: string },
+  ) => Promise<{ session: Record<string, unknown>; label?: string }> | { session: Record<string, unknown>; label?: string };
+  readAccountInfo?: (
+    ctx: PluginContext,
+    args: { profileId: string; session: Record<string, unknown> },
+  ) => Promise<Partial<AccountInfo> | null | undefined> | Partial<AccountInfo> | null | undefined;
+  models?: (ctx: PluginContext, account: StoredAccount) => Promise<ModelInfo[]> | ModelInfo[];
+  discoverModels?: (ctx: PluginContext, account: StoredAccount) => Promise<ModelInfo[]> | ModelInfo[];
+  execute?: (
+    ctx: PluginContext,
+    req: PluginExecuteRequest & {
+      account: StoredAccount;
+      saveSession: (nextSession: Record<string, unknown>) => void;
+    },
+  ) => Promise<PluginExecuteResult>;
+  testModel?: (
+    ctx: PluginContext,
+    args: { model: string; prompt: string; kind?: string; account: StoredAccount },
+  ) => Promise<any>;
+  guides?: (ctx: PluginContext) => PluginGuide[];
+  externalLogin?: (ctx: PluginContext, args: Record<string, unknown>) => Promise<ExternalLoginResult>;
+  externalKeepalive?: (
+    ctx: PluginContext,
+    args: { profileId?: string; accountId?: string },
+  ) => Promise<ExternalKeepaliveResult>;
+  onRemoveAccount?: (
+    ctx: PluginContext,
+    args: { accountId?: string; profileId?: string },
+  ) => Promise<void> | void;
 }
 
 export interface PrismGatePlugin {
@@ -41,9 +325,31 @@ export interface PrismGatePlugin {
   isRunning?: (ctx: PluginContext) => Promise<boolean>;
   status: (ctx: PluginContext) => Promise<PluginStatus>;
   power?: (ctx: PluginContext, op: 'start' | 'stop') => Promise<boolean>;
-  models: (ctx: PluginContext) => Promise<Array<{ id: string; category: string; computeTier?: string; notebookUrl?: string }>>;
-  execute?: (ctx: PluginContext, body: { model: string; [field: string]: unknown }) => Promise<{ status: number; body: unknown }>;
-  testModel?: (ctx: PluginContext, args: { model: string; prompt: string }) => Promise<any>;
+  endpoint?: (
+    ctx: PluginContext,
+    args?: { accountId?: string },
+  ) =>
+    | { mode: 'web'; accountId: string; profileId: string; baseUrl: string; revision: string }
+    | { mode: 'api-key'; apiKey: string; accountId: string; baseUrl: string }
+    | { apiKey: string; accountId: string; baseUrl: string };
+  models: (
+    ctx: PluginContext,
+    args?: { accountId?: string; pausedAccountIds?: string[]; force?: boolean },
+  ) => Promise<ModelInfo[]>;
+  refreshModels?: (
+    ctx: PluginContext,
+    args?: { accountId?: string; pausedAccountIds?: string[] },
+  ) => Promise<ModelInfo[]>;
+  syncWebAccount?: (ctx: PluginContext, args?: SyncWebAccountArgs) => Promise<SyncWebAccountResult>;
+  webAuthConfig?: (ctx?: PluginContext) => WebAuthConfig;
+  externalLogin?: (ctx: PluginContext, args?: Record<string, unknown>) => Promise<ExternalLoginResult>;
+  externalKeepalive?: (
+    ctx: PluginContext,
+    args?: { profileId?: string; accountId?: string; manual?: boolean; refreshInfo?: boolean; label?: string },
+  ) => Promise<ExternalKeepaliveResult | SyncWebAccountResult>;
+  execute?: (ctx: PluginContext, body: PluginExecuteRequest) => Promise<PluginExecuteResult>;
+  cancel?: (ctx: PluginContext, args?: { id?: string; [key: string]: unknown }) => Promise<boolean | void>;
+  testModel?: (ctx: PluginContext, args: { model: string; prompt: string; kind?: string }) => Promise<any>;
   accounts: (ctx: PluginContext, op: string, args?: Record<string, unknown>) => Promise<any>;
 }
 
@@ -55,3 +361,14 @@ export function createOpenAIHttpPlugin(spec: {
   capabilities?: string[];
   guides?: (ctx: PluginContext) => PluginGuide[];
 }): PrismGatePlugin;
+export function webProvider(spec: WebProviderOptions): PrismGatePlugin;
+export function provider(spec: {
+  id: string;
+  webUrl?: string;
+  defaultUrl?: string;
+  guides?: (ctx: PluginContext) => PluginGuide[];
+}): PrismGatePlugin;
+export function buildCookieHeader(cookies?: WebCookie[]): string;
+export function cookieMap(cookies?: WebCookie[]): Map<string, string>;
+export function buildSapisidAuth(cookies: WebCookie[], origin: string): string;
+export function normalizeBaseUrl(value: string): string;

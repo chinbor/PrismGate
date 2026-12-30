@@ -13,6 +13,7 @@
     "desktop"
   ],
   "scripts": {
+    "lint": "npm run lint --prefix desktop",
     "build": "npm run build --prefix desktop",
     "typecheck": "npm run typecheck --prefix desktop",
     "dev": "npm run dev --prefix desktop",

@@ -269,7 +269,15 @@ else {
             } catch {
               return { error: '链接格式无效' };
             }
-            if (parsed.protocol !== 'https:') return { error: '仅允许打开 HTTPS 链接' };
+            const localMedia = /^http:\/\/127\.0\.0\.1:(\d+)\/media\/[a-f0-9]{64}(?:\?download=1)?$/.exec(raw);
+            let allowLocalMedia = false;
+            if (localMedia) {
+              try {
+                const { port } = JSON.parse(fs.readFileSync(path.join(home, 'runtime.json'), 'utf8'));
+                allowLocalMedia = Number(localMedia[1]) === Number(port);
+              } catch {}
+            }
+            if (parsed.protocol !== 'https:' && !allowLocalMedia) return { error: '仅允许打开 HTTPS 链接' };
             await shell.openExternal(parsed.toString());
             return { data: true };
           }

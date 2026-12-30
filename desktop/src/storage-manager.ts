@@ -199,9 +199,19 @@ function withDatabase<T>(file: string, readOnly: boolean, run: (db: DatabaseSync
   }
 }
 
+// 仅解析受信根的父路径（例如 macOS 的 /var → /private/var），根本身及子目录仍须通过链接检查。
+function safeRealpath(dir: string) {
+  const resolved = path.resolve(dir);
+  try {
+    return path.join(fs.realpathSync(path.dirname(resolved)), path.basename(resolved));
+  } catch {
+    return resolved;
+  }
+}
+
 export function createStorageManager(opts: StorageManagerOptions) {
-  const userData = path.resolve(opts.userDataDir);
-  const service = path.resolve(opts.serviceDir ?? path.join(userData, 'service'));
+  const userData = safeRealpath(opts.userDataDir);
+  const service = safeRealpath(opts.serviceDir ?? path.join(userData, 'service'));
   const partitionsDir = path.join(userData, 'Partitions');
   const assetsDir = path.join(service, 'assets');
   const registryFile = path.join(service, 'web-profiles.json');
