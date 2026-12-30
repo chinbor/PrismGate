@@ -1,0 +1,464 @@
+import React, { useEffect, useState } from 'react';
+import { Badge, Button, Empty, Group, Icon, Panel, Row, Select, Spinner, Tag } from '../components.js';
+
+async function callGate(action: string, args: any = {}) {
+  const r = await (window as any).gate.call(action, args);
+  if (r.error) throw Error(r.error);
+  return r.data;
+}
+
+export function AccountIdentity({
+  account,
+  product,
+  onError,
+}: {
+  account: any;
+  product: string;
+  onError: (msg: string) => void;
+}) {
+  const [email, setEmail] = useState('');
+  const [busy, setBusy] = useState(false);
+  const request = React.useRef(0);
+  const hide = () => {
+    request.current++;
+    setEmail('');
+    setBusy(false);
+  };
+  useEffect(() => {
+    window.addEventListener('blur', hide);
+    return () => {
+      request.current++;
+      window.removeEventListener('blur', hide);
+    };
+  }, []);
+  useEffect(() => {
+    if (!email) return;
+    const timer = setTimeout(hide, 15000);
+    return () => clearTimeout(timer);
+  }, [email]);
+  async function toggle() {
+    if (email || busy) return hide();
+    const serial = ++request.current;
+    setBusy(true);
+    try {
+      const value = await callGate('revealIdentity', {
+        product,
+        id: account.id,
+        profileId: account.profileId,
+        masked: account.identity,
+      });
+      if (serial === request.current && typeof value === 'string') setEmail(value);
+    } catch {
+      if (serial === request.current) onError('未能确认当前邮箱，请刷新账号后重试');
+    } finally {
+      if (serial === request.current) setBusy(false);
+    }
+  }
+  const hint = email ? '隐藏邮箱' : busy ? '取消显示' : '显示完整邮箱';
+  return (
+    <span className="inline-flex min-w-0 items-center gap-1.5">
+      <span className="break-all">{email || account.identity}</span>
+      <button
+        type="button"
+        className="inline-flex shrink-0 items-center justify-center rounded p-1 text-muted hover:text-ink"
+        aria-label={hint}
+        title={hint}
+        aria-pressed={!!email}
+        aria-busy={busy}
+        onClick={toggle}
+      >
+        {busy ? (
+          <Spinner size={14} />
+        ) : (
+          <Icon
+            size={15}
+            path={
+              email
+                ? 'M2 12Q12 -3 22 12Q12 27 2 12ZM15 12A3 3 0 1 1 9 12A3 3 0 1 1 15 12'
+                : 'M3 3L21 21M9 5Q17 3 22 12L19 16M6 6Q3 9 2 12Q8 22 17 18M9 9Q7 15 15 15'
+            }
+          />
+        )}
+      </button>
+    </span>
+  );
+}
+
+export function AccountBenefits({ info }: { info: any }) {
+  const amount = (n: number) => n.toLocaleString(undefined, { maximumFractionDigits: 6 });
+  const facts = [
+    info.tier && '订阅 ' + info.tier,
+    info.computeUnits != null && '剩余 ' + amount(info.computeUnits) + ' 计算单元',
+    info.unitsPerHour != null && '消耗 ' + amount(info.unitsPerHour) + ' 单元/小时',
+    info.credits != null && '剩余 ' + amount(info.credits) + ' 积分',
+    info.tokens != null && '剩余 ' + amount(info.tokens) + ' tokens',
+    info.expiresAt && '到期 ' + new Date(info.expiresAt).toLocaleDateString(),
+    info.refreshAt && '额度刷新 ' + new Date(info.refreshAt).toLocaleDateString(),
+    ...(info.quotas || []).map((q: any) => q.label + ' 剩余 ' + q.remaining + '/' + q.total),
+    info.modelCount && '可见模型 ' + info.modelCount + ' 个',
+  ].filter(Boolean);
+  const resources = [
+    info.runtimeCount != null && '已分配 ' + info.runtimeCount + ' 台',
+    info.eligibleGpus?.length && '可申请规格 ' + info.eligibleGpus.join(' / '),
+  ].filter(Boolean);
+  return (
+    <>
+      <small className="block mt-1 text-ink">
+        {facts.join(' · ') || (!resources.length && '暂未查询到可核实的权益')}
+      </small>
+      {resources.length > 0 && <small className="block mt-1">{resources.join(' · ')}</small>}
+      <small className="block mt-1 text-muted">
+        {info.source && info.source + ' · '}查询于 {new Date(info.checkedAt).toLocaleString()}
+      </small>
+    </>
+  );
+}
+
+export function ProfileGuide({
+  product,
+  guide,
+  rows,
+  onError,
+}: {
+  product: string;
+  guide: any;
+  rows: any[];
+  onError: (msg: string) => void;
+}) {
+  const [selected, select] = useState('');
+  const [busy, setBusy] = useState(false);
+  const accounts = rows.filter((a) => a.enabled && a.mode === 'web' && a.profileId);
+  const id = selected || (accounts.length === 1 ? accounts[0].profileId : '');
+  const valid = accounts.some((a) => a.profileId === id);
+  return (
+    <>
+      <Select aria-label="运行账号" value={valid ? id : ''} onChange={(e) => select(e.target.value)}>
+        <option value="">{accounts.length ? '选择运行账号' : '请先网页登录'}</option>
+        {accounts.map((a) => (
+          <option key={a.id} value={a.profileId}>
+            {a.alias || a.identity || a.label}
+          </option>
+        ))}
+      </Select>
+      <Button
+        size="sm"
+        variant="primary"
+        disabled={busy || !valid}
+        onClick={async () => {
+          setBusy(true);
+          try {
+            await callGate('openProfileGuide', { product, id, guideId: guide.id });
+          } catch (e: any) {
+            onError(/未知操作|不支持的操作|未知指令/.test(e.message) ? '请重启桌面端以启用独立账号窗口' : e.message);
+          } finally {
+            setBusy(false);
+          }
+        }}
+      >
+        {guide.urlLabel}
+      </Button>
+    </>
+  );
+}
+
+export type PluginAccountsTabProps = {
+  target: any;
+  ext: any;
+  rows: any[];
+  profiles: any[];
+  loaded: boolean;
+  canWebLogin: boolean;
+  isHttpExt: boolean;
+  loading: boolean;
+  busyKey: string;
+  seq: number;
+  tr: (v: string) => string;
+  work: (fn: () => Promise<void>, key?: string) => void;
+  mutate: (action: string, args?: any) => void;
+  confirm: (title: string, action: string, args: any) => void;
+  reload: () => Promise<any>;
+  refresh: () => void;
+  showToast: (msg: string) => void;
+  onUpdateApiKey: (id: string, label: string) => void;
+  onEditAlias: (id: string, alias: string) => void;
+};
+
+export function PluginAccountsTab({
+  target,
+  ext,
+  rows,
+  profiles,
+  loaded,
+  canWebLogin,
+  isHttpExt,
+  loading,
+  busyKey,
+  seq,
+  tr,
+  work,
+  mutate,
+  confirm,
+  reload,
+  refresh,
+  showToast,
+  onUpdateApiKey,
+  onEditAlias,
+}: PluginAccountsTabProps) {
+  if (target.adapter === 'node-stdio') {
+    return (
+      <Panel>
+        <div className="pad">
+          <p>
+            本机代码插件 ·{' '}
+            {target.trusted ? '已授权，使用本地模型，无需账号' : '尚未授权。请核实来源后再运行。'}
+          </p>
+          <Button
+            onClick={() =>
+              mutate(target.trusted ? 'revokeProvider' : 'trustProvider', { id: target.id })
+            }
+          >
+            {target.trusted ? '撤销信任' : '核对并授权'}
+          </Button>
+          {target.local && (
+            <Button
+              variant="danger"
+              onClick={() => confirm('卸载本地插件并撤销授权', 'removeProvider', { id: target.id })}
+            >
+              卸载
+            </Button>
+          )}
+        </div>
+      </Panel>
+    );
+  }
+
+  return (
+    <>
+      <Group>
+        <span>
+          {target.name} · {canWebLogin ? '登录账号' : isHttpExt ? 'API Key 账号池' : `${target.family} 账号托管`}
+        </span>
+        <span className="text-muted font-mono">{rows.length}</span>
+      </Group>
+      {rows.map((x) => {
+        const linkedProfile = x.profileId ? profiles.find((pr) => pr.id === x.profileId) : null;
+        const isWebAcc = x.mode === 'web' || Boolean(x.profileId);
+        const displayName = x.alias || x.identity || x.label;
+        const identity =
+          x.identity && !x.identity.includes('@')
+            ? x.identity
+            : x.identity && (
+                <AccountIdentity
+                  key={[target.id, x.id, x.profileId, x.identity, seq].join(':')}
+                  product={target.id}
+                  account={x}
+                  onError={showToast}
+                />
+              );
+        return (
+          <Row key={x.id}>
+            <span className="avatar">{String(displayName || '?')[0].toUpperCase()}</span>
+            <span className="fill">
+              <span className="r gap-1.5">
+                <b className="min-w-0 font-medium text-ink">{x.alias || identity || x.label}</b>
+                <Tag>{isWebAcc ? '网页会话' : 'API Key'}</Tag>
+              </span>
+              {x.alias && <small className="block">{identity || x.label}</small>}
+              {x.identity === null && isWebAcc && x.enabled !== false && (
+                <small className="block">未识别当前邮箱，请打开产品网页确认账号后刷新</small>
+              )}
+              {x.enabled !== false && x.statusReason && x.status !== 'ok' && (
+                <small className="block mt-1 text-warning">异常原因：{x.statusReason}</small>
+              )}
+              {isWebAcc && x.accountInfo && <AccountBenefits info={x.accountInfo} />}
+              {!x.accountInfo && linkedProfile?.lastKeepaliveAt && (
+                <small className="block">
+                  上次续登：{new Date(linkedProfile.lastKeepaliveAt).toLocaleTimeString()}
+                </small>
+              )}
+            </span>
+            <Badge
+              value={x.enabled === false ? '已停用' : tr(x.status)}
+              tone={
+                x.enabled === false
+                  ? 'neutral'
+                  : ['ok', 'active', 'ready', 'valid', 'healthy'].includes(x.status)
+                    ? 'success'
+                    : x.status === 'verification'
+                      ? 'warn'
+                      : 'danger'
+              }
+            />
+            {isWebAcc && x.profileId && (
+              <Button
+                size="sm"
+                loading={busyKey === 'sync:' + x.profileId}
+                disabled={loading}
+                onClick={() =>
+                  work(async () => {
+                    await callGate('syncProfile', { product: target.id, id: x.profileId });
+                    refresh();
+                    showToast('已刷新账号信息');
+                  }, 'sync:' + x.profileId)
+                }
+              >
+                刷新账号
+              </Button>
+            )}
+            {isWebAcc && x.profileId && (
+              <Button
+                size="sm"
+                loading={busyKey === 'keepalive:' + x.profileId}
+                disabled={loading}
+                onClick={() =>
+                  work(async () => {
+                    const r = await callGate('keepaliveNow', { product: target.id, profileId: x.profileId });
+                    await reload();
+                    refresh();
+                    const first = r?.results?.[0];
+                    showToast(
+                      first?.ok
+                        ? '该账号续登成功'
+                        : `续登异常：${first?.error || '请打开网页核对登录状态'}`,
+                    );
+                  }, 'keepalive:' + x.profileId)
+                }
+              >
+                续登
+              </Button>
+            )}
+            {isWebAcc && x.profileId ? (
+              <Button
+                size="sm"
+                onClick={() =>
+                  work(async () => {
+                    await callGate('openProfile', { product: target.id, id: x.profileId });
+                  })
+                }
+              >
+                打开网页
+              </Button>
+            ) : (
+              isHttpExt && (
+                <Button size="sm" onClick={() => onUpdateApiKey(x.id, x.label)}>
+                  更新密钥
+                </Button>
+              )
+            )}
+            <Button size="sm" onClick={() => onEditAlias(x.id, x.alias)}>
+              备注
+            </Button>
+            <Button
+              size="sm"
+              onClick={() =>
+                mutate('toggleAccount', { product: target.id, id: x.id, enabled: x.enabled === false })
+              }
+            >
+              {x.enabled === false ? '启用' : '停用'}
+            </Button>
+            <Button
+              size="sm"
+              variant="danger"
+              onClick={() =>
+                isWebAcc && x.profileId
+                  ? confirm('移除该网页账号并清除其独立浏览器登录数据', 'removeProfile', {
+                      product: target.id,
+                      id: x.profileId,
+                    })
+                  : confirm('从当前插件移除该账号', 'removeAccount', {
+                      product: target.id,
+                      id: x.id,
+                    })
+              }
+            >
+              移除
+            </Button>
+          </Row>
+        );
+      })}
+      {loaded && rows.length === 0 && (ext || !profiles.length) && <Empty>尚未添加账号</Empty>}
+      {canWebLogin &&
+        (() => {
+          const syncedIds = new Set(rows.map((r) => r.profileId).filter(Boolean));
+          const pendingProfiles = profiles.filter((pr) => !syncedIds.has(pr.id));
+          return (
+            <>
+              {profiles.some((pr) => syncedIds.has(pr.id)) && (
+                <Group>
+                  <span>网页账号使用独立会话，每 20 分钟自动检查并续登</span>
+                  <span className="fill" />
+                  <Button
+                    size="sm"
+                    loading={busyKey === 'keepaliveAll'}
+                    disabled={loading}
+                    onClick={() =>
+                      work(async () => {
+                        const r = await callGate('keepaliveNow', { product: target.id });
+                        await reload();
+                        refresh();
+                        showToast(`全部续登完成：${r.ok}/${r.total} 个会话正常`);
+                      }, 'keepaliveAll')
+                    }
+                  >
+                    全部续登
+                  </Button>
+                </Group>
+              )}
+              {pendingProfiles.map((x) => (
+                <Row key={x.id}>
+                  <span className="fill">
+                    <b className="font-medium text-ink">{x.label}</b>
+                    <small className="block">
+                      {x.windowOpen
+                        ? '完成登录并返回产品页面后自动同步，成功后关闭登录窗口'
+                        : '登录尚未完成，可继续使用原来的独立窗口'}
+                    </small>
+                  </span>
+                  <Badge good={false} value={x.windowOpen ? '待登录' : '未完成'} />
+                  <Button
+                    size="sm"
+                    onClick={() =>
+                      work(async () => {
+                        await callGate('openProfile', { product: target.id, id: x.id });
+                        refresh();
+                      })
+                    }
+                  >
+                    {x.windowOpen ? '查看窗口' : '继续登录'}
+                  </Button>
+                  {x.windowOpen && (
+                    <Button
+                      size="sm"
+                      variant="primary"
+                      onClick={() =>
+                        work(async () => {
+                          await callGate('syncProfile', { product: target.id, id: x.id });
+                          await reload();
+                          refresh();
+                          showToast('网页登录态已同步，模型可用性需单独验证');
+                        })
+                      }
+                    >
+                      同步登录态
+                    </Button>
+                  )}
+                  <Button
+                    size="sm"
+                    variant="danger"
+                    onClick={() =>
+                      confirm('清除此待登录网页会话数据', 'removeProfile', {
+                        product: target.id,
+                        id: x.id,
+                      })
+                    }
+                  >
+                    移除
+                  </Button>
+                </Row>
+              ))}
+            </>
+          );
+        })()}
+    </>
+  );
+}
