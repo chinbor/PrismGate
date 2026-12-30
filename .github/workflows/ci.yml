@@ -31,6 +31,25 @@ jobs:
       - run: npm run package:win
       - run: node tests/e2e/portable.test.mjs release/PrismGate
 
+  node-cross-platform:
+    runs-on: ${{ matrix.os }}
+    continue-on-error: true
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+      - run: npm ci --prefix desktop --ignore-scripts
+      - run: npm run typecheck --prefix desktop
+      - run: npm run inventory:check
+      - run: node scripts/build-market.mjs --check
+      - run: npm run build
+      - run: npm run test:unit
+
   secret-scan:
     name: Secret Leak Scan (Gitleaks)
     runs-on: ubuntu-latest

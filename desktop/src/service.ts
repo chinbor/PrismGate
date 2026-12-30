@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
-import { bundleDigest, safeFile, validatePrerequisites } from './code-bundle.js';
+import { validatePrerequisites } from './code-bundle.js';
 import { products, preview, discover, checkGitHubTopicUpdates } from './packages.js';
 import { diffPermissions, extractChangelogRange, fetchGitHubCompareSummary } from './changelog.js';
 import { createStorageManager } from './storage-manager.js';
@@ -15,97 +15,8 @@ import { HealthTracker } from './health.js';
 import { router, fetchHttpModels } from './routes.js';
 import { localProviders } from './local-providers.js';
 import { PluginHost } from './plugin-host.js';
-
-import { get as httpsGet } from 'node:https';
-import { lookup } from 'node:dns';
-import { BlockList, isIP } from 'node:net';
-
-const blocked = new BlockList();
-for (const cidr of [
-  '0.0.0.0/8', '10.0.0.0/8', '100.64.0.0/10', '127.0.0.0/8', '169.254.0.0/16',
-  '172.16.0.0/12', '192.0.0.0/24', '192.0.2.0/24', '192.88.99.0/24', '192.168.0.0/16',
-  '198.18.0.0/15', '198.51.100.0/24', '203.0.113.0/24', '224.0.0.0/3',
-]) {
-  const [ip, bits] = cidr.split('/');
-  blocked.addSubnet(ip, Number(bits));
-}
-blocked.addSubnet('2001::', 23, 'ipv6');
-blocked.addSubnet('2001:db8::', 32, 'ipv6');
-blocked.addSubnet('2002::', 16, 'ipv6');
-function publicAddress(ip: string) {
-  return isIP(ip) === 4 ? !blocked.check(ip)
-    : isIP(ip) === 6 && /^[23]/i.test(ip) && !blocked.check(ip, 'ipv6');
-}
-
-// Validate the actual socket lookup on each hop, avoiding a second DNS resolution.
-function requestPreview(url: URL, signal: AbortSignal) {
-  return new Promise<import('node:http').IncomingMessage>((resolve, reject) => {
-    const host = url.hostname.replace(/^\[|\]$/g, '');
-    if (url.protocol !== 'https:' || url.username || url.password ||
-        (isIP(host) && !publicAddress(host)) || /(^|\.)(localhost|local)\.?$/i.test(host))
-      return reject(Error('媒体地址不可访问'));
-    httpsGet(url, {
-      agent: false, signal,
-      lookup(name, options, done) {
-        lookup(name, { all: true }, (err, entries) => {
-          const address = entries?.find(x => x.family === 4) || entries?.[0];
-          if (err || !address || entries.some(x => !publicAddress(x.address)))
-            return done(err || Error('媒体地址不可访问'), '', 4);
-          if (options.all) done(null, entries);
-          else done(null, address.address, address.family);
-        });
-      },
-    }, resolve).on('error', reject);
-  });
-}
-
-async function fetchMediaPreview({ url, kind }: { url: string; kind: 'image' | 'audio' | 'video'; taskId?: string }) {
-  const limit = 24 * 1024 * 1024;
-  const tooLarge = { error: '媒体文件超过 24 MB，请点击在浏览器打开' };
-  const signal = AbortSignal.timeout(15000);
-  if (typeof url !== 'string' || !/^https:\/\//i.test(url) || !['image', 'audio', 'video'].includes(kind))
-    return { error: '媒体地址或类型无效' };
-  try {
-    let target = new URL(url);
-    for (let hop = 0; hop <= 5; hop++) {
-      const res = await requestPreview(target, signal);
-      try {
-        const status = res.statusCode || 0;
-        if ([301, 302, 303, 307, 308].includes(status) && res.headers.location) {
-          target = new URL(res.headers.location, target);
-          continue;
-        }
-        if (status === 401 || status === 403) return { error: '媒体需要授权，请在浏览器打开' };
-        if (status !== 200) return { error: '媒体加载失败（HTTP ' + status + '）' };
-        if (Number(res.headers['content-length']) > limit) return tooLarge;
-        let mime = res.headers['content-type']?.split(';')[0].trim().toLowerCase() || '';
-        if (mime === 'application/octet-stream') {
-          const types: Record<string, string> = {
-            png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', webp: 'image/webp', gif: 'image/gif',
-            mp4: 'video/mp4', webm: 'video/webm', mp3: 'audio/mpeg', wav: 'audio/wav', ogg: 'audio/ogg',
-          };
-          mime = types[path.extname(target.pathname).slice(1).toLowerCase()] || '';
-        }
-        if (typeof mime !== 'string' || !mime.startsWith(kind + '/') || !/^[a-z]+\/[a-z0-9.+-]+$/.test(mime))
-          return { error: '媒体格式与预期类型不符' };
-        const chunks: Buffer[] = [];
-        let bytes = 0;
-        for await (const chunk of res) {
-          bytes += chunk.length;
-          if (bytes > limit) return tooLarge;
-          chunks.push(chunk);
-        }
-        if (!bytes) return { error: '媒体文件为空' };
-        return { dataUrl: 'data:' + mime + ';base64,' + Buffer.concat(chunks).toString('base64'), mime, bytes };
-      } finally {
-        res.destroy();
-      }
-    }
-    return { error: '媒体链接重定向次数过多' };
-  } catch {
-    return { error: signal.aborted ? '媒体加载超时' : '媒体地址不可访问或下载失败' };
-  }
-}
+import { createCodeInstaller } from './code-install.js';
+import { fetchMediaPreview } from './media-preview.js';
 
 const home = process.env.PRISMGATE_NEXT_HOME || path.resolve(__dirname, '../.runtime');
 fs.mkdirSync(home, { recursive: true, mode: 0o700 });
@@ -189,32 +100,9 @@ const pluginHost = new PluginHost({
   },
 });
 const local = localProviders(home, pluginHost, read, save);
-const installedRoot = path.resolve(home, 'installed-plugins');
-fs.mkdirSync(installedRoot, { recursive: true, mode: 0o700 });
-function codeDir(id: string) {
-  if (!/^[a-z][a-z0-9-]{1,62}$/.test(id) || !fs.lstatSync(installedRoot).isDirectory())
-    throw Error('插件目录无效');
-  return path.join(installedRoot, id);
-}
-function prevCodeDir(id: string) {
-  return codeDir(id) + '.prev';
-}
-function verifyCodeSnapshot(dir: string, item: any) {
-  if (!item?.codePlugin || !Array.isArray(item.fileList) || !fs.existsSync(dir) || !fs.lstatSync(dir).isDirectory())
-    throw Error('上一版本快照目录不可用');
-  const realDir = fs.realpathSync(dir);
-  const files: Record<string, string> = {};
-  for (const name of item.fileList) {
-    if (!safeFile(name)) throw Error('快照文件名无效');
-    const full = path.join(realDir, name);
-    const stat = fs.lstatSync(full);
-    if (!stat.isFile() || stat.size > 262144) throw Error('快照文件无效');
-    const real = fs.realpathSync(full);
-    if (!real.startsWith(realDir + path.sep)) throw Error('快照文件路径越界');
-    files[name] = fs.readFileSync(real, 'utf8');
-  }
-  if (bundleDigest(item.fileList, files) !== item.bundleSha256) throw Error('上一版本快照完整性校验失败');
-}
+const { codeDir, prevCodeDir, installCode, rollbackCode } = createCodeInstaller({
+  home, pluginHost, products, saveCodeVersion,
+});
 for (const [id, record] of Object.entries<any>(read('plugins') || {})) {
   if (!record.enabled || !record.current?.codePlugin || record.current.id !== id) continue;
   try {
@@ -244,104 +132,6 @@ function saveCodeVersion(id: string, installed: any) {
     db.exec('ROLLBACK');
     throw error;
   }
-}
-
-async function installCode(item: any, files: Record<string, string>, installed: any) {
-  const { id, fileList } = item;
-  const dir = codeDir(id);
-  const prevDir = prevCodeDir(id);
-  const old = installed[id];
-  if (!files || Object.keys(files).length !== fileList.length || bundleDigest(fileList, files) !== item.bundleSha256)
-    throw Error('安装文件与预览不一致');
-  if (products.some(p => p.service === item.service) ||
-      Object.values(installed).some((x: any) => x.current.id !== id && x.current.service === item.service))
-    throw Error('插件服务标识冲突');
-  const stage = fs.mkdtempSync(path.join(installedRoot, '.stage-'));
-  const backup = stage + '-old';
-  const retired = stage + '-prev';
-  let moved = false, replaced = false, snapshotSaved = false, retiredPrev = false;
-  try {
-    for (const name of fileList) {
-      const dest = path.join(stage, name);
-      fs.mkdirSync(path.dirname(dest), { recursive: true, mode: 0o700 });
-      fs.writeFileSync(dest, files[name], { flag: 'wx', mode: 0o600 });
-    }
-    await pluginHost.unregisterExternal(id);
-    if (fs.existsSync(dir)) {
-      if (!old?.current.codePlugin || !fs.lstatSync(dir).isDirectory()) throw Error('插件目录冲突');
-      fs.renameSync(dir, backup);
-      moved = true;
-    }
-    fs.renameSync(stage, dir);
-    replaced = true;
-    const enabled = old?.enabled ?? true;
-    if (enabled) pluginHost.registerExternal(item, dir);
-    let previous = null;
-    if (moved && old?.current?.codePlugin) {
-      if (fs.existsSync(prevDir)) {
-        fs.renameSync(prevDir, retired);
-        retiredPrev = true;
-      }
-      fs.renameSync(backup, prevDir);
-      previous = old.current;
-      snapshotSaved = true;
-    }
-    installed[id] = { current: item, previous, enabled };
-    saveCodeVersion(id, installed);
-  } catch (error) {
-    if (replaced) {
-      await pluginHost.unregisterExternal(id);
-      fs.renameSync(dir, stage);
-    }
-    if (moved) fs.renameSync(snapshotSaved ? prevDir : backup, dir);
-    if (retiredPrev) fs.renameSync(retired, prevDir);
-    if (old?.enabled && !pluginHost.has(id) && fs.existsSync(dir)) pluginHost.registerExternal(old.current, dir);
-    throw error;
-  } finally {
-    fs.rmSync(stage, { recursive: true, force: true });
-  }
-  if (retiredPrev) cleanupSnapshot(retired);
-  return true;
-}
-
-function cleanupSnapshot(dir: string) {
-  try { fs.rmSync(dir, { recursive: true, force: true }); }
-  catch { console.warn('插件临时快照清理失败'); }
-}
-
-async function rollbackCode(id: string, installed: any) {
-  const old = installed[id];
-  if (!old?.current?.codePlugin || !old?.previous?.codePlugin) throw Error('没有可回滚的代码插件旧版本');
-  const dir = codeDir(id);
-  const prevDir = prevCodeDir(id);
-  if (old.previous.id !== id || products.some(p => p.service === old.previous.service) ||
-      Object.values(installed).some((x: any) => x.current.id !== id && x.current.service === old.previous.service))
-    throw Error('旧版本插件标识或服务冲突');
-  verifyCodeSnapshot(prevDir, old.previous);
-  const temp = path.join(installedRoot, '.rollback-' + randomUUID().slice(0, 8));
-  let movedCur = false, restoredPrev = false;
-  try {
-    await pluginHost.unregisterExternal(id);
-    if (fs.existsSync(dir)) {
-      fs.renameSync(dir, temp);
-      movedCur = true;
-    }
-    fs.renameSync(prevDir, dir);
-    restoredPrev = true;
-    if (old.enabled) pluginHost.registerExternal(old.previous, dir);
-    installed[id] = { current: old.previous, previous: null, enabled: old.enabled };
-    saveCodeVersion(id, installed);
-  } catch (error) {
-    if (restoredPrev) {
-      await pluginHost.unregisterExternal(id);
-      fs.renameSync(dir, prevDir);
-    }
-    if (movedCur) fs.renameSync(temp, dir);
-    if (old.enabled && !pluginHost.has(id) && fs.existsSync(dir)) pluginHost.registerExternal(old.current, dir);
-    throw error;
-  }
-  if (movedCur) cleanupSnapshot(temp);
-  return true;
 }
 
 function probePrerequisites(list: any[]) {
