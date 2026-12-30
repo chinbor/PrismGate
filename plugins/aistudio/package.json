@@ -1,12 +1,19 @@
 {
   "name": "@prismgate/plugin-aistudio",
   "version": "1.0.0",
+  "license": "MIT",
   "private": true,
   "files": [
     "prism-plugin.json",
-    "driver.py"
+    "README.md",
+    "index.mjs",
+    "waa-bridge.mjs",
+    "chrome-driver.mjs"
   ],
   "prismGate": {
-    "manifest": "./prism-plugin.json"
-  }
+    "manifest": "./prism-plugin.json",
+    "entry": "./index.mjs"
+  },
+  "type": "module",
+  "main": "./index.mjs"
 }

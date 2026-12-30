@@ -5,11 +5,17 @@
   "name": "Gemini",
   "family": "Google",
   "service": "gemini2api",
-  "accountDriver": "google",
+  "summary": "使用 Google Gemini 网页账号进行多模型对话、图像生成与语音朗读（TTS）。",
+  "notices": [
+    "可见模型仅代表当前账号动态目录返回结果，订阅等级仅取自账号头像旁的唯一可见套餐徽标。",
+    "高阶推理模型单次响应可能较长，建议根据需要调整调用超时。"
+  ],
+  "accountDriver": "web",
   "adapter": "gemini",
   "capabilities": [
     "text",
-    "image"
+    "image",
+    "speech"
   ],
-  "entry": "driver.py"
+  "entry": "index.mjs"
 }

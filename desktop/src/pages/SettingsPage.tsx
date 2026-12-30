@@ -1,0 +1,430 @@
+import React, { useState } from 'react';
+import { Badge, Button, Panel, Select, Spinner, ThemeToggle, type ThemeMode } from '../components.js';
+
+export type DesktopSettings = {
+  refresh: number;
+  start: number;
+  theme?: ThemeMode;
+  enableTray?: boolean;
+  closeToBackground?: boolean;
+  autoLaunch?: boolean;
+};
+
+export type CacheStats = {
+  browserCacheBytes: number;
+  logBytes: number;
+  totalBytes: number;
+  profileCount: number;
+};
+
+export type SettingsPageProps = {
+  nav: readonly string[];
+  settings: DesktopSettings;
+  themeMode: ThemeMode;
+  backups: any[];
+  products: any[];
+  logService: string;
+  logText: string;
+  diagnostics: any;
+  diagLoading: boolean;
+  loading: boolean;
+  cacheStats: CacheStats | null;
+  cacheBusy: boolean;
+  onChangeTheme: (mode: ThemeMode) => void;
+  onChangeSettings: (next: {
+    refresh: number;
+    start: number;
+    theme: ThemeMode;
+    enableTray: boolean;
+    closeToBackground: boolean;
+    autoLaunch: boolean;
+  }) => void;
+  onCreateBackup: () => void;
+  onRestoreBackup: (id: string) => void;
+  onRunDiagnostics: () => void;
+  onChangeLogService: (service: string) => void;
+  onRefreshLog: () => void;
+  onRefreshCache: () => void;
+  onClearCache: (includeLogs: boolean) => void;
+};
+
+const SECTIONS = [
+  { id: 'general', label: '常规与外观', hint: '主题、启动页与刷新间隔' },
+  { id: 'runtime', label: '后台与启动', hint: '托盘、关闭行为与开机自启' },
+  { id: 'cache', label: '缓存与备份', hint: '本地缓存清理与安全备份' },
+  { id: 'diag', label: '诊断与日志', hint: '健康检查与服务日志' },
+] as const;
+
+type SectionId = (typeof SECTIONS)[number]['id'];
+
+function formatBytes(value: number) {
+  const n = Number.isFinite(value) && value > 0 ? value : 0;
+  if (n < 1024) return n + ' B';
+  const units = ['KB', 'MB', 'GB'];
+  let size = n / 1024;
+  let unit = 0;
+  while (size >= 1024 && unit < units.length - 1) {
+    size /= 1024;
+    unit += 1;
+  }
+  return (size >= 10 ? size.toFixed(1) : size.toFixed(2)) + ' ' + units[unit];
+}
+
+function SwitchRow({
+  title,
+  hint,
+  checked,
+  disabled,
+  onToggle,
+}: {
+  title: string;
+  hint: string;
+  checked: boolean;
+  disabled?: boolean;
+  onToggle: (next: boolean) => void;
+}) {
+  return (
+    <div className="flex items-center justify-between gap-4 py-3 border-b last:border-b-0 border-edge">
+      <div className="min-w-0">
+        <div className="text-[13px] font-medium text-ink">{title}</div>
+        <small className="block mt-0.5 leading-5">{hint}</small>
+      </div>
+      <button
+        type="button"
+        role="switch"
+        aria-checked={checked}
+        aria-label={title}
+        disabled={disabled}
+        onClick={() => onToggle(!checked)}
+        className={
+          'relative h-6 w-11 shrink-0 rounded-full border transition-colors duration-150 ' +
+          (checked ? 'bg-accent border-accent' : 'bg-base border-edge-strong')
+        }
+      >
+        <span
+          className={
+            'absolute top-0.5 h-[18px] w-[18px] rounded-full bg-white shadow-sm transition-transform duration-150 ' +
+            (checked ? 'left-[22px]' : 'left-0.5')
+          }
+        />
+      </button>
+    </div>
+  );
+}
+
+export function SettingsPage({
+  nav,
+  settings,
+  themeMode,
+  backups,
+  products,
+  logService,
+  logText,
+  diagnostics,
+  diagLoading,
+  loading,
+  cacheStats,
+  cacheBusy,
+  onChangeTheme,
+  onChangeSettings,
+  onCreateBackup,
+  onRestoreBackup,
+  onRunDiagnostics,
+  onChangeLogService,
+  onRefreshLog,
+  onRefreshCache,
+  onClearCache,
+}: SettingsPageProps) {
+  const [section, setSection] = useState<SectionId>('general');
+  const [includeLogs, setIncludeLogs] = useState(false);
+  const enableTray = settings.enableTray !== false;
+  const closeToBackground = settings.closeToBackground !== false;
+  const autoLaunch = settings.autoLaunch === true;
+
+  const patch = (next: Partial<DesktopSettings>) =>
+    onChangeSettings({
+      refresh: next.refresh ?? settings.refresh,
+      start: next.start ?? settings.start,
+      theme: (next.theme as ThemeMode) ?? themeMode,
+      enableTray: next.enableTray ?? enableTray,
+      closeToBackground: next.closeToBackground ?? closeToBackground,
+      autoLaunch: next.autoLaunch ?? autoLaunch,
+    });
+
+  return (
+    <div className="pad">
+      <div className="grid grid-cols-1 md:grid-cols-[220px_minmax(0,1fr)] gap-3.5 items-start">
+        <Panel>
+          <div className="panel-title mb-2">设置分类</div>
+          <nav className="flex flex-col gap-1" aria-label="设置分组">
+            {SECTIONS.map((item) => {
+              const active = section === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  aria-current={active ? 'page' : undefined}
+                  onClick={() => setSection(item.id)}
+                  className={
+                    'w-full text-left rounded-control px-3 py-2 border transition-colors duration-150 ' +
+                    (active
+                      ? 'bg-accent/15 border-accent/30 text-ink'
+                      : 'bg-transparent border-transparent text-soft hover:bg-hover hover:text-ink')
+                  }
+                >
+                  <div className="text-[13px] font-medium">{item.label}</div>
+                  <small className="block mt-0.5">{item.hint}</small>
+                </button>
+              );
+            })}
+          </nav>
+        </Panel>
+        <div className="min-w-0">
+          {section === 'general' && (
+            <Panel>
+              <div className="panel-title mb-1">常规与外观</div>
+              <small className="block mb-3">调整界面主题、启动默认页面和网关状态刷新间隔。</small>
+              <div className="field-group">
+                <span className="field-label">界面主题</span>
+                <ThemeToggle value={themeMode} onChange={onChangeTheme} />
+              </div>
+              <Select
+                label="启动默认页面"
+                aria-label="启动页面"
+                value={settings.start}
+                onChange={(e) => patch({ start: +e.target.value })}
+              >
+                {nav.slice(0, 2).map((n, i) => (
+                  <option key={n} value={i}>
+                    {n}
+                  </option>
+                ))}
+              </Select>
+              <Select
+                label="网关状态刷新间隔"
+                aria-label="网关状态刷新间隔"
+                value={settings.refresh}
+                onChange={(e) => patch({ refresh: +e.target.value })}
+              >
+                {[5, 10, 30, 60].map((i) => (
+                  <option key={i} value={i}>
+                    {i} 秒
+                  </option>
+                ))}
+              </Select>
+            </Panel>
+          )}
+          {section === 'runtime' && (
+            <Panel>
+              <div className="panel-title mb-1">后台与启动</div>
+              <small className="block mb-1">
+                独立 Node 服务与已启动的产品网关会继续在后台运行。关闭主窗口后，可从托盘或再次启动桌面端回到主窗口。
+              </small>
+              <SwitchRow
+                title="显示系统托盘图标"
+                hint="在系统托盘显示 PrismGate，便于快速打开主窗口、查看任务或退出桌面端。"
+                checked={enableTray}
+                disabled={loading}
+                onToggle={(next) => patch({ enableTray: next })}
+              />
+              <SwitchRow
+                title="关闭主窗口后保留后台运行"
+                hint="开启后关闭窗口仅隐藏到后台；关闭后将退出桌面端，独立网关服务仍可继续运行。"
+                checked={closeToBackground}
+                disabled={loading}
+                onToggle={(next) => patch({ closeToBackground: next })}
+              />
+              <SwitchRow
+                title="开机自动启动"
+                hint="登录系统后自动启动 PrismGate 桌面端。测试环境不会改写系统启动项。"
+                checked={autoLaunch}
+                disabled={loading}
+                onToggle={(next) => patch({ autoLaunch: next })}
+              />
+            </Panel>
+          )}
+          {section === 'cache' && (
+            <>
+              <Panel>
+                <div className="r split wrap mb-3">
+                  <div>
+                    <div className="panel-title">本地缓存</div>
+                    <small>仅清理浏览器 HTTP / 资源缓存和可选日志，不会清除已登录账号、Cookie、登录态或本地作品。</small>
+                  </div>
+                  <div className="r">
+                    <Button size="sm" loading={cacheBusy && !cacheStats} disabled={loading || cacheBusy} onClick={onRefreshCache}>
+                      刷新占用
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="primary"
+                      loading={cacheBusy && Boolean(cacheStats)}
+                      disabled={loading || cacheBusy}
+                      onClick={() => onClearCache(includeLogs)}
+                    >
+                      {cacheBusy ? '清理中…' : '一键清理'}
+                    </Button>
+                  </div>
+                </div>
+                <div className="stats">
+                  <div className="stat-card">
+                    <small>浏览器缓存</small>
+                    <b>{cacheStats ? formatBytes(cacheStats.browserCacheBytes) : '—'}</b>
+                    <span className="text-[11px] text-muted inline-flex items-center gap-1">
+                      {cacheStats ? `${cacheStats.profileCount} 个网页会话分区` : <><Spinner size={11} /> 正在统计</>}
+                    </span>
+                  </div>
+                  <div className="stat-card">
+                    <small>日志文件</small>
+                    <b>{cacheStats ? formatBytes(cacheStats.logBytes) : '—'}</b>
+                    <span className="text-[11px] text-muted">home/logs 下的 .log 文件</span>
+                  </div>
+                  <div className="stat-card">
+                    <small>合计占用</small>
+                    <b>{cacheStats ? formatBytes(cacheStats.totalBytes) : '—'}</b>
+                    <span className="text-[11px] text-muted">缓存与日志合计</span>
+                  </div>
+                </div>
+                <label className="flex items-center gap-2 text-xs text-soft mt-1">
+                  <input
+                    type="checkbox"
+                    checked={includeLogs}
+                    disabled={loading || cacheBusy}
+                    onChange={(e) => setIncludeLogs(e.target.checked)}
+                  />
+                  同时清理日志文件
+                </label>
+              </Panel>
+              <Panel>
+                <div className="r split mb-2">
+                  <div>
+                    <div className="panel-title">配置安全备份</div>
+                    <small>仅备份非敏感配置，不含账号凭据与密钥</small>
+                  </div>
+                  <Button size="sm" variant="primary" disabled={loading} onClick={onCreateBackup}>
+                    创建备份
+                  </Button>
+                </div>
+                {backups.length ? (
+                  <div className="mt-2 rounded-control border border-edge bg-base/60 overflow-hidden">
+                    {backups.slice(0, 5).map((b: any) => {
+                      const backupId = b.id || b.backup_id || '';
+                      return (
+                        <div
+                          key={backupId}
+                          className="flex items-center justify-between gap-2 px-3 py-2 border-b last:border-b-0 border-edge text-xs"
+                        >
+                          <code className="text-ink">{backupId.slice(0, 12)}</code>
+                          <small className="fill text-right">{b.created_at || b.timestamp || '已归档'}</small>
+                          <Button
+                            size="sm"
+                            disabled={loading || !backupId}
+                            onClick={() => onRestoreBackup(backupId)}
+                          >
+                            恢复
+                          </Button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                ) : (
+                  <p className="muted text-xs mt-2">暂无安全备份记录。</p>
+                )}
+              </Panel>
+            </>
+          )}
+          {section === 'diag' && (
+            <>
+              <Panel>
+                <div className="r split wrap mb-3">
+                  <div>
+                    <div className="panel-title">系统一键诊断</div>
+                    <small>检查网关端口、代理脱敏配置、插件子进程、网页桥接、账号健康与熔断冷却状态</small>
+                  </div>
+                  <Button size="sm" variant="primary" loading={diagLoading} disabled={loading || diagLoading} onClick={onRunDiagnostics}>
+                    {diagLoading ? '诊断中…' : '运行诊断'}
+                  </Button>
+                </div>
+                {diagnostics ? (
+                  <>
+                    <div className="rounded-control border border-edge bg-base/60 overflow-hidden">
+                      {(diagnostics.checks || []).map((item: any) => {
+                        const tone = item.status === 'ok' ? 'success' : item.status === 'err' ? 'danger' : 'warn';
+                        const statusLabel = item.status === 'ok' ? '正常' : item.status === 'err' ? '异常' : '注意';
+                        return (
+                          <div
+                            key={item.id}
+                            className="flex items-center justify-between gap-3 px-3 py-2 border-b last:border-b-0 border-edge text-xs"
+                          >
+                            <div className="min-w-0">
+                              <div className="text-ink font-medium">{item.label}</div>
+                              <div className="text-muted truncate" title={item.detail}>
+                                {item.detail}
+                              </div>
+                            </div>
+                            <div className="r shrink-0">
+                              <span className="font-mono text-soft">{item.summary}</span>
+                              <Badge tone={tone} value={statusLabel} />
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                    {Array.isArray(diagnostics.cooling) && diagnostics.cooling.length > 0 && (
+                      <div className="mt-2 rounded-control border border-edge bg-base/60 overflow-hidden">
+                        {diagnostics.cooling.map((c: any) => (
+                          <div
+                            key={c.key}
+                            className="flex items-center justify-between gap-2 px-3 py-1.5 border-b last:border-b-0 border-edge text-xs"
+                          >
+                            <code className="text-ink">
+                              {c.modelId}
+                              {c.accountId ? ` · ${c.accountId}` : ''}
+                            </code>
+                            <span className="text-soft">
+                              失败 {c.failures} 次 · 剩余 {Math.ceil((c.cooldownRemainingMs || 0) / 1000)}s
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                    <small className="block mt-2">最近诊断：{diagnostics.checkedAt}</small>
+                  </>
+                ) : (
+                  <p className="muted text-xs">点击「运行诊断」一键检查本机网关、桥接进程与模型健康状态。</p>
+                )}
+              </Panel>
+              <Panel>
+                <div className="r split wrap mb-3">
+                  <div>
+                    <div className="panel-title">服务日志</div>
+                    <small>自动脱敏展示近期事件与网关日志</small>
+                  </div>
+                  <div className="r">
+                    <Select
+                      compact
+                      aria-label="选择日志来源"
+                      value={logService}
+                      onChange={(e) => onChangeLogService(e.target.value)}
+                    >
+                      <option value="manager">管家事件</option>
+                      {products.map((pr) => (
+                        <option key={pr.service} value={pr.service}>
+                          {pr.name}
+                        </option>
+                      ))}
+                    </Select>
+                    <Button size="sm" onClick={onRefreshLog}>
+                      刷新日志
+                    </Button>
+                  </div>
+                </div>
+                <pre className="log-box">{logText || '暂无日志内容。'}</pre>
+              </Panel>
+            </>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}

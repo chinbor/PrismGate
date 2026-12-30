@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import { capabilities as allowedCapabilities, codeFiles, isCodeManifest, safeFile, readBundle } from './code-bundle.js';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { list } from 'tar';
@@ -6,12 +7,29 @@ import { gunzipSync } from 'node:zlib';
 
 const root = path.resolve(__dirname, '..');
 const pluginsRoot = path.resolve(root, '../plugins');
-const preferredOrder = ['flow', 'flowmusic', 'aistudio', 'gemini', 'vids', 'colab', 'grok', 'muse'];
-const allowedCapabilities = ['text', 'image', 'video', 'music', 'speech', 'audio', 'web', 'build'];
+const preinstallPath = path.resolve(root, '../config/preinstalled.json');
+const preinstalled: string[] = fs.existsSync(preinstallPath)
+  ? JSON.parse(fs.readFileSync(preinstallPath, 'utf8'))
+  : [];
+
+function readOptionalText(dir: string, names: string[], max = 262144): string | undefined {
+  for (const name of names) {
+    const p = path.join(dir, name);
+    if (!fs.existsSync(p)) continue;
+    const raw = fs.readFileSync(p);
+    if (raw.byteLength <= max) return raw.toString('utf8');
+  }
+  return undefined;
+}
 
 export function pair(dir: string) {
   const read = (f: string) => fs.readFileSync(path.join(dir, f), 'utf8');
-  return { package: read('package.json'), manifest: read('prism-plugin.json') };
+  return {
+    package: read('package.json'),
+    manifest: read('prism-plugin.json'),
+    readme: readOptionalText(dir, ['README.md', 'readme.md']),
+    changelog: readOptionalText(dir, ['CHANGELOG.md', 'changelog.md']),
+  };
 }
 const pkgPattern = /^((?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*)(?:@(latest|\d+\.\d+\.\d+))?$/;
 const gitPattern = /^https:\/\/github\.com\/([\w-]+\/[\w.-]+?)(?:\.git)?(?:#([\w./-]+))?$/;
@@ -19,8 +37,78 @@ function check(ok: unknown, msg = '插件包格式错误'): asserts ok {
   if (!ok) throw Error(msg);
 }
 
+function cleanPublicUrl(raw: unknown): string | undefined {
+  let s = '';
+  if (typeof raw === 'string') s = raw.trim();
+  else if (raw && typeof raw === 'object' && typeof (raw as any).url === 'string') s = (raw as any).url.trim();
+  if (!s) return undefined;
+  s = s.replace(/^git\+/, '').replace(/\.git$/, '');
+  try {
+    const u = new URL(s);
+    if (['https:', 'http:'].includes(u.protocol) && !u.username && !u.password) return u.toString();
+  } catch {}
+  return undefined;
+}
+
+function checkDocsMeta(m: any) {
+  const text = (s: unknown, max = 400) => typeof s === 'string' && s.trim().length > 0 && s.length <= max;
+  if (m.summary !== undefined) {
+    check(text(m.summary, 400), '插件简介格式无效');
+  }
+  if (m.riskNote !== undefined) {
+    check(text(m.riskNote, 48), '插件风险提示格式无效');
+  }
+  if (m.notices !== undefined) {
+    check(
+      Array.isArray(m.notices) && m.notices.length <= 20 && m.notices.every((n: unknown) => text(n, 400)),
+      '插件注意事项格式无效',
+    );
+  }
+  if (m.usage !== undefined) {
+    check(
+      text(m.usage?.summary) &&
+        Array.isArray(m.usage.steps) &&
+        m.usage.steps.length > 0 &&
+        m.usage.steps.length <= 8 &&
+        m.usage.steps.every((s: unknown) => text(s)) &&
+        (m.usage.note === undefined || text(m.usage.note)),
+      '插件使用说明格式无效',
+    );
+  }
+}
+
+function extractDocsFields(meta: any, m: any, p: any) {
+  const readme = typeof p?.readme === 'string' && Buffer.byteLength(p.readme) <= 262144 ? p.readme : undefined;
+  const changelog =
+    typeof p?.changelog === 'string' && Buffer.byteLength(p.changelog) <= 262144 ? p.changelog : undefined;
+  const summary =
+    (typeof m.summary === 'string' && m.summary.trim()) ||
+    (typeof m.usage?.summary === 'string' && m.usage.summary.trim()) ||
+    (typeof meta?.description === 'string' && meta.description.trim().slice(0, 400)) ||
+    undefined;
+  const notices: string[] = Array.isArray(m.notices)
+    ? m.notices.map((s: string) => s.trim()).filter(Boolean)
+    : typeof m.usage?.note === 'string' && m.usage.note.trim()
+      ? [m.usage.note.trim()]
+      : [];
+  const license = typeof meta?.license === 'string' && meta.license.trim() ? meta.license.trim().slice(0, 64) : undefined;
+  const repository = cleanPublicUrl(meta?.repository);
+  const homepage = cleanPublicUrl(meta?.homepage);
+  return {
+    ...(summary ? { summary } : {}),
+    ...(notices.length ? { notices } : {}),
+    ...(typeof m.riskNote === 'string' && m.riskNote.trim() ? { riskNote: m.riskNote.trim() } : {}),
+    ...(license ? { license } : {}),
+    ...(repository ? { repository } : {}),
+    ...(homepage ? { homepage } : {}),
+    ...(readme ? { readme } : {}),
+    ...(changelog ? { changelog } : {}),
+  };
+}
+
 function discoverBuiltinIds(): string[] {
   const dir = pluginsRoot;
+  if (!fs.existsSync(dir)) return [];
   const found = fs
     .readdirSync(dir, { withFileTypes: true })
     .filter(
@@ -30,14 +118,7 @@ function discoverBuiltinIds(): string[] {
         fs.existsSync(path.join(dir, d.name, 'prism-plugin.json')),
     )
     .map((d) => d.name);
-  return found.sort((a, b) => {
-    const ia = preferredOrder.indexOf(a);
-    const ib = preferredOrder.indexOf(b);
-    if (ia !== -1 && ib !== -1) return ia - ib;
-    if (ia !== -1) return -1;
-    if (ib !== -1) return 1;
-    return a.localeCompare(b);
-  });
+  return found.sort();
 }
 
 export const ids = discoverBuiltinIds();
@@ -51,7 +132,10 @@ function validateRuntime(runtime: any) {
   } catch {
     throw Error('运行时地址格式错误');
   }
-  check(['http:', 'https:'].includes(parsed.protocol) && !parsed.username && !parsed.password, '运行时地址不允许包含凭据');
+  check(
+    ['http:', 'https:'].includes(parsed.protocol) && !parsed.username && !parsed.password,
+    '运行时地址不允许包含凭据',
+  );
   return {
     type: 'openai-http' as const,
     baseUrl: parsed.origin + parsed.pathname.replace(/\/+$/, ''),
@@ -79,6 +163,7 @@ function parse(p: any, builtin = false) {
       m.protocolVersion === 1,
     '版本不匹配',
   );
+  const isCodePlugin = !builtin && isCodeManifest(m);
   const allowedKeys = new Set([
     'id',
     'version',
@@ -89,8 +174,12 @@ function parse(p: any, builtin = false) {
     'family',
     'service',
     'accountDriver',
+    'summary',
+    'notices',
+    'riskNote',
+    'usage',
     'runtime',
-    ...(builtin ? ['entry'] : []),
+    ...(builtin || isCodePlugin ? ['entry'] : []),
   ]);
   check(
     Object.keys(m).every((k) => allowedKeys.has(k)) &&
@@ -100,8 +189,9 @@ function parse(p: any, builtin = false) {
       m.name.length > 0 &&
       m.name.length <= 48,
   );
+  checkDocsMeta(m);
   const isHttpRuntime = !builtin && m.adapter === 'openai-http';
-  check(isHttpRuntime || ids.includes(m.adapter), '不支持的产品适配器');
+  check(isCodePlugin || isHttpRuntime || (ids.includes(m.adapter) && preinstalled.includes(m.adapter)), '不支持的产品适配器');
   check(builtin ? m.id === m.adapter : !ids.includes(m.id), '内置产品不可覆盖');
   check(
     Array.isArray(m.capabilities) &&
@@ -114,7 +204,7 @@ function parse(p: any, builtin = false) {
       '包含不支持的能力类型',
     );
     m.runtime = validateRuntime(m.runtime);
-  } else if (!builtin) {
+  } else if (!builtin && !isCodePlugin) {
     check(
       m.capabilities.every((c: string) => products.find((x) => x.id === m.adapter)?.capabilities.includes(c)),
       '不支持的产品能力',
@@ -122,19 +212,95 @@ function parse(p: any, builtin = false) {
   }
   return {
     ...m,
-    family: typeof m.family === 'string' && m.family.trim() ? m.family.trim() : isHttpRuntime ? '扩展平台' : 'Google',
+    ...(isCodePlugin && { codePlugin: true, fileList: codeFiles(meta, m) }),
+    ...extractDocsFields(meta, m, p),
+    family:
+      typeof m.family === 'string' && m.family.trim()
+        ? m.family.trim()
+        : isHttpRuntime || isCodePlugin
+          ? '扩展平台'
+          : 'Google',
     service: typeof m.service === 'string' && m.service.trim() ? m.service.trim() : m.id + '2api',
-    accountDriver: typeof m.accountDriver === 'string' ? m.accountDriver : isHttpRuntime ? 'api-key' : 'google',
+    accountDriver:
+      typeof m.accountDriver === 'string' ? m.accountDriver : isHttpRuntime ? 'api-key' : 'google',
     packageName: meta.name,
     sha256: createHash('sha256').update(p.manifest).digest('hex'),
   };
 }
 
-export const products: any[] = ids.map((id) => {
-  const m = parse(pair(path.join(pluginsRoot, id)), true);
-  check(m.id === id);
-  return m;
-});
+export const providerDirs = new Map<string, string>();
+export function inspectProvider(dir: string) {
+  const raw = pair(dir);
+  const pkg = JSON.parse(raw.package);
+  if (!pkg.prism) return parse(raw, true);
+  const manifest = JSON.parse(raw.manifest);
+  check(
+    pkg.prism.runtime === 'node-stdio' &&
+      pkg.prism.protocolVersion === 1 &&
+      pkg.prism.manifest === './prism-plugin.json' &&
+      manifest.protocolVersion === 1 &&
+      manifest.adapter === 'node-stdio',
+    '不兼容的插件协议',
+  );
+  check(
+    typeof pkg.name === 'string' &&
+      pkg.name.match(pkgPattern)?.[1] === pkg.name &&
+      typeof pkg.version === 'string' &&
+      /^\d+\.\d+\.\d+$/.test(pkg.version) &&
+      pkg.version === manifest.version &&
+      pkg.type === 'module' &&
+      /^\.\/[a-zA-Z0-9_-]+\.m?js$/.test(pkg.main) &&
+      typeof manifest.id === 'string' &&
+      /^[a-z][a-z0-9.-]{1,62}$/.test(manifest.id) &&
+      !manifest.id.endsWith('.') &&
+      !['group', 'auto', 'constructor', 'prototype'].includes(manifest.id) &&
+      !manifest.id.includes('..') &&
+      typeof manifest.name === 'string',
+    '无效插件声明',
+  );
+  checkDocsMeta(manifest);
+  check(Array.isArray(manifest.permissions) && manifest.permissions.length === 0, '插件要求未支持的权限');
+  check(
+    Array.isArray(manifest.models) &&
+      manifest.models.length > 0 &&
+      manifest.models.every(
+        (m: any) =>
+          typeof m.id === 'string' &&
+          m.id.length > 0 &&
+          m.capabilities?.length === 1 &&
+          m.capabilities[0] === 'text.generate',
+      ),
+    '只支持 text.generate 通用能力',
+  );
+  return {
+    sha256: createHash('sha256').update(raw.manifest).digest('hex'),
+    name: manifest.name,
+    id: manifest.id,
+    version: manifest.version,
+    adapter: manifest.adapter,
+    protocolVersion: 1,
+    models: manifest.models,
+    usage: manifest.usage,
+    ...extractDocsFields(pkg, manifest, raw),
+    entry: pkg.main.slice(2),
+    service: manifest.id,
+    accountDriver: 'none',
+    packageName: pkg.name,
+    capabilities: ['text'],
+    family: 'Prism',
+  };
+}
+export const products: any[] = [];
+for (const id of ids) {
+  try {
+    const m = inspectProvider(path.join(pluginsRoot, id));
+    check(m.adapter === 'node-stdio' || preinstalled.includes(id), '未登记的预装入口');
+    check(m.id === id, '插件标识与目录不一致');
+    products.push(m);
+  } catch (error) {
+    console.error('跳过插件', id, error instanceof SyntaxError ? '清单格式无效' : (error as Error).message);
+  }
+}
 
 async function get(url: string, max = 262144) {
   const r = await fetch(url, { redirect: 'error', signal: AbortSignal.timeout(15000) });
@@ -149,26 +315,71 @@ async function get(url: string, max = 262144) {
   return Buffer.concat(parts);
 }
 const json = async (url: string) => JSON.parse((await get(url, 2097152)).toString());
+function marketEntries(data: any) {
+  check(data.schemaVersion === 1 || data.schemaVersion === 2);
+  const community = data.schemaVersion === 1 ? data.plugins : data.community;
+  const official = data.schemaVersion === 1 ? [] : data.official;
+  check(Array.isArray(community) && community.length <= 200 && Array.isArray(official) && official.length <= 200);
+  function normalize(x: any, tier: 'official' | 'verified') {
+    const { kind, spec } = x;
+    check(
+      typeof spec === 'string' && spec.length <= 300 && !spec.includes('..') &&
+        (kind === 'npm'
+          ? pkgPattern.test(spec) && /@\d+\.\d+\.\d+$/.test(spec)
+          : kind === 'git' && gitPattern.test(spec) && /#[a-f0-9]{40}$/.test(spec)),
+    );
+    const fields: Record<string, string> = {};
+    for (const key of ['id', 'name', 'version', 'summary', 'author', 'repository', 'family', 'packageName',
+      'license', 'accountDriver', 'riskNote', 'integrity', 'commit']) {
+      if (typeof x[key] === 'string') fields[key] = x[key].slice(0, 400);
+    }
+    const capabilities = Array.isArray(x.capabilities)
+      ? x.capabilities.filter((c: unknown) => typeof c === 'string' && allowedCapabilities.includes(c))
+      : undefined;
+    return { kind, spec, tier, ...(x.codePlugin === true && { codePlugin: true }), ...fields, ...(capabilities && { capabilities }) };
+  }
+  return [
+    ...community.map(x => normalize(x, 'verified')),
+    ...official.map(x => normalize(x, 'official')).filter(x => !ids.includes(x.id)),
+  ];
+}
+
 export async function discover(kind: string) {
   if (kind === 'topic') {
     const d = await json(
       'https://api.github.com/search/repositories?q=topic:prismgate-plugin+archived:false&per_page=30',
     );
-    return d.items.map((x: any) => ({ kind: 'git', spec: 'https://github.com/' + x.full_name }));
+    return d.items.map((x: any) => ({
+      kind: 'git',
+      spec: 'https://github.com/' + x.full_name,
+      name: x.name,
+      fullName: x.full_name,
+      summary: typeof x.description === 'string' ? x.description.slice(0, 240) : '',
+      author: x.owner?.login || '',
+      stars: Number(x.stargazers_count || 0),
+      updatedAt: x.pushed_at || x.updated_at || '',
+      tier: 'unverified',
+    }));
   }
   check(kind === 'community');
-  const d = await json('https://raw.githubusercontent.com/chinbor/PrismGate/main/config/plugin-market.json');
-  check(d.schemaVersion === 1 && Array.isArray(d.plugins) && d.plugins.length <= 200);
-  return d.plugins.map(({ kind, spec }: any) => {
-    check(
-      typeof spec === 'string' &&
-        (kind === 'npm'
-          ? pkgPattern.test(spec) && /@\d+\.\d+\.\d+$/.test(spec)
-          : kind === 'git' && gitPattern.test(spec) && /#[a-f0-9]{40}$/.test(spec)),
-    );
-    return { kind, spec };
-  });
+  const override = process.env.PRISMGATE_MARKET_URL;
+  if (override) {
+    const url = new URL(override);
+    check(url.protocol === 'https:' && !url.username && !url.password, '注册表须使用无凭据 HTTPS 地址');
+    return marketEntries(await json(url.href));
+  }
+  try {
+    return marketEntries(await json('https://raw.githubusercontent.com/prismgate-dev/PrismGate/main/config/plugin-market.json'));
+  } catch {
+    return marketEntries(await json('https://cdn.jsdelivr.net/gh/prismgate-dev/PrismGate@main/config/plugin-market.json'));
+  }
 }
+async function bundled(input: any, load: (name: string) => Promise<string | undefined>) {
+  const parsed = parse(input);
+  if (!parsed.codePlugin) return parsed;
+  return { ...parsed, ...await readBundle(JSON.parse(input.package), JSON.parse(input.manifest), input, load) };
+}
+
 export async function preview(a: any) {
   const { kind, spec = '' } = a;
   check(typeof spec === 'string' && spec.length <= 300 && !spec.includes('..'));
@@ -178,20 +389,28 @@ export async function preview(a: any) {
       kind,
       source: '随包示例',
     };
-  if (kind === 'folder') return { ...parse(a), kind, source: '本地文件夹' };
+  if (kind === 'folder') return { ...await bundled(a, async name => a.bundleFiles?.[name]), kind, source: '本地文件夹' };
   if (kind === 'git') {
     const m = spec.match(gitPattern);
     check(m, '需要公开 GitHub 仓库地址');
     const api = 'https://api.github.com/repos/' + m[1],
       ref = m[2] || (await json(api)).default_branch;
     const commit = (await json(api + '/commits/' + encodeURIComponent(ref))).sha;
-    check(/^[a-f0-9]{40}$/.test(commit));
+    check(/^[a-f0-9]{40}$/.test(commit) && (!/^[a-f0-9]{40}$/.test(ref) || commit === ref));
     const base = 'https://raw.githubusercontent.com/' + m[1] + '/' + commit + '/';
+    const [pkgBuf, manifestBuf, readmeBuf, changelogBuf] = await Promise.all([
+      get(base + 'package.json'),
+      get(base + 'prism-plugin.json'),
+      get(base + 'README.md').catch(() => null),
+      get(base + 'CHANGELOG.md').catch(() => null),
+    ]);
     return {
-      ...parse({
-        package: (await get(base + 'package.json')).toString(),
-        manifest: (await get(base + 'prism-plugin.json')).toString(),
-      }),
+      ...await bundled({
+        package: pkgBuf.toString(),
+        manifest: manifestBuf.toString(),
+        readme: readmeBuf?.toString(),
+        changelog: changelogBuf?.toString(),
+      }, async name => (await get(base + name)).toString()),
       kind,
       source: spec,
       commit,
@@ -220,19 +439,29 @@ export async function preview(a: any) {
     sync: true,
     strict: true,
     onReadEntry(entry) {
-      if (!['package/package.json', 'package/prism-plugin.json'].includes(entry.path)) return;
-      check(entry.type === 'File' && entry.size <= 262144 && !files.has(entry.path));
-      const key = entry.path;
-      files.set(key, '');
+      const lower = entry.path.toLowerCase();
+      const normalized =
+        entry.path === 'package/package.json' || entry.path === 'package/prism-plugin.json'
+          ? entry.path
+          : lower === 'package/readme.md'
+            ? 'package/README.md'
+            : lower === 'package/changelog.md'
+              ? 'package/CHANGELOG.md'
+              : entry.path.startsWith('package/') && safeFile(entry.path.slice(8)) ? entry.path : '';
+      if (!normalized) return;
+      check(entry.type === 'File' && entry.size <= 262144 && !files.has(normalized));
+      files.set(normalized, '');
       entry.setEncoding('utf8');
-      entry.on('data', (chunk) => files.set(key, files.get(key) + String(chunk)));
+      entry.on('data', (chunk) => files.set(normalized, files.get(normalized) + String(chunk)));
     },
   });
   tar.end(gunzipSync(raw, { maxOutputLength: 8388608 }));
-  const parsed = parse({
+  const parsed = await bundled({
     package: files.get('package/package.json'),
     manifest: files.get('package/prism-plugin.json'),
-  });
+    readme: files.get('package/README.md'),
+    changelog: files.get('package/CHANGELOG.md'),
+  }, async name => files.get('package/' + name));
   check(parsed.packageName === name && parsed.version === meta.version);
   return { ...parsed, source: spec, kind, integrity: meta.dist.integrity };
 }

@@ -1,16 +1,27 @@
 import { app, BrowserWindow, clipboard, Menu, nativeImage, Tray } from 'electron';
 import path from 'node:path';
 
-export function installTray(main: BrowserWindow, call: (action: string) => Promise<any>) {
+export type TraySettings = {
+  enableTray: boolean;
+  closeToBackground: boolean;
+};
+
+export function installTray(
+  main: BrowserWindow,
+  call: (action: string) => Promise<any>,
+  initialOptions?: Partial<TraySettings>,
+) {
   const icon = nativeImage.createFromPath(path.resolve(__dirname, '../../assets/logo.png'));
-  const tray = new Tray(icon.resize({ width: 20, height: 20 }));
+  let tray: Tray | null = null;
+  let timer: ReturnType<typeof setInterval> | null = null;
   let quitting = false;
+  let enableTray = initialOptions?.enableTray !== false;
+  let closeToBackground = initialOptions?.closeToBackground !== false;
   let summary = 'PrismGate · 本机网关';
   let address = '';
 
-  tray.setToolTip(summary);
-
   function open(page?: string) {
+    if (main.isDestroyed()) return;
     if (main.isMinimized()) main.restore();
     main.show();
     main.focus();
@@ -18,56 +29,84 @@ export function installTray(main: BrowserWindow, call: (action: string) => Promi
   }
 
   async function refreshStatus() {
+    if (!tray || quitting) return;
     try {
       const [{ data: catalog }, { data: status }] = await Promise.all([call('catalog'), call('status')]);
+      if (quitting || !tray) return;
       address = catalog?.apiPort ? 'http://127.0.0.1:' + catalog.apiPort + '/v1' : '';
       const total = Array.isArray(catalog?.products) ? catalog.products.length : 0;
       const online = Array.isArray(status) ? status.filter((s: any) => s.running).length : 0;
       summary = total ? `PrismGate · ${online}/${total} 个产品在线` : 'PrismGate · 本机网关';
       tray.setToolTip(summary);
     } catch {
+      if (quitting || !tray) return;
       summary = 'PrismGate · 后台连接中';
       tray.setToolTip(summary);
     }
   }
 
-  const timer = setInterval(() => void refreshStatus(), 15000);
-  void refreshStatus();
+  function destroyTray() {
+    if (timer) {
+      clearInterval(timer);
+      timer = null;
+    }
+    if (tray) {
+      tray.destroy();
+      tray = null;
+    }
+  }
 
-  tray.on('click', () => open());
-  tray.on('double-click', () => open());
-  tray.on('right-click', () => {
-    void refreshStatus().finally(() => {
-      tray.popUpContextMenu(
-        Menu.buildFromTemplate([
-          { label: summary, enabled: false },
-          { type: 'separator' },
-          { label: '打开 PrismGate', click: () => open() },
-          { label: '任务与作品', click: () => open('tasks') },
-          {
-            label: address ? '复制网关地址' : '网关接口未启动',
-            enabled: Boolean(address),
-            click: () => {
-              if (address) clipboard.writeText(address);
+  function createTray() {
+    if (tray || quitting) return;
+    tray = new Tray(icon.resize({ width: 20, height: 20 }));
+    tray.setToolTip(summary);
+    tray.on('click', () => open());
+    tray.on('double-click', () => open());
+    tray.on('right-click', () => {
+      void refreshStatus().finally(() => {
+        if (quitting || !tray) return;
+        tray.popUpContextMenu(
+          Menu.buildFromTemplate([
+            { label: summary, enabled: false },
+            { type: 'separator' },
+            { label: '打开 PrismGate', click: () => open() },
+            { label: '任务与作品', click: () => open('tasks') },
+            {
+              label: address ? '复制网关地址' : '网关接口未启动',
+              enabled: Boolean(address),
+              click: () => {
+                if (address) clipboard.writeText(address);
+              },
             },
-          },
-          { type: 'separator' },
-          { label: '退出桌面端（保留网关）', click: () => app.quit() },
-        ]),
-      );
+            { type: 'separator' },
+            { label: '退出桌面端（保留网关）', click: () => app.quit() },
+          ]),
+        );
+      });
     });
-  });
+    timer = setInterval(() => void refreshStatus(), 15000);
+    void refreshStatus();
+  }
+
+  function applySettings(opts: TraySettings) {
+    enableTray = Boolean(opts.enableTray);
+    closeToBackground = Boolean(opts.closeToBackground);
+    if (enableTray) createTray();
+    else destroyTray();
+  }
 
   app.on('before-quit', () => {
     quitting = true;
-    clearInterval(timer);
-    tray.destroy();
+    destroyTray();
   });
 
   main.on('close', (e) => {
-    if (!quitting) {
+    if (!quitting && closeToBackground) {
       e.preventDefault();
       main.hide();
     }
   });
+
+  applySettings({ enableTray, closeToBackground });
+  return { applySettings };
 }

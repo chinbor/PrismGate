@@ -1,0 +1,9 @@
+{
+  "schemaVersion": 1,
+  "registry": {
+    "name": "PrismGate Plugin Registry",
+    "officialScope": "@prismgate",
+    "repository": "https://github.com/prismgate-dev/PrismGate"
+  },
+  "community": []
+}

@@ -1,4 +1,0 @@
-# 核心运行与多模态辅助依赖（桌面端与系统托盘已迁移至 Electron）
-Pillow>=13.0.0
-bcrypt>=5.1.0
-google-colab-cli>=0.1.0

@@ -5,11 +5,18 @@
   "name": "Grok",
   "family": "Grok",
   "service": "grok2api",
-  "accountDriver": "grok",
+  "summary": "使用 Grok 网页账号进行流式/非流式对话与 Imagine 图像创作，按账号订阅权限自动发现可用模型。",
+  "notices": [
+    "仅暴露当前账号 /rest/models 确认具备权限的模型；遇到 403 会自动清理目录缓存并冷却。",
+    "Auto 和 Fast 余量只适用于对应对话模式，无法用于判断图片和视频的剩余额度。",
+    "触发 429 窗口限流后需等待官方滑动窗口恢复，或添加多账号参与健康路由轮询。"
+  ],
+  "accountDriver": "web",
   "adapter": "grok",
   "capabilities": [
-    "web",
-    "build"
+    "text",
+    "image",
+    "video"
   ],
-  "entry": "driver.py"
+  "entry": "index.mjs"
 }

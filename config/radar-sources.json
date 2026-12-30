@@ -1,6 +1,6 @@
 {
   "lookback_hours": 48,
-  "self_repo": "chinbor/PrismGate",
+  "self_repo": "prismgate-dev/PrismGate",
   "board_label": "radar/daily",
   "board_title": "[Daily Radar] 上游网关更新、Issues 与多渠道用户反馈巡检看板",
   "upstream_repos": [
@@ -44,7 +44,7 @@
       "name": "Flow2API",
       "repo": "TheSmallHanCat/flow2api",
       "branch": "main",
-      "synced_sha": "ebb4eb6",
+      "synced_sha": "821562c",
       "watch_paths": [
         "src/services/",
         "src/core/",

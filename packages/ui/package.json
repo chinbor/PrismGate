@@ -1,0 +1,15 @@
+{
+  "name": "@prismgate/ui",
+  "version": "1.0.0",
+  "description": "PrismGate 可复用 React + Tailwind 双主题（深色 / 浅色）标准 UI 组件库",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./theme": "./src/theme.ts",
+    "./theme.css": "./src/theme.css",
+    "./icons": "./src/icons.ts"
+  },
+  "peerDependencies": {
+    "react": "^19.0.0"
+  }
+}

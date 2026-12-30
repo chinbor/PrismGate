@@ -8,10 +8,15 @@
     "node": ">=24"
   },
   "scripts": {
+    "typecheck": "tsc --noEmit",
     "build": "tsc --noEmit && node build.mjs && tailwindcss -i src/theme.css -o dist/view.css --minify",
+    "dev": "node dev.mjs",
     "start": "npm run build && node launch.mjs",
     "service": "node dist/service.cjs",
-    "test": "npm run build && node --test test.mjs"
+    "pretest": "node -e \"require('electron')\"",
+    "test": "npm run build && node --test --test-concurrency=2 ../tests/unit/*.test.mjs ../tests/integration/*.test.mjs ../tests/e2e/desktop.test.mjs",
+    "plugin:dev": "node ../scripts/plugin-dev.mjs dev",
+    "plugin:new": "node ../scripts/plugin-dev.mjs new"
   },
   "dependencies": {
     "fastify": "5.12.10",

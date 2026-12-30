@@ -1,0 +1,270 @@
+[
+  {
+    "name": "list_models",
+    "description": "查询本机 PrismGate 聚合网关当前可用模型，按能力分类与梯队返回（推荐优先使用 auto/* 别名）。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "category": {
+          "type": "string",
+          "enum": [
+            "all",
+            "text",
+            "image",
+            "video",
+            "music",
+            "audio"
+          ],
+          "default": "all"
+        },
+        "only_recommended": {
+          "type": "boolean",
+          "default": true
+        }
+      }
+    }
+  },
+  {
+    "name": "generate_image",
+    "description": "调用本机 PrismGate 生成图片（文生图/图生图），默认使用 auto/image-best；大图自动落盘返回本地路径。",
+    "inputSchema": {
+      "type": "object",
+      "required": [
+        "prompt"
+      ],
+      "properties": {
+        "prompt": {
+          "type": "string"
+        },
+        "model": {
+          "type": "string",
+          "default": "auto/image-best"
+        },
+        "aspect_ratio": {
+          "type": "string",
+          "description": "如 16:9 / 9:16 / 1:1"
+        },
+        "images": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "可选参考图 URL 或 data URL"
+        },
+        "negative_prompt": {
+          "type": "string"
+        },
+        "n": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 4,
+          "default": 1
+        },
+        "save_path": {
+          "type": "string",
+          "description": "可选输出文件路径（不填时大图自动保存到临时目录）"
+        }
+      }
+    }
+  },
+  {
+    "name": "generate_video",
+    "description": "调用本机 PrismGate 生成视频（文生/图生/多图参考/延长），默认使用 auto/video-best。",
+    "inputSchema": {
+      "type": "object",
+      "required": [
+        "prompt"
+      ],
+      "properties": {
+        "prompt": {
+          "type": "string"
+        },
+        "model": {
+          "type": "string",
+          "default": "auto/video-best"
+        },
+        "aspect_ratio": {
+          "type": "string"
+        },
+        "duration": {
+          "type": "string"
+        },
+        "images": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "video_media_id": {
+          "type": "string",
+          "description": "视频延长模型必填的源视频 mediaGenerationId"
+        },
+        "save_path": {
+          "type": "string",
+          "description": "可选输出文件路径"
+        }
+      }
+    }
+  },
+  {
+    "name": "generate_music",
+    "description": "调用本机 PrismGate 生成音乐/BGM，默认使用 auto/music-best。",
+    "inputSchema": {
+      "type": "object",
+      "required": [
+        "prompt"
+      ],
+      "properties": {
+        "prompt": {
+          "type": "string"
+        },
+        "model": {
+          "type": "string",
+          "default": "auto/music-best"
+        },
+        "save_path": {
+          "type": "string",
+          "description": "可选输出音频路径"
+        }
+      }
+    }
+  },
+  {
+    "name": "text_to_speech",
+    "description": "调用本机 PrismGate 语音合成配音（TTS），默认使用 auto/tts-best。",
+    "inputSchema": {
+      "type": "object",
+      "required": [
+        "prompt"
+      ],
+      "properties": {
+        "prompt": {
+          "type": "string"
+        },
+        "model": {
+          "type": "string",
+          "default": "auto/tts-best"
+        },
+        "voice": {
+          "type": "string"
+        },
+        "save_path": {
+          "type": "string",
+          "description": "可选输出音频路径"
+        }
+      }
+    }
+  },
+  {
+    "name": "transcribe_audio",
+    "description": "调用本机 PrismGate 将本地音频文件转写为文字（ASR）。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "file_path": {
+          "type": "string",
+          "description": "本机音频文件绝对路径（支持 wav/mp3/m4a/ogg/webm）"
+        },
+        "audio_base64": {
+          "type": "string",
+          "description": "可选：直接传 base64 或 data URL"
+        },
+        "model": {
+          "type": "string",
+          "default": "gemini-transcribe-1"
+        },
+        "prompt": {
+          "type": "string",
+          "description": "可选转写提示词"
+        }
+      }
+    }
+  },
+  {
+    "name": "get_capabilities",
+    "description": "查询本机 PrismGate 模型能力档案与支持的路由策略。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {}
+    }
+  },
+  {
+    "name": "route_preview",
+    "description": "预检指定模型别名在某路由策略下的选中节点与原因。",
+    "inputSchema": {
+      "type": "object",
+      "required": [
+        "model"
+      ],
+      "properties": {
+        "model": {
+          "type": "string"
+        },
+        "strategy": {
+          "type": "string",
+          "enum": [
+            "balanced",
+            "free",
+            "fast",
+            "quality",
+            "stable",
+            "cost"
+          ],
+          "default": "balanced"
+        }
+      }
+    }
+  },
+  {
+    "name": "get_analytics",
+    "description": "查询本机 PrismGate 近 N 天真实任务统计分析。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "days": {
+          "type": "integer",
+          "default": 30
+        }
+      }
+    }
+  },
+  {
+    "name": "get_task",
+    "description": "按 ID 和模态查询本机 PrismGate 异步任务状态。",
+    "inputSchema": {
+      "type": "object",
+      "required": [
+        "task_id"
+      ],
+      "properties": {
+        "task_id": {
+          "type": "string"
+        },
+        "kind": {
+          "type": "string",
+          "enum": [
+            "image",
+            "video",
+            "audio"
+          ],
+          "default": "image"
+        }
+      }
+    }
+  },
+  {
+    "name": "cancel_task",
+    "description": "请求取消本机排队或运行中的异步任务。",
+    "inputSchema": {
+      "type": "object",
+      "required": [
+        "task_id"
+      ],
+      "properties": {
+        "task_id": {
+          "type": "string"
+        }
+      }
+    }
+  }
+]

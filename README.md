@@ -1,82 +1,60 @@
 # PrismGate
 
-本地插件化多模态模型网关。将多个 Web 端 AI 产品的账号池、本地子网关与开源算力收口为统一、安全、可路由的本机 OpenAI 兼容 `/v1` API 与 MCP 服务。
+本地多模态网关。Windows 客户端使用 Electron 和 React，独立 Node.js 后台提供本机 HTTP 接口、SQLite 任务记录和独立插件进程。关闭窗口会隐藏到托盘。
 
-- **内置 8 个独立产品插件**（位于根目录 `plugins/`）：`flow`、`flowmusic`、`aistudio`、`gemini`、`vids`、`colab`（Google 生态 6 个）、`grok`、`muse`。
-- **外部插件扩展**：支持通过 npm、GitHub 仓库或本地目录安装 `openai-http` 运行时插件（仅声明配置，不执行第三方包内脚本）。
-- **现代桌面与常驻托盘**：Electron + React + Tailwind 工作区，独立 Node/Fastify/SQLite 后台进程；关窗默认隐藏至系统托盘，单击托盘直开主窗，退出桌面端后后台服务继续在线。
+**当前为 Node 迁移预览版。** 桌面、MCP、测试和发布流程均使用 Node.js 24。历史网页账号、订阅权益、上游专用任务和算力会话尚未等价迁移。请使用独立目录试用，保留旧版和原数据。
 
----
+## 使用便携包
 
-## 目录导航
+1. 解压到可写的新目录，打开 `PrismGate.exe`。不需要安装开发工具。
+2. 在「插件」选择产品，创建独立网页会话后打开产品页面。仅在信任当前安装时同步登录态，插件可保存和使用该会话的认证数据。请保护本机数据目录。
+3. 在「模型能力」检查服务返回的模型。进入「API 接入」创建本机子密钥，用 Bearer 鉴权访问 `http://127.0.0.1:18998/v1/models`。实际端口以界面显示为准。
+4. 需要 MCP 时，在客户端配置命令 `runtime/node.exe`、参数 `desktop/mcp.mjs`，工作目录为解压目录。通过 `GM_API_KEY_FILE` 指向仅含子密钥的私有文件，可用 `GM_BASE_URL` 指定本机地址。
 
-| 路径 | 职责 |
-| :--- | :--- |
-| `plugins/` | 独立自包含产品插件包（`package.json` + `prism-plugin.json` + `driver.py`）与 `_shared/` 驱动协议底座 |
-| `desktop/` | Electron 桌面外壳、React/Tailwind 界面、独立 Node/Fastify/SQLite 后台与零产品耦合的 `worker.py` 插件宿主 |
-| `core/` | `/v1` 统一任务引擎、账号同步与安全存储、子密钥鉴权、资产落盘、Colab 算力调度、日志与配置备份 |
-| `gateways/` | 7 个底层产品子网关（Go / Python）及其独立启停与构建脚本 |
-| `notebooks/` | Google Colab 高阶算力模板（如 `MiniMax_H3_A100.ipynb`） |
-| `config/` | 服务注册表（`services.json`）、安全配置示例、插件市场清单与示例包 |
-| `scripts/` | 启动脚本、全量离线检查（`check.py`）、清单生成器（`generate_inventory.py`）与 Windows 便携版打包脚本 |
-| `tests/` | 单元测试（`tests/unit`）与端到端测试（`tests/e2e`） |
+网页账号、API Key 和远端算力分别授权。网页模型目录不保证服务可用。Colab 仅提供目录和 Notebook 引导，自动执行尚未实现。
 
-核心文档：
-- 系统架构与插件开发协议：[docs/architecture.md](docs/architecture.md)
-- 自动生成的离线能力清单：[docs/inventory.md](docs/inventory.md)
-- AI Agent 协作规范：[AGENTS.md](AGENTS.md)
-- 贡献指南：[CONTRIBUTING.md](CONTRIBUTING.md)
+## 找回旧版作品
 
----
+在「任务与作品」点击「只读打开旧库」，选择旧版程序目录或 data 目录。旧库可搜索、翻页和查看提示词、文本及本地媒体。单次详情最多预览 32 MiB，旧版外链不会自动访问。断开旧库会清除路径关联，原文件保留。旧账号、密钥和待处理任务不会随旧库连接转入当前网关。
 
-## 快速开始
+「模型能力」里的在线试运行会向上游发送真实请求，可能消耗额度。已提交的异步任务可在「任务与作品」点击「查询进度」。结果待确认时请先检查产品网页，避免重复扣费。
 
-### 1. 使用 Windows 便携版（推荐）
-1. 从 GitHub Releases 下载并解压 `PrismGate-*-windows-*.zip` 到具备写权限的目录（自带嵌入式 Node 与 Python 运行时，零环境依赖）。
-2. 双击运行根目录 `PrismGate.exe`。
-3. 在「插件」页按生态分组（动态读取 `family`）或多模态能力筛选产品，点击进入详情完成多账号登录、服务启停、模型在线试运行或打开 Colab A100 Notebook。
-4. 在「API 接入」页签发子密钥，将客户端 Base URL 指向 `http://127.0.0.1:18998/v1`。模型名支持直接指定 `插件名/模型名`，或在「路由策略」配置 `group/组名`（支持 `priority` 优先在线、`manual` 固定首项、`session` 会话粘性）。
+## 加载本地 Prism 插件
 
-### 2. 源码开发启动
-前置要求：Python 3.12+、Node.js 24+。
+打开「安装插件 → 本地 tgz」选择带有 prism 声明的独立 npm 压缩包。必须随包提供所有依赖。导入只解包和校验。进入插件详情核对来源和摘要，再选择「核对并授权」。可随时撤销信任或卸载。授权后会运行本机代码，进程隔离不等于安全沙箱。
+
+当前共享 v1 只接受无需权限的免费 text.generate，使用非流式对话接口。每次执行重新报价。内置适配器和启用的社区 webProvider 可使用自己的网页会话与账号。市场声明包没有执行权限。
+
+## 本地开发
 
 ```powershell
-# 1. 创建并安装 Python 依赖
-python -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -r requirements.txt
-
-# 2. 安装并启动桌面端（自动拉起独立后台）
 npm ci --prefix desktop
-npm start --prefix desktop
+node desktop/node_modules/electron/install.js
+npm run dev --prefix desktop
 ```
 
-### 3. MCP 客户端接入
-本机 MCP Server（`mcp_server.py`）声明了 **11 个工具**（含 `transcribe_audio`，详见 [docs/inventory.md](docs/inventory.md)）。通过 `GM_API_KEY_FILE` 指向仅含子密钥的私有文件，切勿将密钥提交至仓库：
-
 ```powershell
-runtime\python\python.exe mcp_server.py
-```
-
----
-
-## 常用验证命令
-
-```powershell
-# Python 编译 + 离线清单漂移校验 + 全量单元测试
-python scripts/check.py
-
-# 追加运行 Windows 端到端测试
-python scripts/check.py --e2e
-
-# Electron 桌面、托盘、路由组与外部插件运行时端到端测试
 npm test --prefix desktop
+node scripts/generate-inventory.mjs --check
+node desktop/stage.mjs dist/PrismGate
+node scripts/stage-source.mjs dist/PrismGate-source
 ```
 
----
+暂存目录必须为空。先压缩再在新的解压目录运行 `node desktop/portable-test.mjs <目录>`，测试会在该目录写入临时配置。
 
-## 产品能力与安全边界
+## 插件开发
 
-- **本地最小暴露**：后台 RPC 与 `/v1` 接口严格仅监听 `127.0.0.1`，且拒绝浏览器跨域 `Origin` 请求。
-- **独立账号隔离**：Grok 多账号由 Grok2API 独立托管；Google 生态各插件按产品单独关联与同步，互不误覆盖；原始 Cookie/Token 不离开驱动层。
-- **插件安全隔离**：内置插件通过统一 `driver.py` 协议运行；外部市场安装的插件仅解析声明并走 `openai-http` 运行时，禁止执行第三方包内任意脚本。
-- **CI / Release**：推送与 PR 自动触发 `.github/workflows/ci.yml`（Python 离线全检 + Electron UI E2E + Gitleaks 密钥扫描）；推送 `v*` 标签自动触发 `.github/workflows/release-windows.yml` 构建便携版并发布 Release 与 `SHA256SUMS.txt`。
+```powershell
+node packages/plugin-sdk/cli.mjs new my-provider --baseUrl https://api.example.com/v1
+npm test --prefix my-provider
+npm pack ./my-provider
+```
+
+使用 `npm run dev --prefix my-provider` 监听清单。市场预览从 npm、GitHub 和本地目录读取文件，不执行安装脚本。社区 webProvider 安装启用后可在独立 Node 进程中执行代码，具有本机文件和网络访问权限，请仅安装可信来源。独立 SDK 调试服务仅实现模型列表和非流式对话。完整的桌面接口由桌面后台提供。
+
+- [插件开发指南](packages/plugin-sdk/README.md)
+- [架构和迁移范围](docs/architecture.md)
+- [离线能力清单](docs/inventory.md)
+- [开发协作指引](AGENTS.md)
+- [安全说明](SECURITY.md)
+- [第三方声明](THIRD_PARTY_NOTICES.md)
