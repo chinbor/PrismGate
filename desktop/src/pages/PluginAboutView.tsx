@@ -27,6 +27,7 @@ export function PluginAboutView({
   rows,
   availableUpdate,
   onCheckPrerequisites,
+  onRefreshModels,
   renderProfileGuide,
   onOpenUrl,
   onRevealFile,
@@ -42,6 +43,7 @@ export function PluginAboutView({
   rows: any[];
   availableUpdate?: any;
   onCheckPrerequisites?: () => Promise<any[]>;
+  onRefreshModels?: () => void | Promise<void>;
   renderProfileGuide: (guide: any) => React.ReactNode;
   onOpenUrl: (url: string) => void;
   onRevealFile: (filePath: string) => void;
@@ -62,8 +64,18 @@ export function PluginAboutView({
   const [digestOpen, setDigestOpen] = useState(false);
   const [prereqs, setPrereqs] = useState<any[]>([]);
   const [checkingPrereqs, setCheckingPrereqs] = useState(false);
+  const [installingPrereq, setInstallingPrereq] = useState('');
+  const [prereqResults, setPrereqResults] = useState<
+    Record<string, { ok: boolean; output: string; error: string; postInstallHint: string }>
+  >({});
+  const [openLogKeys, setOpenLogKeys] = useState<Record<string, boolean>>({});
   const [restoringBuiltin, setRestoringBuiltin] = useState(false);
   const [restoreError, setRestoreError] = useState('');
+
+  const formatVersion = (raw?: string | null) => {
+    if (!raw) return '';
+    return raw.startsWith('v') || raw.startsWith('V') ? raw : `v${raw}`;
+  };
 
   const handleRestoreBuiltin = async () => {
     if (restoringBuiltin) return;
@@ -100,8 +112,70 @@ export function PluginAboutView({
     }
   };
 
+  const handleInstallPrereq = async (item: any, upgrade: boolean) => {
+    const key = `${item.kind}-${item.name}`;
+    if (installingPrereq) return;
+    setInstallingPrereq(key);
+    try {
+      const gate = typeof window !== 'undefined' ? (window as any).gate : null;
+      if (!gate?.call) throw Error('当前环境不支持一键安装');
+      const res = await gate.call('installPrerequisite', {
+        product: pack.id,
+        name: item.name,
+        upgrade,
+      });
+      if (res?.error) {
+        setPrereqResults((prev) => ({
+          ...prev,
+          [key]: { ok: false, output: '', error: String(res.error), postInstallHint: '' },
+        }));
+        setOpenLogKeys((prev) => ({ ...prev, [key]: true }));
+        return;
+      }
+      const data = res?.data ?? res;
+      const resultOk = Boolean(data?.ok);
+      const output = typeof data?.output === 'string' ? data.output : '';
+      const error = typeof data?.error === 'string' ? data.error : '';
+      const postInstallHint =
+        typeof data?.item?.postInstallHint === 'string'
+          ? data.item.postInstallHint
+          : typeof item.postInstallHint === 'string'
+            ? item.postInstallHint
+            : '';
+      setPrereqResults((prev) => ({
+        ...prev,
+        [key]: { ok: resultOk, output, error, postInstallHint },
+      }));
+      if (!resultOk && (output || error)) {
+        setOpenLogKeys((prev) => ({ ...prev, [key]: true }));
+      }
+      await runPrereqCheck();
+      if (resultOk) {
+        if (onRefreshModels) await onRefreshModels();
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(
+            new CustomEvent('prismgate:prerequisites-updated', {
+              detail: { product: pack.id, name: item.name, upgrade },
+            }),
+          );
+        }
+      }
+    } catch (e: any) {
+      setPrereqResults((prev) => ({
+        ...prev,
+        [key]: { ok: false, output: '', error: e?.message || '操作失败', postInstallHint: '' },
+      }));
+      setOpenLogKeys((prev) => ({ ...prev, [key]: true }));
+    } finally {
+      setInstallingPrereq('');
+    }
+  };
+
   useEffect(() => {
     setPrereqs([]);
+    setPrereqResults({});
+    setOpenLogKeys({});
+    setInstallingPrereq('');
     if (hasPrereqs && onCheckPrerequisites) runPrereqCheck();
   }, [target?.id, hasPrereqs]);
 
@@ -387,38 +461,116 @@ export function PluginAboutView({
             </Button>
           </div>
           <div className="space-y-2">
-            {(prereqs.length ? prereqs : pack.prerequisites).map((item: any, idx: number) => (
-              <div
-                key={`${item.kind}-${item.name}-${idx}`}
-                className="r split wrap gap-2 rounded-control border border-edge bg-base/45 px-3 py-2"
-              >
-                <div className="min-w-0">
-                  <div className="r gap-2">
-                    <b className="text-xs text-ink">{item.label || item.name}</b>
-                    <Tag>{item.kind === 'cli' ? 'CLI' : '环境变量'}</Tag>
-                    {item.optional && <Tag>可选</Tag>}
+            {(prereqs.length ? prereqs : pack.prerequisites).map((item: any, idx: number) => {
+              const itemKey = `${item.kind}-${item.name}`;
+              const probed = 'ok' in item;
+              const isBusy = installingPrereq === itemKey;
+              const otherBusy = Boolean(installingPrereq) && !isBusy;
+              const actionResult = prereqResults[itemKey];
+              const canInstall = Boolean(item.canInstall ?? item.install);
+              const installedVersion = formatVersion(item.installedVersion);
+              const latestVersion = formatVersion(item.latestVersion);
+              const showUpdate = Boolean(probed && item.ok && item.hasUpdate && latestVersion);
+              const logOpen = Boolean(openLogKeys[itemKey]);
+              const hintAfterInstall = actionResult?.postInstallHint || '';
+              return (
+                <div
+                  key={`${itemKey}-${idx}`}
+                  className="rounded-control border border-edge bg-base/45 px-3 py-2 space-y-2"
+                >
+                  <div className="r split wrap gap-2">
+                    <div className="min-w-0">
+                      <div className="r wrap gap-2">
+                        <b className="text-xs text-ink">{item.label || item.name}</b>
+                        <Tag>{item.kind === 'cli' ? 'CLI' : '环境变量'}</Tag>
+                        {item.optional && <Tag>可选</Tag>}
+                        {probed && item.ok && installedVersion && <Tag accent>{installedVersion}</Tag>}
+                      </div>
+                      {item.hint && <div className="text-[11px] text-soft mt-0.5">{item.hint}</div>}
+                    </div>
+                    <div className="r wrap gap-2 shrink-0">
+                      {probed && !item.ok && canInstall && (
+                        <Button
+                          size="sm"
+                          variant="primary"
+                          loading={isBusy}
+                          disabled={otherBusy}
+                          onClick={() => handleInstallPrereq(item, false)}
+                        >
+                          一键安装
+                        </Button>
+                      )}
+                      {showUpdate && canInstall && (
+                        <Button
+                          size="sm"
+                          variant="primary"
+                          loading={isBusy}
+                          disabled={otherBusy}
+                          onClick={() => handleInstallPrereq(item, true)}
+                        >
+                          更新至 {latestVersion}
+                        </Button>
+                      )}
+                      {item.command && (
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          disabled={isBusy}
+                          onClick={() => onCopy(item.command, '安装命令已复制')}
+                        >
+                          复制命令
+                        </Button>
+                      )}
+                      {probed ? (
+                        <Badge
+                          tone={item.ok ? 'success' : item.optional ? 'neutral' : 'warn'}
+                          value={item.ok ? '已就绪' : item.optional ? '未配置' : '缺失'}
+                        />
+                      ) : (
+                        <Tag>{checkingPrereqs ? '检测中' : '检测失败'}</Tag>
+                      )}
+                    </div>
                   </div>
-                  {item.hint && <div className="text-[11px] text-soft mt-0.5">{item.hint}</div>}
-                </div>
-                <div className="r gap-2 shrink-0">
-                  {item.command && (
-                    <Button size="sm" variant="ghost" onClick={() => onCopy(item.command, '安装命令已复制')}>
-                      复制命令
-                    </Button>
+                  {hintAfterInstall && (
+                    <div className="rounded border border-positive/25 bg-positive/10 px-2.5 py-1.5 text-[11px] text-ink/90">
+                      {hintAfterInstall}
+                    </div>
                   )}
-                  {'ok' in item ? (
-                    <Badge good={item.ok} value={item.ok ? '已就绪' : item.optional ? '未配置' : '缺失'} />
-                  ) : (
-                    <Tag>{checkingPrereqs ? '检测中' : '检测失败'}</Tag>
+                  {actionResult && (actionResult.output || actionResult.error) && (
+                    <div className="space-y-1">
+                      <div className="r gap-2">
+                        <span
+                          className={
+                            actionResult.ok ? 'text-[11px] text-positive' : 'text-[11px] text-danger'
+                          }
+                        >
+                          {actionResult.ok ? '操作已完成' : actionResult.error || '操作未成功'}
+                        </span>
+                        <button
+                          type="button"
+                          className="text-[11px] text-muted hover:text-ink transition-colors"
+                          onClick={() =>
+                            setOpenLogKeys((prev) => ({ ...prev, [itemKey]: !prev[itemKey] }))
+                          }
+                        >
+                          {logOpen ? '收起日志 ▲' : '查看日志摘要 ▼'}
+                        </button>
+                      </div>
+                      {logOpen && (
+                        <pre className="max-h-48 overflow-auto rounded border border-edge bg-base/80 p-2 text-[11px] font-mono text-soft whitespace-pre-wrap break-all">
+                          {actionResult.output || actionResult.error}
+                        </pre>
+                      )}
+                    </div>
                   )}
                 </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
         </Panel>
       )}
 
-      {/* 插件动态交互指引（如 Colab A100 Notebook / 本地脚本定位） */}
+      {/* 插件动态交互指引（如云端计算 Notebook / 本地脚本定位） */}
       {guides.map((g: any) => (
         <Panel key={g.id}>
           <div className="text-sm font-medium text-ink">{g.title}</div>

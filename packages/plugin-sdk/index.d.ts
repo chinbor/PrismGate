@@ -9,6 +9,16 @@ export interface PluginPermissions {
   filesystem?: 'none' | 'plugin-data' | 'host';
 }
 
+export interface PluginPrerequisiteInstall {
+  manager: 'pip' | 'npm' | 'uv';
+  package: string;
+}
+
+export interface PluginPrerequisiteRegistry {
+  type: 'pypi' | 'npm';
+  package: string;
+}
+
 export interface PluginPrerequisite {
   kind: 'cli' | 'env';
   name: string;
@@ -16,6 +26,10 @@ export interface PluginPrerequisite {
   hint?: string;
   command?: string;
   optional?: boolean;
+  versionArgs?: string[];
+  install?: PluginPrerequisiteInstall;
+  registry?: PluginPrerequisiteRegistry;
+  postInstallHint?: string;
 }
 
 export interface PluginUsage {

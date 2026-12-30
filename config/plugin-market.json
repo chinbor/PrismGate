@@ -160,7 +160,7 @@
     {
       "id": "colab",
       "name": "Google Colab",
-      "version": "1.0.1",
+      "version": "1.0.2",
       "packageName": "prismgate-plugin-colab",
       "family": "Google",
       "summary": "用 Google Colab 的远程 CPU / T4 / A100 算力运行开源音视频与图像配方，实时查看计算单元余额与在途实例。",
@@ -192,16 +192,29 @@
           "name": "colab",
           "label": "Google Colab CLI",
           "hint": "远端执行 CPU / T4 配方前需在本机安装并登录 google-colab-cli。",
-          "command": "pip install google-colab-cli"
+          "command": "pip install google-colab-cli",
+          "versionArgs": [
+            "--version"
+          ],
+          "install": {
+            "manager": "pip",
+            "package": "google-colab-cli"
+          },
+          "registry": {
+            "type": "pypi",
+            "package": "google-colab-cli"
+          },
+          "postInstallHint": "安装完成后请在终端运行 colab auth login（或在本插件账号页绑定配置），随后即可在「模型能力」中直接试运行配方。"
         }
       ],
       "author": "prismgate-dev",
       "repository": "https://github.com/prismgate-dev/prismgate-plugin-colab",
       "kind": "git",
-      "spec": "https://github.com/prismgate-dev/prismgate-plugin-colab#9386d05c35af732565a7a800c747f4a99ed416e5",
+      "spec": "https://github.com/prismgate-dev/prismgate-plugin-colab#c99a4d1eefe54a1954f947ca50d02cd83c99f616",
       "tier": "verified",
-      "commit": "9386d05c35af732565a7a800c747f4a99ed416e5",
+      "commit": "c99a4d1eefe54a1954f947ca50d02cd83c99f616",
       "icon": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA0OCA0OCIgZmlsbD0ibm9uZSI+CiAgPHBhdGggc3Ryb2tlPSIjZjlhYjAwIiBzdHJva2Utd2lkdGg9IjUiIHN0cm9rZS1saW5lY2FwPSJyb3VuZCIgZD0iTTIyIDE3YTggOCAwIDEgMCAwIDE0Ii8+CiAgPHBhdGggc3Ryb2tlPSIjZTg3MTBhIiBzdHJva2Utd2lkdGg9IjUiIHN0cm9rZS1saW5lY2FwPSJyb3VuZCIgZD0iTTI2IDE3YTggOCAwIDEgMSAwIDE0Ii8+CiAgPHBhdGggc3Ryb2tlPSIjZjlhYjAwIiBzdHJva2Utd2lkdGg9IjUiIHN0cm9rZS1saW5lY2FwPSJyb3VuZCIgZD0iTTIwIDE3bDggMTQiLz4KICA8cGF0aCBzdHJva2U9IiNlODcxMGEiIHN0cm9rZS13aWR0aD0iNSIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIiBkPSJNMjggMTdsLTggMTQiLz4KPC9zdmc+",
+      "recentChangelog": "## [1.0.2] - 2026-12-31\n\n### 新增\n- 为 `prerequisites` 中的 `colab` CLI 补充 PrismGate 通用声明式安装与版本更新字段（`versionArgs`、`install`、`registry`、`postInstallHint`），支持在插件详情页一键安装或升级 `google-colab-cli`。\n\n### 优化\n- `resolveColabCli` 新增 Windows 常见 Python 用户目录自动发现（`%LOCALAPPDATA%\\Programs\\Python\\Python*\\Scripts\\colab.exe`、`%APPDATA%\\Python\\Python*\\Scripts\\colab.exe`）及 `where colab` / `which colab` 系统路径探测。\n- 检测到本机已安装 `colab` CLI 且存在已启用账号或已绑定配置时，CPU / T4 CLI 配方模型不再因缺少私有配置文件而被死锁为离线状态，支持在「模型能力」中直接试运行。\n- 当本机 CLI 尚未完成 `colab auth login` 授权或缺少独立配置文件时，`executeColabRecipe` 返回清晰可操作的中文错误提示，避免静默卡死，同时保留账号隔离锁与超时自动释放租约机制。\n\n## [1.0.1] - 2026-12-30\n\n- 补充 `permissions` 权限声明与 `colab` CLI 环境自检 `prerequisites`。\n- 新增插件内置矢量图标 `icon.svg`。",
       "codePlugin": true
     }
   ],

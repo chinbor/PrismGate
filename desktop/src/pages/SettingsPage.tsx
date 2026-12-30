@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { Badge, Button, Panel, Select, Spinner, ThemeToggle, type ThemeMode } from '../components.js';
+import type { AppUpdateInfo } from '../modals/AppUpdateModal.js';
 
 export type DesktopSettings = {
   refresh: number;
@@ -80,6 +81,10 @@ export type SettingsPageProps = {
   cacheStats: CacheStats | null;
   cacheBusy: boolean;
   storage?: StorageManagerControls;
+  appUpdate?: AppUpdateInfo | null;
+  appUpdateChecking?: boolean;
+  onCheckAppUpdate?: () => void;
+  onOpenAppUpdate?: () => void;
   onChangeTheme: (mode: ThemeMode) => void;
   onChangeSettings: (next: {
     refresh: number;
@@ -176,6 +181,10 @@ export function SettingsPage({
   cacheStats,
   cacheBusy,
   storage,
+  appUpdate,
+  appUpdateChecking,
+  onCheckAppUpdate,
+  onOpenAppUpdate,
   onChangeTheme,
   onChangeSettings,
   onCreateBackup,
@@ -265,6 +274,78 @@ export function SettingsPage({
               </Select>
             </Panel>
           )}
+          {section === 'general' && (onCheckAppUpdate || appUpdate) && (() => {
+            const isChecking = Boolean(appUpdateChecking) || appUpdate?.status === 'checking';
+            const isDownloading = appUpdate?.status === 'downloading' || appUpdate?.status === 'verifying';
+            const isReady = appUpdate?.status === 'ready';
+            const hasUpdate = Boolean(appUpdate?.hasUpdate);
+            const badgeTone: 'success' | 'warn' | 'danger' | 'neutral' =
+              appUpdate?.status === 'error'
+                ? 'danger'
+                : isReady
+                  ? 'success'
+                  : hasUpdate || isDownloading
+                    ? 'warn'
+                    : appUpdate?.status === 'up-to-date'
+                      ? 'success'
+                      : 'neutral';
+            const badgeText =
+              appUpdate?.status === 'error'
+                ? '检查失败'
+                : isReady
+                  ? '已就绪'
+                  : appUpdate?.status === 'downloading'
+                    ? `下载中 ${appUpdate.percent}%`
+                    : appUpdate?.status === 'verifying'
+                      ? '校验中'
+                      : hasUpdate
+                        ? `发现新版本 v${appUpdate?.latestVersion}`
+                        : appUpdate?.status === 'up-to-date'
+                          ? '已是最新'
+                          : isChecking
+                            ? '检查中'
+                            : '未检查';
+            return (
+              <Panel>
+                <div className="r split wrap gap-3">
+                  <div className="min-w-0">
+                    <div className="r gap-2 mb-1">
+                      <div className="panel-title">应用版本与更新</div>
+                      <Badge tone={badgeTone} value={badgeText} />
+                    </div>
+                    <small className="block">
+                      当前客户端版本：<code className="font-mono text-ink">v{appUpdate?.currentVersion || '0.1.0'}</code>
+                      {appUpdate?.latestVersion && hasUpdate && (
+                        <>
+                          {' '}· 最新版本：<code className="font-mono text-accent-bright">v{appUpdate.latestVersion}</code>
+                        </>
+                      )}
+                      {appUpdate?.error && (
+                        <span className="block text-danger mt-1">{appUpdate.error}</span>
+                      )}
+                    </small>
+                  </div>
+                  <div className="r gap-2 shrink-0">
+                    {onCheckAppUpdate && (
+                      <Button
+                        size="sm"
+                        loading={isChecking}
+                        disabled={loading || isChecking || isDownloading}
+                        onClick={onCheckAppUpdate}
+                      >
+                        检查更新
+                      </Button>
+                    )}
+                    {hasUpdate && onOpenAppUpdate && (
+                      <Button size="sm" variant="primary" onClick={onOpenAppUpdate}>
+                        {isReady ? '查看并重启更新' : '查看并更新'}
+                      </Button>
+                    )}
+                  </div>
+                </div>
+              </Panel>
+            );
+          })()}
           {section === 'runtime' && (
             <Panel>
               <div className="panel-title mb-1">后台与启动</div>

@@ -26,7 +26,7 @@ include('config/plugin-examples/flow-video', 'package.json prism-plugin.json');
 include('packages/gateway', 'package.json README.md');
 include(
   'packages/gateway/src',
-  'account-scheduler.ts analytics.ts archive.ts changelog.ts code-bundle.ts code-install.ts executor.ts health.ts local-providers.ts media-preview.ts packages.ts plugin-host.ts plugin-registry.ts routes.ts service.ts storage-manager.ts',
+  'account-scheduler.ts analytics.ts app-updater.ts archive.ts changelog.ts code-bundle.ts code-install.ts executor.ts health.ts local-providers.ts media-preview.ts packages.ts plugin-host.ts plugin-registry.ts prerequisite-manager.ts routes.ts service.ts storage-manager.ts',
 );
 include(
   'desktop',
@@ -42,7 +42,7 @@ include(
 );
 include(
   'desktop/src/modals',
-  'AccountModals.tsx AppModals.tsx InstallPluginModal.tsx ModelTestModal.tsx QuickNavModal.tsx TaskDetailModal.tsx',
+  'AccountModals.tsx AppModals.tsx AppUpdateModal.tsx InstallPluginModal.tsx ModelTestModal.tsx QuickNavModal.tsx TaskDetailModal.tsx',
 );
 include('packages/ui', 'package.json README.md');
 include('packages/ui/src', 'forms.tsx icons.ts index.ts layout.tsx overlay.tsx primitives.tsx theme.css theme.ts');
@@ -52,7 +52,7 @@ include(
 );
 include(
   'tests/unit',
-  'account-benefits.test.mjs account-scheduler.test.mjs changelog-updates.test.mjs community-web.test.mjs flow-colab.test.mjs health-backup-diag.test.mjs media-preview.test.mjs plugin-platform-v2.test.mjs plugin-registry.test.mjs plugin-sdk.test.mjs plugins-protocol.test.mjs storage-manager.test.mjs storage-rpc.test.mjs ui-theme.test.mjs',
+  'account-benefits.test.mjs account-scheduler.test.mjs app-updater.test.mjs changelog-updates.test.mjs community-web.test.mjs flow-colab.test.mjs health-backup-diag.test.mjs media-preview.test.mjs plugin-platform-v2.test.mjs plugin-registry.test.mjs plugin-sdk.test.mjs plugins-protocol.test.mjs prerequisite-manager.test.mjs storage-manager.test.mjs storage-rpc.test.mjs ui-theme.test.mjs',
 );
 include(
   'tests/integration',
