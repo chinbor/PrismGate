@@ -13,10 +13,11 @@ const { build } = desktopRequire('esbuild');
 test('内置插件进程隔离、无损热更新及故障恢复', async (t) => {
   const output = join(desktopDir, 'dist', 'host-test.cjs');
   await build({
-    entryPoints: [join(desktopDir, 'src/plugin-host.ts')],
+    entryPoints: [resolve(root, 'packages/gateway/src/plugin-host.ts')],
     platform: 'node',
     bundle: true,
     packages: 'external',
+    nodePaths: [join(desktopDir, 'node_modules')],
     outfile: output,
   });
   t.after(() => rmSync(output, { force: true }));

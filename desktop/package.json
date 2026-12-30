@@ -8,7 +8,7 @@
     "node": ">=24"
   },
   "scripts": {
-    "lint": "biome lint --config-path .. src ../packages/ui/src ../packages/plugin-sdk",
+    "lint": "biome lint --config-path .. src ../packages/gateway/src ../packages/ui/src ../packages/plugin-sdk",
     "typecheck": "tsc --noEmit",
     "build": "tsc --noEmit && node build.mjs && tailwindcss -i src/theme.css -o dist/view.css --minify",
     "dev": "node dev.mjs",

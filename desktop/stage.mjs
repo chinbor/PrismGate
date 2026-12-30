@@ -64,13 +64,15 @@ for (const file of ['package.json', 'prism-plugin.json'])
 const pluginsDir = resolve(desktop, '../plugins');
 const sdk = 'packages/plugin-sdk';
 mkdirSync(join(dest, sdk), { recursive: true });
-for (const f of ['index.mjs', 'instantiate.mjs', 'web-provider.mjs', 'provider.mjs'])
+for (const f of ['index.mjs', 'instantiate.mjs', 'web-provider.mjs', 'provider.mjs', 'validation.mjs'])
   copyFileSync(resolve(desktop, '..', sdk, f), join(dest, sdk, f));
 for (const id of JSON.parse(readFileSync(resolve(desktop, '../config/preinstalled.json'), 'utf8'))) {
   if (!existsSync(join(pluginsDir, id, 'prism-plugin.json'))) continue;
   mkdirSync(join(dest, 'plugins', id), { recursive: true });
   for (const file of ['index.mjs', 'prism-plugin.json', 'package.json'])
     copyFileSync(join(pluginsDir, id, file), join(dest, 'plugins', id, file));
+  if (existsSync(join(pluginsDir, id, 'icon.svg')))
+    copyFileSync(join(pluginsDir, id, 'icon.svg'), join(dest, 'plugins', id, 'icon.svg'));
 }
 mkdirSync(join(dest, 'notebooks'), { recursive: true });
 copyFileSync(

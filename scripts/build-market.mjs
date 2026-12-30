@@ -1,5 +1,5 @@
-import { readBundle, isCodeManifest, safeFile, safeSvgDataUrl, validatePermissions, validatePrerequisites } from '../desktop/src/code-bundle.ts';
-import { extractChangelogRange } from '../desktop/src/changelog.ts';
+import { readBundle, isCodeManifest, safeFile, safeSvgDataUrl, validatePermissions, validatePrerequisites } from '../packages/gateway/src/code-bundle.ts';
+import { extractChangelogRange } from '../packages/gateway/src/changelog.ts';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';

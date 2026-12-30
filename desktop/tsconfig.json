@@ -17,9 +17,14 @@
       "react-dom/*": ["./node_modules/@types/react-dom/*"],
       "react/jsx-runtime": ["./node_modules/@types/react/jsx-runtime.d.ts"],
       "react/jsx-dev-runtime": ["./node_modules/@types/react/jsx-dev-runtime.d.ts"],
+      "fastify": ["./node_modules/fastify/fastify.d.ts"],
+      "fastify/*": ["./node_modules/fastify/*"],
+      "tar": ["./node_modules/tar/dist/esm/index.d.ts"],
+      "tar/*": ["./node_modules/tar/*"],
+      "@prismgate/gateway/*": ["../packages/gateway/src/*"],
       "@prismgate/ui": ["../packages/ui/src/index.ts"],
       "@prismgate/ui/*": ["../packages/ui/src/*"]
     }
   },
-  "include": ["src", "../packages/ui/src"]
+  "include": ["src", "../packages/gateway/src", "../packages/ui/src"]
 }

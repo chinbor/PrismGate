@@ -9,7 +9,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { setTimeout as wait } from 'node:timers/promises';
 import { Readable } from 'node:stream';
 import test from 'node:test';
-import { fetchMediaPreview, sessionCookies } from '../../desktop/src/media-preview.ts';
+import { fetchMediaPreview, sessionCookies } from '../../packages/gateway/src/media-preview.ts';
 
 const url = 'https://media.example/sample.png';
 const denied = { error: '媒体地址不可访问或下载失败' };

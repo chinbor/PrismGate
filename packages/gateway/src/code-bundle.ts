@@ -1,5 +1,5 @@
 // @ts-expect-error ESM single-source validation module without a sibling .d.mts declaration
-import * as sdkValidation from '../../packages/plugin-sdk/validation.mjs';
+import * as sdkValidation from '../../plugin-sdk/validation.mjs';
 
 export type PluginPermissions = {
   network?: string[];

@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
-import { createStorageManager } from '../../desktop/src/storage-manager.ts';
+import { createStorageManager } from '../../packages/gateway/src/storage-manager.ts';
 
 const DAY = 86_400_000;
 const now = Date.parse('2026-12-30T00:00:00Z');

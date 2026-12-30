@@ -3,7 +3,7 @@ import { createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypt
 import { readFileSync, existsSync, writeFileSync, renameSync, unlinkSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { join } from 'node:path';
-import { AccountScheduler } from './account-scheduler.js';
+import { AccountScheduler } from '../../packages/gateway/src/account-scheduler.js';
 
 function safeEqual(a: string, b: string) {
   const ab = Buffer.from(a, 'utf8');
