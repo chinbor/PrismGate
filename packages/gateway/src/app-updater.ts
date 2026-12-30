@@ -1,12 +1,15 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { compareSemver } from './changelog.js';
+import { compareSemver, extractChangelogRange } from './changelog.js';
 
 export const DEFAULT_RELEASE_API_URL = 'https://api.github.com/repos/prismgate-dev/PrismGate/releases/latest';
+const DEFAULT_RELEASE_REPO = 'prismgate-dev/PrismGate';
 const DEFAULT_RELEASE_PAGE_URL = 'https://github.com/prismgate-dev/PrismGate/releases';
 const DEFAULT_CHECK_TIMEOUT_MS = 8000;
+const ENRICH_NOTES_TIMEOUT_MS = 6000;
 const DEFAULT_DOWNLOAD_TIMEOUT_MS = 180000;
+const MAX_COMPARE_COMMITS = 30;
 const ALLOWED_DOWNLOAD_HOSTS = new Set([
   'github.com',
   'objects.githubusercontent.com',
@@ -14,6 +17,9 @@ const ALLOWED_DOWNLOAD_HOSTS = new Set([
 ]);
 const ALLOWED_API_HOSTS = new Set(['api.github.com', 'github.com']);
 const SHA256_HEX_RE = /^[a-f0-9]{64}$/i;
+const FULL_CHANGELOG_LINE_RE = /^\*{0,2}\s*Full\s+Changelog\s*\*{0,2}\s*:?\s*(https?:\/\/\S+)?\s*$/i;
+const COMPARE_URL_RE = /https?:\/\/github\.com\/([\w-]+)\/([\w.-]+)\/compare\/([^\s)\]>]+?)\.\.\.([^\s)\]>]+)/i;
+const API_REPO_RE = /^\/repos\/([\w-]+\/[\w.-]+)\//i;
 
 export type AppUpdateStatus =
   | 'idle'
@@ -187,6 +193,197 @@ function sanitizePathSegment(raw: string, fallback: string): string {
   return cleaned;
 }
 
+function escapeRegExp(raw: string): string {
+  return raw.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+export function cleanReleaseBody(raw: string): string {
+  if (typeof raw !== 'string') return '';
+  return raw
+    .replace(/\r\n/g, '\n')
+    .replace(/<!--[\s\S]*?-->/g, '')
+    .replace(/[ \t]+\n/g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
+export function hasSubstantiveNotes(cleaned: string): boolean {
+  const normalized = cleanReleaseBody(cleaned);
+  if (!normalized) return false;
+  const lines = normalized
+    .split('\n')
+    .map((line) => line.trim())
+    .filter((line) => Boolean(line) && !FULL_CHANGELOG_LINE_RE.test(line));
+  if (!lines.length) return false;
+  return lines.some((line) => {
+    if (/^[-*+]\s+\S/.test(line)) return true;
+    if (/^#{1,6}\s+\S/.test(line)) return true;
+    if (/^[-*_=\s]+$/.test(line)) return false;
+    return /[\p{L}\p{N}]/u.test(line);
+  });
+}
+
+function resolveTargetRepo(apiUrl: string): string {
+  try {
+    const parsed = new URL(apiUrl);
+    const match = API_REPO_RE.exec(parsed.pathname);
+    if (match?.[1]) return match[1];
+  } catch {}
+  return DEFAULT_RELEASE_REPO;
+}
+
+function extractCompareRef(text: string): { base: string; head: string; fullChangelogLine: string } | null {
+  const lines = text.replace(/\r\n/g, '\n').split('\n');
+  let fullChangelogLine = '';
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (FULL_CHANGELOG_LINE_RE.test(trimmed)) {
+      fullChangelogLine = trimmed;
+      break;
+    }
+  }
+  const match = COMPARE_URL_RE.exec(text);
+  if (!match) return null;
+  const base = match[3].trim();
+  const head = match[4].trim();
+  if (!base || !head || base === head) return null;
+  return {
+    base,
+    head,
+    fullChangelogLine: fullChangelogLine || `**Full Changelog**: ${match[0]}`,
+  };
+}
+
+function formatCompareCommitsMarkdown(commits: Array<{ sha: string; message: string }>): string {
+  if (!commits.length) return '';
+  const groups: Record<'feat' | 'fix' | 'refactor' | 'other', string[]> = {
+    feat: [],
+    fix: [],
+    refactor: [],
+    other: [],
+  };
+
+  for (const item of commits) {
+    const msg = item.message.trim();
+    if (!msg) continue;
+    const shortSha = item.sha.slice(0, 7);
+    const bullet = shortSha ? `- ${msg} (\`${shortSha}\`)` : `- ${msg}`;
+    if (/^feat(?:\([^)]*\))?!?:\s*/i.test(msg)) groups.feat.push(bullet);
+    else if (/^fix(?:\([^)]*\))?!?:\s*/i.test(msg)) groups.fix.push(bullet);
+    else if (/^refactor(?:\([^)]*\))?!?:\s*/i.test(msg)) groups.refactor.push(bullet);
+    else groups.other.push(bullet);
+  }
+
+  const sections: string[] = [];
+  if (groups.feat.length) sections.push(`### 新功能\n${groups.feat.join('\n')}`);
+  if (groups.fix.length) sections.push(`### 修复\n${groups.fix.join('\n')}`);
+  if (groups.refactor.length) sections.push(`### 重构与优化\n${groups.refactor.join('\n')}`);
+  if (groups.other.length) sections.push(`### 其他变更\n${groups.other.join('\n')}`);
+  return sections.join('\n\n').trim();
+}
+
+async function fetchCompareMarkdown(
+  repo: string,
+  base: string,
+  head: string,
+  fetchImpl: typeof fetch,
+  deadline: number,
+): Promise<string> {
+  const remaining = deadline - Date.now();
+  if (remaining <= 100) return '';
+  const url = `https://api.github.com/repos/${repo}/compare/${encodeURIComponent(base)}...${encodeURIComponent(head)}`;
+  try {
+    const res = await fetchImpl(url, {
+      signal: AbortSignal.timeout(remaining),
+      headers: {
+        accept: 'application/vnd.github+json',
+        'user-agent': 'PrismGate',
+      },
+    });
+    if (!res.ok) return '';
+    const data: any = await res.json();
+    if (!Array.isArray(data?.commits) || !data.commits.length) return '';
+    const commits = data.commits
+      .slice(0, MAX_COMPARE_COMMITS)
+      .map((item: any) => ({
+        sha: typeof item?.sha === 'string' ? item.sha.trim().slice(0, 40) : '',
+        message:
+          typeof item?.commit?.message === 'string'
+            ? item.commit.message.split(/\r?\n/)[0].trim().slice(0, 200)
+            : '',
+      }))
+      .filter((c: { sha: string; message: string }) => Boolean(c.message) && !/^Merge\s+(pull request|branch)\b/i.test(c.message));
+    return formatCompareCommitsMarkdown(commits);
+  } catch {
+    return '';
+  }
+}
+
+async function fetchChangelogSection(
+  repo: string,
+  tagName: string,
+  latestVersion: string,
+  prevVersion: string | undefined,
+  fetchImpl: typeof fetch,
+  deadline: number,
+): Promise<string> {
+  const remaining = deadline - Date.now();
+  if (remaining <= 100 || !tagName || !latestVersion) return '';
+  const url = `https://raw.githubusercontent.com/${repo}/${encodeURIComponent(tagName)}/CHANGELOG.md`;
+  try {
+    const res = await fetchImpl(url, {
+      signal: AbortSignal.timeout(remaining),
+      headers: { 'user-agent': 'PrismGate' },
+    });
+    if (!res.ok) return '';
+    const markdown = await res.text();
+    if (!markdown.trim()) return '';
+    const versionHeadingRe = new RegExp(`^##\\s+\\[?v?${escapeRegExp(latestVersion)}(?![0-9A-Za-z.-])`, 'im');
+    if (!versionHeadingRe.test(markdown)) return '';
+    const extracted = extractChangelogRange(markdown, prevVersion, latestVersion);
+    if (!extracted || !versionHeadingRe.test(extracted)) return '';
+    return extracted.trim();
+  } catch {
+    return '';
+  }
+}
+
+async function enrichReleaseNotes(opts: {
+  cleaned: string;
+  apiUrl: string;
+  tagName: string;
+  latestVersion: string;
+  currentVersion: string;
+  fetchImpl: typeof fetch;
+}): Promise<string> {
+  const deadline = Date.now() + ENRICH_NOTES_TIMEOUT_MS;
+  const repo = resolveTargetRepo(opts.apiUrl);
+  const compareRef = extractCompareRef(opts.cleaned);
+  const baseTag = compareRef?.base || (opts.currentVersion && opts.currentVersion !== opts.latestVersion ? `v${opts.currentVersion}` : '');
+  const headTag = compareRef?.head || opts.tagName;
+  const prevVersion = compareRef?.base ? normalizeVersion(compareRef.base) : opts.currentVersion;
+
+  const [changelogRes, compareRes] = await Promise.allSettled([
+    fetchChangelogSection(repo, opts.tagName, opts.latestVersion, prevVersion || undefined, opts.fetchImpl, deadline),
+    baseTag && headTag && baseTag !== headTag
+      ? fetchCompareMarkdown(repo, baseTag, headTag, opts.fetchImpl, deadline)
+      : Promise.resolve(''),
+  ]);
+
+  const changelogSection = changelogRes.status === 'fulfilled' ? changelogRes.value : '';
+  const compareMarkdown = compareRes.status === 'fulfilled' ? compareRes.value : '';
+
+  const parts: string[] = [];
+  if (changelogSection) parts.push(changelogSection);
+  if (compareMarkdown) parts.push(compareMarkdown);
+  if (!parts.length) return opts.cleaned;
+
+  if (compareRef?.fullChangelogLine) {
+    parts.push(compareRef.fullChangelogLine);
+  }
+  return parts.join('\n\n').trim();
+}
+
 export async function checkForAppUpdate(opts: AppUpdateCheckOptions = {}): Promise<AppUpdateCheckResult> {
   const currentVersion = getAppVersion({ currentVersion: opts.currentVersion, baseDir: opts.baseDir });
   const apiUrl = (opts.apiUrl || process.env.PRISMGATE_RELEASE_API_URL || DEFAULT_RELEASE_API_URL).trim();
@@ -248,6 +445,18 @@ export async function checkForAppUpdate(opts: AppUpdateCheckOptions = {}): Promi
   }
 
   const hasUpdate = compareSemver(latestVersion, currentVersion) > 0;
+  const cleanedNotes = cleanReleaseBody(typeof release?.body === 'string' ? release.body : '');
+  let releaseNotes = cleanedNotes;
+  if (!hasSubstantiveNotes(cleanedNotes)) {
+    releaseNotes = await enrichReleaseNotes({
+      cleaned: cleanedNotes,
+      apiUrl,
+      tagName,
+      latestVersion,
+      currentVersion,
+      fetchImpl,
+    });
+  }
 
   return {
     currentVersion,
@@ -255,7 +464,7 @@ export async function checkForAppUpdate(opts: AppUpdateCheckOptions = {}): Promi
     hasUpdate,
     releaseName: typeof release?.name === 'string' && release.name.trim() ? release.name.trim() : `v${latestVersion}`,
     releaseUrl: sanitizeReleaseUrl(release?.html_url, allowLocalHttp),
-    releaseNotes: typeof release?.body === 'string' ? release.body.trim() : '',
+    releaseNotes,
     publishedAt: typeof release?.published_at === 'string' ? release.published_at.trim() : '',
     assetName,
     assetUrl,

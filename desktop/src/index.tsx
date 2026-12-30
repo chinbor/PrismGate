@@ -37,6 +37,7 @@ import { PluginAboutView } from './pages/PluginAboutView.js';
 import { PluginsPage, findCommunityUpdate } from './pages/PluginsPage.js';
 import { AppModals } from './modals/AppModals.js';
 import { AppUpdateModal, type AppUpdateInfo } from './modals/AppUpdateModal.js';
+import { defaultPromptForModel, type ModelTestInfo } from './modals/ModelTestModal.js';
 declare global {
   interface Window {
     gate: {
@@ -729,8 +730,21 @@ function App() {
       M('任务与作品详情');
     });
   }
-  function openModelTest(modelId: string) {
-    I({ model: modelId });
+  function openModelTest(modelItem: any) {
+    const meta: ModelTestInfo =
+      typeof modelItem === 'string'
+        ? { model: modelItem }
+        : {
+            model: String(modelItem?.id || modelItem?.model || ''),
+            title: typeof modelItem?.title === 'string' ? modelItem.title : undefined,
+            category: typeof modelItem?.category === 'string' ? modelItem.category : undefined,
+            input: typeof modelItem?.input === 'string' ? modelItem.input : undefined,
+            computeTier: typeof modelItem?.computeTier === 'string' ? modelItem.computeTier : undefined,
+            samplePrompt: typeof modelItem?.samplePrompt === 'string' ? modelItem.samplePrompt : undefined,
+            testMediaHint: typeof modelItem?.testMediaHint === 'string' ? modelItem.testMediaHint : undefined,
+          };
+    I(meta);
+    setTestPrompt(defaultPromptForModel(meta));
     setTestResult(null);
     M('模型在线试运行');
   }

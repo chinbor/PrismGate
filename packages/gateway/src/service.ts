@@ -454,7 +454,10 @@ async function dispatch(action: string, a: any): Promise<any> {
       const candidate = available.find(
         (m: any) =>
           m.id === a.model &&
-          (!m.offline || m.canTestWhenOffline === true || m.computePlan?.cliBinaryFound === true),
+          (!m.offline ||
+            (!m.notebookUrl &&
+              m.computePlan?.action !== 'open_notebook' &&
+              (m.canTestWhenOffline === true || m.computePlan?.cliBinaryFound === true))),
       );
       if (!candidate) throw Error('该模型当前无法试运行');
       const kind =
@@ -465,7 +468,9 @@ async function dispatch(action: string, a: any): Promise<any> {
           ['audio', 'audio'],
           ['speech', 'speech'],
         ]).get(candidate.category) || 'chat';
-      const prompt = String(a.prompt || '').trim();
+      const samplePrompt =
+        typeof candidate.samplePrompt === 'string' ? candidate.samplePrompt.trim() : '';
+      const prompt = String(a.prompt || '').trim() || samplePrompt;
       if (!prompt) throw Error('请输入测试提示词');
       const input =
         kind === 'chat'
@@ -481,7 +486,17 @@ async function dispatch(action: string, a: any): Promise<any> {
         port: apiPort,
         kind,
         external: !!httpExt,
-        body: { ...input, model: a.product + '/' + candidate.id },
+        body: {
+          ...input,
+          model: a.product + '/' + candidate.id,
+          testMode: true,
+          ...(typeof candidate.category === 'string' && candidate.category.trim()
+            ? { modelCategory: candidate.category.trim() }
+            : {}),
+          ...(typeof candidate.input === 'string' && candidate.input.trim()
+            ? { modelInput: candidate.input.trim() }
+            : {}),
+        },
       });
       const body = result.body || {};
       const pending = body.status === 'processing';

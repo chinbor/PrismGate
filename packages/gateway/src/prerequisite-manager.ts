@@ -304,6 +304,65 @@ export type ProbePrerequisitesOptions = {
   detectVersionImpl?: (executable: string, versionArgs?: string[]) => string | null;
 };
 
+function detectPackageManagerVersion(
+  install: PrerequisiteInstallSpec | undefined,
+  findExe: (name: string, extraPaths?: string[]) => string | null,
+  extraPaths?: string[],
+): string | null {
+  if (!install || typeof install.package !== 'string' || !PACKAGE_NAME_RE.test(install.package)) return null;
+  const pkg = install.package;
+  try {
+    if (install.manager === 'pip') {
+      const py = findExe('python', extraPaths) || findExe('python3', extraPaths) || findExe('py', extraPaths);
+      const pipBin = !py ? findExe('pip', extraPaths) || findExe('pip3', extraPaths) : null;
+      if (!py && !pipBin) return null;
+      const file = py || pipBin!;
+      const args = py ? ['-m', 'pip', 'show', pkg] : ['show', pkg];
+      const out = execFileSync(file, args, {
+        shell: false,
+        windowsHide: true,
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'ignore'],
+        timeout: VERSION_TIMEOUT_MS,
+      });
+      const match = /^Version:\s*([^\r\n]+)/im.exec(String(out || ''));
+      return match ? match[1].trim() : null;
+    }
+    if (install.manager === 'npm') {
+      const npmCli = findNpmCliJs();
+      if (npmCli) {
+        const out = execFileSync(process.execPath, [npmCli, 'list', '-g', pkg, '--depth=0', '--json'], {
+          shell: false,
+          windowsHide: true,
+          encoding: 'utf8',
+          stdio: ['ignore', 'pipe', 'ignore'],
+          timeout: VERSION_TIMEOUT_MS,
+        });
+        const parsed = JSON.parse(String(out || '{}'));
+        const ver = parsed?.dependencies?.[pkg]?.version;
+        return typeof ver === 'string' && ver.trim() ? ver.trim() : null;
+      }
+    }
+    if (install.manager === 'uv') {
+      const uv = findExe('uv', extraPaths);
+      if (!uv) return null;
+      const out = execFileSync(uv, ['tool', 'list'], {
+        shell: false,
+        windowsHide: true,
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'ignore'],
+        timeout: VERSION_TIMEOUT_MS,
+      });
+      const escaped = pkg.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const match = new RegExp(`^${escaped}\\s+v?([0-9]+\\.[0-9]+[^\\s]*)`, 'im').exec(String(out || ''));
+      return match ? match[1].trim() : null;
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
 export async function probePrerequisites(
   list: PrerequisiteDecl[],
   opts: ProbePrerequisitesOptions = {},
@@ -324,6 +383,9 @@ export async function probePrerequisites(
         ok = Boolean(executablePath);
         if (executablePath) {
           installedVersion = detectVer(executablePath, item.versionArgs);
+          if (!installedVersion && !opts.detectVersionImpl && item.install) {
+            installedVersion = detectPackageManagerVersion(item.install, findExe, opts.extraPaths);
+          }
         }
       } else if (item.kind === 'env' && typeof item.name === 'string') {
         ok = Boolean(process.env[item.name]?.trim());

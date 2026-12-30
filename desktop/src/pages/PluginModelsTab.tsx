@@ -19,7 +19,7 @@ export type PluginModelsTabProps = {
   renderLogo: (item: any, boxed?: boolean) => React.ReactNode;
   onRefreshModels: () => void;
   onOpenDeployGuide: () => void;
-  onOpenModelTest: (modelId: string) => void;
+  onOpenModelTest: (model: any) => void;
   onOpenRouteCheck: (fullModelId: string) => void;
 };
 
@@ -43,19 +43,29 @@ function modelTierMeta(raw?: unknown): { label: string; className: string } | nu
   }
 }
 
+function isNotebookGuidedModel(model: any): boolean {
+  return Boolean(model?.notebookUrl || model?.computePlan?.action === 'open_notebook');
+}
+
 function offlineReasonMeta(model: any): { label: string; detail: string } {
   const plan = model?.computePlan;
+  if (isNotebookGuidedModel(model)) {
+    return {
+      label: 'Notebook 引导',
+      detail: '该算力规格暂不支持 CLI 自动申请，请查看部署说明并在网页端打开 Notebook 手动执行',
+    };
+  }
   if (typeof model?.unavailableReason === 'string' && model.unavailableReason.trim()) {
     const text = model.unavailableReason.trim();
     if (plan?.cliBinaryFound === false) return { label: '需安装 CLI', detail: text };
     if (plan?.cliBinaryFound === true) return { label: '需绑定账号', detail: text };
-    return { label: model?.notebookUrl ? '需初始化' : '前置未就绪', detail: text };
+    return { label: '前置未就绪', detail: text };
   }
   if (plan) {
     if (plan.cliBinaryFound === false) {
       return {
         label: '需安装 CLI',
-        detail: '尚未检测到所需 CLI 可执行文件，请在「关于」页完成一键安装',
+        detail: '尚未检测到所需 CLI 可执行文件，请在「使用说明」页完成一键安装',
       };
     }
     if (plan.cliBinaryFound === true && !plan.bound) {
@@ -64,21 +74,9 @@ function offlineReasonMeta(model: any): { label: string; detail: string } {
         detail: '已检测到 CLI，但尚未绑定或登录账号；可点击试运行查看引导提示',
       };
     }
-    if (model?.notebookUrl) {
-      return {
-        label: '需初始化',
-        detail: '运行环境尚未初始化，请先查看部署说明完成准备',
-      };
-    }
     return {
       label: '前置未就绪',
-      detail: '部分运行前置条件尚未完成，请检查插件「关于」页依赖自检',
-    };
-  }
-  if (model?.notebookUrl) {
-    return {
-      label: '需初始化',
-      detail: '运行环境尚未初始化，请先查看部署说明',
+      detail: '部分运行前置条件尚未完成，请检查插件「使用说明」页依赖自检',
     };
   }
   return {
@@ -146,9 +144,12 @@ export function PluginModelsTab({
         const hasTotalCount = typeof x.totalAccountCount === 'number';
         const noEligibleAccount = hasEligibleCount && x.eligibleAccountCount === 0;
         const isUnavailable = isExhausted || noEligibleAccount;
+        const notebookGuided = isNotebookGuidedModel(x);
         const offlineMeta = x.offline ? offlineReasonMeta(x) : null;
         const allowOfflineTest = Boolean(
-          x.offline && (x.canTestWhenOffline === true || x.computePlan?.cliBinaryFound === true),
+          x.offline &&
+            !notebookGuided &&
+            (x.canTestWhenOffline === true || x.computePlan?.cliBinaryFound === true),
         );
         const disabledReason =
           (typeof x.unavailableReason === 'string' && x.unavailableReason.trim()) ||
@@ -218,7 +219,7 @@ export function PluginModelsTab({
                       : undefined
                 }
                 className={!allowOfflineTest && isUnavailable ? 'opacity-50 cursor-not-allowed' : undefined}
-                onClick={() => onOpenModelTest(x.id)}
+                onClick={() => onOpenModelTest(x)}
               >
                 试运行
               </Button>
