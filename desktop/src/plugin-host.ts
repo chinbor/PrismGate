@@ -103,6 +103,7 @@ class PluginProcess {
     if (useSandbox && opts.home) {
       pluginDataDir = path.join(opts.home, 'plugin-data', id);
       fs.mkdirSync(pluginDataDir, { recursive: true });
+      pluginDataDir = fs.realpathSync(pluginDataDir);
     }
     const passEnv: Record<string, string | undefined> = {
       HTTP_PROXY: process.env.HTTP_PROXY,
