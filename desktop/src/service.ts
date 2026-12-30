@@ -16,6 +16,7 @@ import { router, fetchHttpModels, sendAsset } from './routes.js';
 import { localProviders } from './local-providers.js';
 import { PluginHost } from './plugin-host.js';
 import { createCodeInstaller } from './code-install.js';
+import { createPluginRegistry, isOfficialOverridePackage, resolveCatalogView } from './plugin-registry.js';
 import { fetchMediaPreview, mediaMime } from './media-preview.js';
 
 const home = process.env.PRISMGATE_NEXT_HOME || path.resolve(__dirname, '../.runtime');
@@ -100,8 +101,8 @@ const pluginHost = new PluginHost({
   },
 });
 const local = localProviders(home, pluginHost, read, save);
-const { codeDir, prevCodeDir, installCode, rollbackCode } = createCodeInstaller({
-  home, pluginHost, products, saveCodeVersion,
+const { codeDir, prevCodeDir, installCode, rollbackCode, installOfficialOverride, restoreBuiltin } = createCodeInstaller({
+  home, pluginHost, products, saveCodeVersion, saveOverrideVersion,
 });
 for (const [id, record] of Object.entries<any>(read('plugins') || {})) {
   if (!record.enabled || !record.current?.codePlugin || record.current.id !== id) continue;
@@ -109,6 +110,19 @@ for (const [id, record] of Object.entries<any>(read('plugins') || {})) {
     const dir = codeDir(id);
     if (fs.lstatSync(dir).isDirectory()) pluginHost.registerExternal(record.current, dir);
   } catch { console.error('社区插件目录不可用', id); }
+}
+const builtinIds = products.map((p) => p.id);
+async function restorePersistedOverrides() {
+  for (const [id, record] of Object.entries<any>(read('overrides') || {})) {
+    if (record?.enabled === false || !record?.current?.codePlugin || record.current.id !== id) continue;
+    if (!isOfficialOverridePackage(record.current.packageName, id, builtinIds)) continue;
+    try {
+      const dir = codeDir(id);
+      if (fs.lstatSync(dir).isDirectory()) await pluginHost.registerOverride(record.current, dir);
+    } catch {
+      console.error('官方热覆盖目录不可用', id);
+    }
+  }
 }
 
 // 插件切换和清除旧代码生成的模型缓存必须一起提交，保留账号和登录态。
@@ -127,6 +141,28 @@ function saveCodeVersion(id: string, installed: any) {
       save(key, accounts);
     }
     save('plugins', installed);
+    db.exec('COMMIT');
+  } catch (error) {
+    db.exec('ROLLBACK');
+    throw error;
+  }
+}
+
+function saveOverrideVersion(id: string, overrides: any) {
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    const key = 'ext-accounts/' + id;
+    const accounts = read(key);
+    if (Array.isArray(accounts)) {
+      for (const account of accounts) {
+        if (!account || typeof account !== 'object') continue;
+        delete account.cachedModels;
+        delete account.modelsUpdatedAt;
+        delete account.discoveryRevision;
+      }
+      save(key, accounts);
+    }
+    save('overrides', overrides);
     db.exec('COMMIT');
   } catch (error) {
     db.exec('ROLLBACK');
@@ -245,13 +281,14 @@ async function collectStatuses(installed: Record<string, any>) {
 // 串行更新插件表，避免等待子进程退出时覆盖另一笔安装。
 let changes = Promise.resolve();
 function run(action: string, a: any): Promise<any> {
-  if (!['install', 'toggle', 'uninstall', 'rollback'].includes(action)) return dispatch(action, a);
+  if (!['install', 'toggle', 'uninstall', 'rollback', 'restoreBuiltin'].includes(action)) return dispatch(action, a);
   const result = changes.then(() => dispatch(action, a));
   changes = result.then(() => {}, () => {});
   return result;
 }
 async function dispatch(action: string, a: any): Promise<any> {
   const installed = read('plugins') || {};
+  const overrides = read('overrides') || {};
   const settings = {
     refresh: 10,
     start: 1,
@@ -305,19 +342,26 @@ async function dispatch(action: string, a: any): Promise<any> {
       return pluginHost.authorize(a.id, null);
     case 'ping':
       return 'prismgate-service-ipc-v4';
-    case 'catalog':
-      return {
-        products: products.map((p) =>
+    case 'catalog': {
+      const view = resolveCatalogView({
+        builtins: products.map((p) =>
           p.adapter === 'node-stdio' ? { ...p, trusted: !!read('trust/' + p.id) } : p,
         ),
+        installed,
+        overrides,
+      });
+      return {
+        products: view.products,
         hasArchive: !!read('archivePath'),
         groups: routes.groups(),
         apiPort,
-        installed: Object.values(installed),
+        installed: view.installed,
+        overrides: view.overrides,
         settings: { ...settings, proxyUrl: undefined },
         topic: read('topic') || [],
         community: read('community') || [],
       };
+    }
     case 'status':
       return collectStatuses(installed);
     case 'reloadPlugin': {
@@ -499,7 +543,8 @@ async function dispatch(action: string, a: any): Promise<any> {
     case 'checkTopicUpdates':
       return checkGitHubTopicUpdates(Object.values(installed));
     case 'preview': {
-      const current = (id: string) => installed[id]?.current || products.find(p => p.id === id) || null;
+      const registry = createPluginRegistry({ builtins: products, installed, overrides });
+      const current = (id: string) => registry.resolve(id)?.manifest || null;
       const hinted = a.beforeId ? current(a.beforeId) : null;
       const item = await preview(a, hinted);
       if (hinted && hinted.id !== item.id) throw Error('预览插件标识与原插件不一致');
@@ -521,15 +566,22 @@ async function dispatch(action: string, a: any): Promise<any> {
         }
       }
       if (pending.size >= 32) pending.delete(pending.keys().next().value!);
-      pending.set(ticket, { until: Date.now() + 600000, item: { ...manifest, bundleFiles }, before: installed[item.id]?.current || null });
+      const isOverride = Boolean(
+        manifest.officialOverride && isOfficialOverridePackage(manifest.packageName, manifest.id, builtinIds),
+      );
+      const priorRecord = isOverride ? overrides[item.id]?.current || null : installed[item.id]?.current || null;
+      pending.set(ticket, { until: Date.now() + 600000, item: { ...manifest, bundleFiles }, before: priorRecord });
       return { ticket, item: summary, before, sameVersion };
     }
     case 'install': {
       const t = pending.get(a.ticket);
       pending.delete(a.ticket);
       if (!t || t.until < Date.now()) throw Error('请重新预览');
-      const { item: { bundleFiles, ...item }, before } = t,
-        old = installed[item.id];
+      const { item: { bundleFiles, ...item }, before } = t;
+      const isOverride = Boolean(
+        item.officialOverride && isOfficialOverridePackage(item.packageName, item.id, builtinIds),
+      );
+      const old = isOverride ? overrides[item.id] : installed[item.id];
       if (
         JSON.stringify(old?.current || null) !== JSON.stringify(before) ||
         (before && (Boolean(before.codePlugin) !== Boolean(item.codePlugin) || before.adapter !== item.adapter || before.packageName !== item.packageName))
@@ -537,11 +589,18 @@ async function dispatch(action: string, a: any): Promise<any> {
         throw Error('安装冲突，请重新核对');
       if (before?.runtime?.baseUrl !== item.runtime?.baseUrl && httpAccounts(item.id).length)
         throw Error('请先移除旧地址的账号');
-      if (products.some((p) => p.id === item.id)) throw Error('插件标识冲突');
+      if (products.some((p) => p.id === item.id)) {
+        if (!isOverride) throw Error('插件标识冲突');
+        await installOfficialOverride(item, bundleFiles, overrides);
+        return true;
+      }
       if (item.codePlugin) return installCode(item, bundleFiles, installed);
       installed[item.id] = { current: item, previous: before, enabled: old?.enabled ?? true };
       save('plugins', installed);
       return true;
+    }
+    case 'restoreBuiltin': {
+      return restoreBuiltin(String(a.id || ''), overrides);
     }
     case 'toggle':
     case 'uninstall':
@@ -577,9 +636,8 @@ async function dispatch(action: string, a: any): Promise<any> {
       return true;
     }
     case 'checkPrerequisites': {
-      const target =
-        products.find((p) => p.id === a.product) ||
-        (Object.hasOwn(installed, a.product) ? installed[a.product]?.current : null);
+      const registry = createPluginRegistry({ builtins: products, installed, overrides });
+      const target = registry.resolve(a.product)?.manifest ?? null;
       const list = Array.isArray(a.prerequisites) ? a.prerequisites : target?.prerequisites || [];
       return probePrerequisites(validatePrerequisites(list) ?? []);
     }
@@ -816,6 +874,7 @@ async function dispatch(action: string, a: any): Promise<any> {
 }
 
 async function start() {
+  await restorePersistedOverrides();
   if (process.env.PRISMGATE_DEV === '1') pluginHost.watch();
   const api = routes.createApp();
   apiPort = await api.listen({

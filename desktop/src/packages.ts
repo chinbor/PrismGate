@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import { capabilities as allowedCapabilities, codeFiles, isCodeManifest, safeFile, readBundle, safeSvgDataUrl, safeIconDataUrl, validatePermissions, validatePrerequisites } from './code-bundle.js';
 import { diffPermissions, extractChangelogRange, fetchGitHubCompareSummary } from './changelog.js';
+import { isOfficialOverridePackage } from './plugin-registry.js';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { list } from 'tar';
@@ -167,6 +168,7 @@ function parse(p: any, builtin = false) {
       m.protocolVersion === 1,
     '版本不匹配',
   );
+  const officialOverride = !builtin && isOfficialOverridePackage(meta.name, m.id, ids);
   const isCodePlugin = !builtin && isCodeManifest(m);
   const allowedKeys = new Set([
     'id',
@@ -200,7 +202,12 @@ function parse(p: any, builtin = false) {
   const prerequisites = validatePrerequisites(m.prerequisites);
   const isHttpRuntime = !builtin && m.adapter === 'openai-http';
   check(isCodePlugin || isHttpRuntime || (ids.includes(m.adapter) && preinstalled.includes(m.adapter)), '不支持的产品适配器');
-  check(builtin ? m.id === m.adapter : !ids.includes(m.id), '内置产品不可覆盖');
+  if (builtin) {
+    check(m.id === m.adapter, '内置产品不可覆盖');
+  } else if (ids.includes(m.id)) {
+    check(officialOverride, '内置产品不可覆盖');
+    check(isCodePlugin, '官方热覆盖包必须为代码插件');
+  }
   check(
     Array.isArray(m.capabilities) &&
       m.capabilities.length > 0 &&
@@ -218,19 +225,22 @@ function parse(p: any, builtin = false) {
       '不支持的产品能力',
     );
   }
+  const builtinTarget = officialOverride ? products.find((x) => x.id === m.id) : undefined;
   return {
     ...m,
     ...(permissions ? { permissions } : {}),
     ...(prerequisites ? { prerequisites } : {}),
     ...(isCodePlugin && { codePlugin: true, fileList: codeFiles(meta, m) }),
+    ...(officialOverride && { officialOverride: true }),
     ...extractDocsFields(meta, m, p),
     family:
       typeof m.family === 'string' && m.family.trim()
         ? m.family.trim()
-        : isHttpRuntime || isCodePlugin
-          ? '扩展平台'
-          : 'Google',
-    service: typeof m.service === 'string' && m.service.trim() ? m.service.trim() : m.id + '2api',
+        : builtinTarget?.family || (isHttpRuntime || isCodePlugin ? '扩展平台' : 'Google'),
+    service:
+      typeof m.service === 'string' && m.service.trim()
+        ? m.service.trim()
+        : builtinTarget?.service || m.id + '2api',
     accountDriver:
       typeof m.accountDriver === 'string' ? m.accountDriver : isHttpRuntime ? 'api-key' : 'google',
     packageName: meta.name,

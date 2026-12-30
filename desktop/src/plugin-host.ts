@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { createInterface } from 'node:readline';
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash, createHmac, randomUUID } from 'node:crypto';
 import { bundleDigest, safeFile, isCodeManifest } from './code-bundle.js';
 import { products, providerDirs, inspectProvider } from './packages.js';
 import type { AccountScheduler } from './account-scheduler.js';
@@ -15,6 +15,33 @@ type Options = {
   onReload?: (id: string) => void;
 };
 type Job = { resolve: (value: any) => void; reject: (error: Error) => void; timer: NodeJS.Timeout };
+type StreamListener = {
+  onChunk: (data: any) => void;
+  onEnd?: (status?: string, error?: string) => void;
+};
+
+function deriveBridgeToken(masterToken: string, pluginId: string) {
+  const mac = createHmac('sha256', masterToken)
+    .update('prismgate-bridge-v1:' + pluginId)
+    .digest('hex');
+  return `pgp1.${pluginId}.${mac}`;
+}
+
+function readBridgeEnv(home: string | undefined, pluginId: string): Record<string, string> {
+  if (!home) return {};
+  const bridgePath = path.join(home, 'web-bridge.json');
+  if (!fs.existsSync(bridgePath)) return {};
+  try {
+    const info = JSON.parse(fs.readFileSync(bridgePath, 'utf8'));
+    if (!info?.port || typeof info?.token !== 'string') return {};
+    return {
+      PRISMGATE_BRIDGE_URL: `http://127.0.0.1:${info.port}`,
+      PRISMGATE_BRIDGE_TOKEN: deriveBridgeToken(info.token, pluginId),
+    };
+  } catch {
+    return {};
+  }
+}
 const allowed = new Set([
   'status',
   'models',
@@ -45,10 +72,13 @@ class PluginProcess {
   private consecutiveTimeouts = 0;
   private timedOut = new Set<number>();
   private jobs = new Map<number, Job>();
+  private streamListeners = new Map<string, StreamListener>();
   private child: ChildProcessWithoutNullStreams;
   private draining = false;
   private stopped = false;
   private idle?: NodeJS.Timeout;
+  protocolVersion = 1;
+  capabilities = { streaming: false, cancel: false };
   power = false;
   readonly ready: Promise<void>;
   readonly exited: Promise<void>;
@@ -59,26 +89,70 @@ class PluginProcess {
     manifest: any,
     opts: Options,
     onClose: () => void,
+    isExternal = false,
   ) {
     this.shared = manifest.adapter === 'node-stdio';
     const entryPath = path.join(dir, manifest.entry);
+    const useSandbox =
+      !this.shared &&
+      isExternal &&
+      Boolean(manifest.permissions) &&
+      manifest.permissions.filesystem !== 'host' &&
+      !manifest.permissions.cli?.length;
+    let pluginDataDir: string | undefined;
+    if (useSandbox && opts.home) {
+      pluginDataDir = path.join(opts.home, 'plugin-data', id);
+      fs.mkdirSync(pluginDataDir, { recursive: true });
+      pluginDataDir = fs.realpathSync(pluginDataDir);
+    }
     const passEnv: Record<string, string | undefined> = {
       HTTP_PROXY: process.env.HTTP_PROXY,
       HTTPS_PROXY: process.env.HTTPS_PROXY,
       GM_PROXY_URL: process.env.GM_PROXY_URL,
       ...(manifest.permissions ? { PRISMGATE_PLUGIN_PERMISSIONS: JSON.stringify(manifest.permissions) } : {}),
+      ...(isExternal ? readBridgeEnv(opts.home, id) : {}),
+      ...(pluginDataDir ? { PRISMGATE_PLUGIN_DATA_DIR: pluginDataDir } : {}),
     };
     if (process.env.NODE_ENV === 'test') {
       passEnv.NODE_ENV = 'test';
       passEnv.PRISMGATE_NEXT_HOME = process.env.PRISMGATE_NEXT_HOME;
     }
-    this.child = spawn(
-      process.execPath,
-      this.shared
-        ? ['--permission', '--allow-fs-read=' + dir, entryPath]
-        : [path.resolve(__dirname, '../plugin-process.mjs')],
-      { cwd: dir, env: this.shared ? {} : passEnv, windowsHide: true, stdio: 'pipe' },
-    );
+    const processScript = path.resolve(__dirname, '../plugin-process.mjs');
+    let spawnArgs: string[];
+    if (this.shared) {
+      spawnArgs = ['--permission', '--allow-fs-read=' + dir, entryPath];
+    } else if (useSandbox) {
+      const processDir = path.dirname(processScript);
+      const readPaths = new Set<string>([dir, processDir]);
+      const sdkDir = path.resolve(processDir, '../packages/plugin-sdk');
+      if (fs.existsSync(sdkDir)) readPaths.add(sdkDir);
+      for (const nm of [
+        path.resolve(processDir, 'node_modules'),
+        path.resolve(processDir, '../node_modules'),
+      ]) {
+        if (fs.existsSync(nm)) readPaths.add(nm);
+      }
+      if (pluginDataDir && manifest.permissions.filesystem === 'plugin-data') {
+        readPaths.add(pluginDataDir);
+      }
+      spawnArgs = ['--permission', '--allow-worker'];
+      for (const p of readPaths) {
+        spawnArgs.push('--allow-fs-read=' + (fs.existsSync(p) ? fs.realpathSync(p) : p));
+      }
+      if (pluginDataDir && manifest.permissions.filesystem === 'plugin-data') {
+        const realData = fs.existsSync(pluginDataDir) ? fs.realpathSync(pluginDataDir) : pluginDataDir;
+        spawnArgs.push('--allow-fs-write=' + realData);
+      }
+      spawnArgs.push(processScript);
+    } else {
+      spawnArgs = [processScript];
+    }
+    this.child = spawn(process.execPath, spawnArgs, {
+      cwd: dir,
+      env: this.shared ? {} : passEnv,
+      windowsHide: true,
+      stdio: 'pipe',
+    });
     this.exited = new Promise((resolve) => this.child.once('close', () => resolve()));
     this.child.stderr.resume();
     this.child.stdin.on('error', () => this.close());
@@ -117,6 +191,20 @@ class PluginProcess {
           this.send({ id: msg.id, result: result ?? null });
           return;
         }
+        if (msg.method === 'stream/chunk' && msg.id === undefined) {
+          const { runId, data } = msg.params || {};
+          if (typeof runId === 'string') {
+            this.streamListeners.get(runId)?.onChunk(data);
+          }
+          return;
+        }
+        if (msg.method === 'stream/end' && msg.id === undefined) {
+          const { runId, status, error } = msg.params || {};
+          if (typeof runId === 'string') {
+            this.streamListeners.get(runId)?.onEnd?.(status, error);
+          }
+          return;
+        }
         const job = this.jobs.get(msg.id);
         // 已超时的请求可能迟到。其他未知 ID 仍按协议错误处理。
         if (!job && this.timedOut.delete(msg.id)) return;
@@ -150,15 +238,56 @@ class PluginProcess {
       });
       return;
     }
-    this.ready = this.request('initialize', { entryPath, dir, manifest, home: opts.home || '' }).then(
-      (info) => {
-        if (info?.protocolVersion !== 1) {
-          this.close();
-          throw Error('插件协议版本不兼容');
-        }
-        this.power = !!info.power;
-      },
-    );
+    this.ready = this.request('initialize', {
+      entryPath,
+      dir,
+      manifest,
+      home: opts.home || '',
+      supportedVersions: [1, 2],
+    }).then((info) => {
+      if (info?.protocolVersion !== 1 && info?.protocolVersion !== 2) {
+        this.close();
+        throw Error('插件协议版本不兼容');
+      }
+      this.protocolVersion = info.protocolVersion;
+      this.power = !!info.power;
+      this.capabilities = {
+        streaming: Boolean(info.capabilities?.streaming),
+        cancel: Boolean(info.capabilities?.cancel),
+      };
+    });
+  }
+  get streaming() {
+    return this.capabilities.streaming;
+  }
+  get cancellable() {
+    return this.capabilities.cancel;
+  }
+  notify(method: string, params: Record<string, unknown> = {}) {
+    if (this.stopped) return false;
+    try {
+      this.send({ method, params });
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  sendCancel(runId: string) {
+    return this.notify('cancel', { runId });
+  }
+  async invokeStream(
+    action: string,
+    args: Record<string, unknown>,
+    onChunk: (data: any) => void,
+    onEnd?: (status?: string, error?: string) => void,
+  ): Promise<any> {
+    const runId = typeof args.runId === 'string' && args.runId ? args.runId : randomUUID();
+    this.streamListeners.set(runId, { onChunk, onEnd });
+    try {
+      return await this.invoke(action, { ...args, runId, stream: true });
+    } finally {
+      this.streamListeners.delete(runId);
+    }
   }
   private onSettled() {
     if (this.jobs.size) return;
@@ -277,9 +406,12 @@ export class PluginHost {
   private timers = new Map<string, NodeJS.Timeout>();
   private closed = false;
   constructor(private opts: Options) {}
-  private external = new Map<string, { manifest: any; dir: string }>();
+  private external = new Map<string, { manifest: any; dir: string; override?: boolean }>();
   private providers() {
-    return [...products, ...Array.from(this.external.values(), x => x.manifest)];
+    const map = new Map<string, any>();
+    for (const p of products) map.set(p.id, p);
+    for (const [id, x] of this.external) map.set(id, x.manifest);
+    return [...map.values()];
   }
   has(id: string) {
     return products.some(p => p.id === id) || this.external.has(id);
@@ -291,6 +423,22 @@ export class PluginHost {
       throw Error('社区插件标识或目录无效');
     this.external.set(id, { manifest, dir });
     providerDirs.set(id, dir);
+  }
+  async registerOverride(manifest: any, dir: string) {
+    const { id } = manifest || {};
+    if (
+      typeof id !== 'string' ||
+      !/^[a-z][a-z0-9-]{1,62}$/.test(id) ||
+      typeof manifest?.entry !== 'string' ||
+      !path.isAbsolute(dir)
+    )
+      throw Error('热覆盖插件标识或目录无效');
+    const previous = [...this.processes].filter((t) => t.id === id);
+    this.external.set(id, { manifest: { ...manifest, codePlugin: true }, dir, override: true });
+    providerDirs.set(id, dir);
+    this.loaded.delete(id);
+    for (const t of previous) t.drain();
+    await Promise.all(previous.map((t) => t.exited));
   }
   async unregisterExternal(id: string) {
     if (!this.external.delete(id)) return;
@@ -349,19 +497,25 @@ export class PluginHost {
     const dir = fs.realpathSync(path.join(root, id));
     if (path.dirname(dir) !== root || path.basename(dir) !== id) throw Error('插件路径无效');
     if (external) {
-      if (root !== path.join(fs.realpathSync(this.opts.home!), 'installed-plugins') ||
-          fs.realpathSync(external.dir) !== dir || !product.fileList.includes(product.entry))
+      if (
+        !external.override &&
+        root !== path.join(fs.realpathSync(this.opts.home!), 'installed-plugins')
+      )
         throw Error('社区插件目录无效');
-      const files: Record<string, string> = {};
-      for (const name of product.fileList) {
-        if (!safeFile(name)) throw Error('插件文件名无效');
-        const file = path.join(dir, name), stat = fs.lstatSync(file);
-        if (!stat.isFile() || stat.size > 262144) throw Error('插件文件无效');
-        const real = fs.realpathSync(file);
-        if (!real.startsWith(dir + path.sep)) throw Error('插件文件路径越界');
-        files[name] = fs.readFileSync(real, 'utf8');
+      if (fs.realpathSync(external.dir) !== dir) throw Error('社区插件目录无效');
+      if (Array.isArray(product.fileList) && typeof product.bundleSha256 === 'string') {
+        if (!product.fileList.includes(product.entry)) throw Error('社区插件目录无效');
+        const files: Record<string, string> = {};
+        for (const name of product.fileList) {
+          if (!safeFile(name)) throw Error('插件文件名无效');
+          const file = path.join(dir, name), stat = fs.lstatSync(file);
+          if (!stat.isFile() || stat.size > 262144) throw Error('插件文件无效');
+          const real = fs.realpathSync(file);
+          if (!real.startsWith(dir + path.sep)) throw Error('插件文件路径越界');
+          files[name] = fs.readFileSync(real, 'utf8');
+        }
+        if (bundleDigest(product.fileList, files) !== product.bundleSha256) throw Error('插件文件已变更');
       }
-      if (bundleDigest(product.fileList, files) !== product.bundleSha256) throw Error('插件文件已变更');
     }
     const shared = product.adapter === 'node-stdio';
     if (shared && this.opts.read('trust/' + id) !== this.fingerprint(id))
@@ -378,19 +532,29 @@ export class PluginHost {
     if (
       manifest.id !== id ||
       manifest.entry !== product.entry ||
-      manifest.protocolVersion !== 1 ||
+      (manifest.protocolVersion !== 1 && manifest.protocolVersion !== 2) ||
       (manifest.service && manifest.service !== product.service)
     )
       throw Error('插件清单无效');
-    if (external) {
+    if (external && !external.override) {
       if (!isCodeManifest(manifest) || manifest.accountDriver !== product.accountDriver)
         throw Error('社区插件清单无效');
       manifest.service = product.service;
+    } else if (external?.override && product.service) {
+      manifest.service = product.service;
     }
-    const thread = new PluginProcess(id, product.service, dir, manifest, this.opts, () => {
-      this.processes.delete(thread);
-      if (this.loaded.get(id) === thread) this.loaded.delete(id);
-    });
+    const thread = new PluginProcess(
+      id,
+      product.service,
+      dir,
+      manifest,
+      this.opts,
+      () => {
+        this.processes.delete(thread);
+        if (this.loaded.get(id) === thread) this.loaded.delete(id);
+      },
+      Boolean(external),
+    );
     this.processes.add(thread);
     try {
       await thread.ready;
@@ -497,6 +661,28 @@ export class PluginHost {
         scheduler.block(id, current.id, result.failure);
       return result;
     }, manual);
+  }
+  async callPluginStream(
+    id: string,
+    action: string,
+    args: Record<string, unknown> = {},
+    onChunk?: (data: any) => void,
+    onEnd?: (status?: string, error?: string) => void,
+  ) {
+    if (!allowed.has(action)) throw Error('无效插件操作');
+    const proc = await this.loadOne(id);
+    if (proc.streaming && onChunk) {
+      return proc.invokeStream(action, args, onChunk, onEnd);
+    }
+    const result = await this.callPlugin(id, action, args);
+    if (onChunk && result !== undefined) onChunk(result);
+    onEnd?.('ok');
+    return result;
+  }
+  cancelRun(id: string, runId: string) {
+    const proc = this.loaded.get(id);
+    if (!proc?.alive) return false;
+    return proc.sendCancel(runId);
   }
   async powerAll(op: 'start' | 'stop') {
     for (const { id, adapter } of this.providers()) {

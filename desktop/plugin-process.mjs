@@ -13,7 +13,7 @@ createInterface({ input: process.stdin }).on('line', (line) => {
   if (frame.jsonrpc !== '2.0') return stop();
   const { id, method, params } = frame;
   if (method === 'initialize' && !worker) {
-    if (params.manifest.protocolVersion !== 1) return stop();
+    if (params.manifest.protocolVersion !== 1 && params.manifest.protocolVersion !== 2) return stop();
     worker = new Worker(new URL('./plugin-thread.mjs', import.meta.url), {
       workerData: params,
       stdout: true,
@@ -23,7 +23,32 @@ createInterface({ input: process.stdin }).on('line', (line) => {
     worker.stderr.resume();
     worker.once('error', stop).once('exit', stop);
     worker.on('message', (msg) => {
-      if (msg.type === 'ready') return send({ id, result: { protocolVersion: 1, power: msg.power } });
+      if (msg.type === 'ready') {
+        return send({
+          id,
+          result: {
+            protocolVersion: msg.protocolVersion ?? params.manifest.protocolVersion,
+            power: msg.power,
+            capabilities: msg.capabilities ?? { streaming: false, cancel: false },
+          },
+        });
+      }
+      if (msg.type === 'stream/chunk') {
+        return send({
+          method: 'stream/chunk',
+          params: { runId: msg.runId, data: msg.data },
+        });
+      }
+      if (msg.type === 'stream/end') {
+        return send({
+          method: 'stream/end',
+          params: {
+            runId: msg.runId,
+            status: msg.status,
+            ...(msg.error ? { error: msg.error } : {}),
+          },
+        });
+      }
       if (msg.type === 'store') {
         const ticket = 'store-' + ++seq;
         waiting.set(ticket, msg);
@@ -33,6 +58,7 @@ createInterface({ input: process.stdin }).on('line', (line) => {
           params: { op: msg.op, key: msg.key, value: msg.value },
         });
       }
+      if (msg.notification) return;
       send(
         msg.error
           ? { id: msg.id, error: { code: -32000, message: msg.error } }
@@ -40,7 +66,11 @@ createInterface({ input: process.stdin }).on('line', (line) => {
       );
     });
   } else if (method && worker) {
-    worker.postMessage({ id, action: method, args: params });
+    if (id === undefined) {
+      worker.postMessage({ notification: true, action: method, args: params });
+    } else {
+      worker.postMessage({ id, action: method, args: params });
+    }
   } else if (waiting.has(id)) {
     const msg = waiting.get(id);
     waiting.delete(id);

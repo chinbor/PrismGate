@@ -1,9 +1,49 @@
 import { app, BrowserWindow, session } from 'electron';
-import { randomBytes, randomUUID } from 'node:crypto';
+import { createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { readFileSync, existsSync, writeFileSync, renameSync, unlinkSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { join } from 'node:path';
 import { AccountScheduler } from './account-scheduler.js';
+
+function safeEqual(a: string, b: string) {
+  const ab = Buffer.from(a, 'utf8');
+  const bb = Buffer.from(b, 'utf8');
+  if (ab.length !== bb.length) return false;
+  return timingSafeEqual(ab, bb);
+}
+
+export function derivePluginBridgeToken(masterToken: string, pluginId: string) {
+  const mac = createHmac('sha256', masterToken)
+    .update('prismgate-bridge-v1:' + pluginId)
+    .digest('hex');
+  return `pgp1.${pluginId}.${mac}`;
+}
+
+export function verifyBridgeToken(
+  header: string | undefined,
+  masterToken: string,
+): { ok: true; pluginId: string | null } | { ok: false } {
+  if (typeof header !== 'string' || !header.startsWith('Bearer ')) return { ok: false };
+  const token = header.slice('Bearer '.length);
+  if (safeEqual(token, masterToken)) return { ok: true, pluginId: null };
+  const match = /^pgp1\.([a-z][a-z0-9-]{1,62})\.([a-f0-9]{64})$/.exec(token);
+  if (!match) return { ok: false };
+  const expected = derivePluginBridgeToken(masterToken, match[1]);
+  if (!safeEqual(token, expected)) return { ok: false };
+  return { ok: true, pluginId: match[1] };
+}
+
+function hostMatches(hostname: string, patterns: string[]) {
+  const host = hostname.toLowerCase();
+  return patterns.some((raw) => {
+    const p = raw.trim().toLowerCase();
+    if (p.startsWith('*.')) {
+      const suffix = p.slice(2);
+      return host === suffix || host.endsWith('.' + suffix);
+    }
+    return host === p;
+  });
+}
 
 type Profile = {
   id: string;
@@ -213,15 +253,26 @@ export function webProfiles(home: string, call: (action: string, args?: any) => 
     }, 30_000).unref();
   }
 
+  function readPluginPermissions(pluginId: string): { network?: string[]; browser?: boolean } | null {
+    const manifestPath = join(home, 'installed-plugins', pluginId, 'prism-plugin.json');
+    if (!existsSync(manifestPath)) return null;
+    try {
+      const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
+      return manifest?.permissions && typeof manifest.permissions === 'object' ? manifest.permissions : null;
+    } catch {
+      return null;
+    }
+  }
+
   // 本机内部 Web Session Bridge：供插件 Worker 线程复用 Electron 真 Chromium 网络栈与同源页面上下文
   const bridgeServer = createServer(async (req, res) => {
     const send = (code: number, payload: unknown) => {
       res.writeHead(code, { 'content-type': 'application/json' });
       res.end(JSON.stringify(payload));
     };
-    if (req.headers.authorization !== 'Bearer ' + bridgeToken || req.method !== 'POST') {
-      return send(403, { error: '无权限' });
-    }
+    if (req.method !== 'POST') return send(403, { error: '无权限' });
+    const auth = verifyBridgeToken(req.headers.authorization, bridgeToken);
+    if (!auth.ok) return send(403, { error: '无权限' });
     const chunks: Buffer[] = [];
     for await (const c of req) chunks.push(Buffer.from(c));
     let body: any;
@@ -239,6 +290,10 @@ export function webProfiles(home: string, call: (action: string, args?: any) => 
     ) {
       return send(400, { error: '无效网页会话参数' });
     }
+    if (auth.pluginId !== null && product !== auth.pluginId) {
+      return send(403, { error: '插件令牌无权访问其他产品会话' });
+    }
+    const permissions = readPluginPermissions(product);
     const partition = 'persist:pg-' + product + '-' + profileId;
     const isolated = session.fromPartition(partition);
     const cleanUa = cleanChromeUserAgent(isolated.getUserAgent());
@@ -248,6 +303,13 @@ export function webProfiles(home: string, call: (action: string, args?: any) => 
       try {
         const target = new URL(String(body.url || ''));
         if (target.protocol !== 'https:') return send(400, { error: '仅允许 HTTPS 请求' });
+        if (
+          Array.isArray(permissions?.network) &&
+          permissions.network.length > 0 &&
+          !hostMatches(target.hostname, permissions.network)
+        ) {
+          return send(403, { error: '插件无权访问该域名: ' + target.hostname });
+        }
         const init: RequestInit = {
           method: body.method || 'GET',
           headers: body.headers || {},
@@ -276,6 +338,9 @@ export function webProfiles(home: string, call: (action: string, args?: any) => 
     }
 
     if (req.url === '/web-eval') {
+      if (permissions?.browser === false) {
+        return send(403, { error: '插件未声明浏览器控制权限' });
+      }
       let lease: { leases: number; idleSince: number } | undefined;
       try {
         const target = new URL(String(body.url || ''));
