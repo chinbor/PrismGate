@@ -1,7 +1,7 @@
-import { readBundle, isCodeManifest, safeFile } from '../desktop/src/code-bundle.ts';
+import { readBundle, isCodeManifest, safeFile, safeSvgDataUrl } from '../desktop/src/code-bundle.ts';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { gunzipSync } from 'node:zlib';
 import { validate } from '../packages/plugin-sdk/check.mjs';
@@ -42,9 +42,13 @@ async function fetchPackage({ kind, spec }) {
     assert(match && !match[1].endsWith('/.'), '需要 GitHub 仓库和 40 位提交 SHA');
     const [, repo, commit] = match;
     const base = 'https://raw.githubusercontent.com/' + repo + '/' + commit + '/';
-    const contents = await Promise.all(files.map(async file => (await download(base + file)).toString()));
+    const [contents, iconBuf] = await Promise.all([
+      Promise.all(files.map(async file => (await download(base + file)).toString())),
+      download(base + 'icon.svg', 16384).catch(() => null),
+    ]);
     await checkBundle(contents, async name => (await download(base + name)).toString());
-    return { contents, commit, repository: 'https://github.com/' + repo };
+    const icon = safeSvgDataUrl(iconBuf?.toString('utf8'));
+    return { contents, commit, repository: 'https://github.com/' + repo, ...(icon ? { icon } : {}) };
   }
   const match = npmPin.exec(spec);
   assert(kind === 'npm' && match, '需要精确 npm 版本');
@@ -64,6 +68,7 @@ async function fetchPackage({ kind, spec }) {
     sync: true, strict: true,
     onReadEntry(entry) {
       const file = entry.path.toLowerCase() === 'package/readme.md' ? 'README.md'
+        : entry.path.toLowerCase() === 'package/icon.svg' ? 'icon.svg'
         : entry.path.startsWith('package/') && safeFile(entry.path.slice(8)) ? entry.path.slice(8) : null;
       if (!file) return;
       assert(entry.type === 'File' && entry.size <= limit && !found.has(file), '归档文件无效或重复 ' + file);
@@ -78,7 +83,8 @@ async function fetchPackage({ kind, spec }) {
     return Buffer.concat(found.get(file)).toString();
   });
   await checkBundle(contents, name => found.has(name) ? Buffer.concat(found.get(name)).toString() : undefined);
-  return { contents, integrity };
+  const icon = found.has('icon.svg') ? safeSvgDataUrl(Buffer.concat(found.get('icon.svg')).toString('utf8')) : undefined;
+  return { contents, integrity, ...(icon ? { icon } : {}) };
 }
 
 function describe(ids, [packageText, manifestText, readme], source, dir) {
@@ -112,7 +118,7 @@ function describe(ids, [packageText, manifestText, readme], source, dir) {
   return {
     id, name, version, packageName: pkg.name, family: text(family), summary: summary.slice(0, 400),
     capabilities, accountDriver: text(accountDriver), license: text(pkg.license), riskNote,
-    ...(dir ? { tier: 'official', kind: 'npm', spec } : { author, repository, ...source }),
+    ...(dir ? { tier: 'official', kind: 'npm', spec, ...(source?.icon ? { icon: source.icon } : {}) } : { author, repository, ...source }),
   };
 }
 
@@ -121,7 +127,11 @@ export async function buildIndex(submissions) {
   const official = readdirSync(new URL('plugins/', root), { withFileTypes: true })
     .filter(d => d.isDirectory() && !d.name.startsWith('_'))
     .map(d => d.name).sort()
-    .map(dir => describe(ids, files.map(file => read('plugins/' + dir + '/' + file)), null, dir));
+    .map(dir => {
+      const iconUrl = new URL('plugins/' + dir + '/icon.svg', root);
+      const icon = existsSync(iconUrl) ? safeSvgDataUrl(readFileSync(iconUrl, 'utf8')) : undefined;
+      return describe(ids, files.map(file => read('plugins/' + dir + '/' + file)), icon ? { icon } : null, dir);
+    });
   const community = [];
   for (const entry of submissions) {
     const { kind, spec, tier } = entry;

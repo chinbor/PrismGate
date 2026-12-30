@@ -444,6 +444,9 @@
     @apply fixed inset-0 m-auto p-5 w-[min(460px,94vw)] max-h-[90dvh] overflow-auto bg-raised rounded-2xl shadow-2xl border border-edge-strong text-ink wrap-anywhere;
     color: var(--prism-text);
   }
+  .dialog.dialog-lg {
+    @apply w-[min(760px,94vw)];
+  }
   .dialog::backdrop {
     background-color: var(--prism-backdrop);
     backdrop-filter: blur(4px);

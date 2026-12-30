@@ -45,6 +45,10 @@ export {
 } from '../../packages/ui/src/index.js';
 export type { BadgeTone, ButtonProps, DataTableColumn, ResolvedTheme, ThemeMode } from '../../packages/ui/src/index.js';
 
+export function hasBuiltinLogo(id?: string): boolean {
+  return Boolean(id && iconById[id]);
+}
+
 export function Logo({ i, id, size = 20, boxed = true }: { i?: number; id?: string; size?: number; boxed?: boolean }) {
   const svg = (id && iconById[id]) || (typeof i === 'number' ? icons[i] : '') || '';
   return <BaseLogo svg={svg} size={size} boxed={boxed} />;

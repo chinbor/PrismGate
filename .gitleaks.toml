@@ -39,4 +39,4 @@ description = "Documentation curl placeholder YOUR_V1_API_KEY in historical docs
 condition = "AND"
 commits = ["37c5e14651f589669c49a579129e576d7e69e770"]
 paths = ['''^docs/legacy-console\.md$''']
-regexes = ['''Bearer YOUR_V1_API_KEY''']
+regexes = ['''YOUR_V1_API_KEY''']

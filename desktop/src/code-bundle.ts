@@ -7,8 +7,28 @@ export function isCodeManifest(m: any) {
 }
 
 export function safeFile(name: unknown): name is string {
-  return typeof name === 'string' && /^[a-z0-9_.-]+\.(?:mjs|json|md)$/i.test(name) &&
+  return typeof name === 'string' && /^[a-z0-9_.-]+\.(?:mjs|json|md|svg)$/i.test(name) &&
     !name.includes('..') && !/^(con|prn|aux|nul|com\d|lpt\d)\./i.test(name);
+}
+
+const UNSAFE_SVG_RE = /<script\b|<foreignObject\b|<iframe\b|<object\b|<embed\b|\bon[a-z]+\s*=|javascript:|data:|(?:xlink:)?href\s*=\s*["']?\s*(?:https?:|\/\/|javascript:)/i;
+
+export function safeSvgDataUrl(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed || Buffer.byteLength(trimmed, 'utf8') > 16384) return undefined;
+  if (!/^(?:<\?xml[^>]*\?>\s*)?<svg\b[\s\S]*<\/svg>$/i.test(trimmed)) return undefined;
+  if (UNSAFE_SVG_RE.test(trimmed)) return undefined;
+  return 'data:image/svg+xml;base64,' + Buffer.from(trimmed, 'utf8').toString('base64');
+}
+
+export function safeIconDataUrl(raw: unknown): string | undefined {
+  if (typeof raw !== 'string' || !raw.startsWith('data:image/svg+xml;base64,') || raw.length > 24576) return undefined;
+  try {
+    return safeSvgDataUrl(Buffer.from(raw.slice('data:image/svg+xml;base64,'.length), 'base64').toString('utf8'));
+  } catch {
+    return undefined;
+  }
 }
 
 export function codeFiles(pkg: any, m: any): string[] {

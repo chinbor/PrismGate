@@ -13,6 +13,8 @@ export type CatalogItem = {
   capabilities?: string[];
   tier?: 'official' | 'verified' | 'unverified' | string;
   repository?: string;
+  icon?: string;
+  avatarUrl?: string;
   stars?: number;
   updatedAt?: string;
 };
@@ -151,13 +153,14 @@ export function PluginsPage({
   const [discoverSource, setDiscoverSource] = useState<'community' | 'topic'>('community');
   const autoFetched = useRef<{ community: boolean; topic: boolean }>({ community: false, topic: false });
 
-  // 首次切入「发现插件」或切换发现源时静默拉取一次，告别空白页手动点同步
+  // 首次切入「发现插件」或切换发现源时静默拉取一次，告别空白页手动点同步；同时确保社区精选已加载以便对 GitHub 开源去重
   useEffect(() => {
     if (tab !== 1 || !online || loading) return;
-    if (discoverSource === 'community' && !community.length && !autoFetched.current.community) {
+    if (!community.length && !autoFetched.current.community) {
       autoFetched.current.community = true;
       onDiscover('community', true);
-    } else if (discoverSource === 'topic' && !topic.length && !autoFetched.current.topic) {
+    }
+    if (discoverSource === 'topic' && !topic.length && !autoFetched.current.topic) {
       autoFetched.current.topic = true;
       onDiscover('topic', true);
     }
@@ -345,7 +348,7 @@ export function PluginsPage({
                   onClick={() => onOpenPlugin(c.id)}
                   onKeyDown={(e) => handleRowKeyDown(e, () => onOpenPlugin(c.id))}
                 >
-                  {renderLogo(adapterProduct)}
+                  {renderLogo(c.icon ? c : adapterProduct || c)}
                   <div className="flex-1 min-w-0">
                     <div className="flex items-center gap-1.5 min-w-0">
                       <b className="text-[13.5px] font-semibold text-ink tracking-tight truncate">
@@ -397,7 +400,20 @@ export function PluginsPage({
   };
 
   const renderDiscoverTab = () => {
-    const rawItems = discoverSource === 'community' ? community : topic;
+    const curatedRepos = new Set<string>();
+    for (const c of community) {
+      const fromRepo = normalizeGitBase(c.repository);
+      const fromSpec = c.kind === 'git' ? normalizeGitBase(c.spec) : '';
+      if (fromRepo) curatedRepos.add(fromRepo);
+      if (fromSpec) curatedRepos.add(fromSpec);
+    }
+    const rawItems =
+      discoverSource === 'community'
+        ? community
+        : topic.filter((x) => {
+            const base = normalizeGitBase(x.spec);
+            return !base || !curatedRepos.has(base);
+          });
     // 在社区精选里隐藏本地已经内置的官方插件，避免和「已安装」重复刷屏；未来在线新发布的官方扩展仍会展示
     const items = rawItems
       .filter((x) => !(x.tier === 'official' && x.id && products.some((p) => p.id === x.id)))
@@ -448,7 +464,7 @@ export function PluginsPage({
         <div className="px-gutter pb-2.5 text-[11px] text-muted">
           {discoverSource === 'community'
             ? '社区精选条目均通过 GitHub Actions 协议与安全校验并锁定版本/提交。'
-            : '来自 GitHub 公开主题 topic:prismgate-plugin（未审核），安装前请在预览窗口核对清单与说明。'}
+            : '来自 GitHub 公开主题 topic:prismgate-plugin（自动过滤已入驻「社区精选」的仓库），安装前请在预览窗口核对清单与说明。'}
         </div>
 
         {items.length === 0 ? (
@@ -457,7 +473,7 @@ export function PluginsPage({
               ? '正在同步插件目录…'
               : discoverSource === 'community'
                 ? '社区精选暂未收录新插件，可切换「GitHub 开源」或点击右上角「安装插件」手动导入'
-                : '暂未发现匹配的 GitHub 插件仓库，可点击「同步目录」刷新'}
+                : '当前没有未收录的新 GitHub 插件仓库，已审核插件请查看「社区精选」'}
           </Empty>
         ) : (
           items.map((x) => {
@@ -478,6 +494,7 @@ export function PluginsPage({
                 onClick={() => onPreview(x.kind, x.spec)}
                 onKeyDown={(e) => handleRowKeyDown(e, () => onPreview(x.kind, x.spec))}
               >
+                {renderLogo(x)}
                 <div className="flex-1 min-w-0">
                   <div className="flex items-center gap-1.5 min-w-0">
                     <b className="text-[13.5px] font-semibold text-ink truncate" title={title}>

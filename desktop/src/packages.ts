@@ -1,5 +1,5 @@
 import fs from 'node:fs';
-import { capabilities as allowedCapabilities, codeFiles, isCodeManifest, safeFile, readBundle } from './code-bundle.js';
+import { capabilities as allowedCapabilities, codeFiles, isCodeManifest, safeFile, readBundle, safeSvgDataUrl, safeIconDataUrl } from './code-bundle.js';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { list } from 'tar';
@@ -29,6 +29,7 @@ export function pair(dir: string) {
     manifest: read('prism-plugin.json'),
     readme: readOptionalText(dir, ['README.md', 'readme.md']),
     changelog: readOptionalText(dir, ['CHANGELOG.md', 'changelog.md']),
+    icon: readOptionalText(dir, ['icon.svg'], 16384),
   };
 }
 const pkgPattern = /^((?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*)(?:@(latest|\d+\.\d+\.\d+))?$/;
@@ -94,6 +95,7 @@ function extractDocsFields(meta: any, m: any, p: any) {
   const license = typeof meta?.license === 'string' && meta.license.trim() ? meta.license.trim().slice(0, 64) : undefined;
   const repository = cleanPublicUrl(meta?.repository);
   const homepage = cleanPublicUrl(meta?.homepage);
+  const icon = safeSvgDataUrl(p?.icon) || safeIconDataUrl(p?.icon);
   return {
     ...(summary ? { summary } : {}),
     ...(notices.length ? { notices } : {}),
@@ -101,6 +103,7 @@ function extractDocsFields(meta: any, m: any, p: any) {
     ...(license ? { license } : {}),
     ...(repository ? { repository } : {}),
     ...(homepage ? { homepage } : {}),
+    ...(icon ? { icon } : {}),
     ...(readme ? { readme } : {}),
     ...(changelog ? { changelog } : {}),
   };
@@ -336,7 +339,8 @@ function marketEntries(data: any) {
     const capabilities = Array.isArray(x.capabilities)
       ? x.capabilities.filter((c: unknown) => typeof c === 'string' && allowedCapabilities.includes(c))
       : undefined;
-    return { kind, spec, tier, ...(x.codePlugin === true && { codePlugin: true }), ...fields, ...(capabilities && { capabilities }) };
+    const icon = safeIconDataUrl(x.icon);
+    return { kind, spec, tier, ...(x.codePlugin === true && { codePlugin: true }), ...fields, ...(icon ? { icon } : {}), ...(capabilities && { capabilities }) };
   }
   return [
     ...community.map(x => normalize(x, 'verified')),
@@ -349,17 +353,23 @@ export async function discover(kind: string) {
     const d = await json(
       'https://api.github.com/search/repositories?q=topic:prismgate-plugin+archived:false&per_page=30',
     );
-    return d.items.map((x: any) => ({
-      kind: 'git',
-      spec: 'https://github.com/' + x.full_name,
-      name: x.name,
-      fullName: x.full_name,
-      summary: typeof x.description === 'string' ? x.description.slice(0, 240) : '',
-      author: x.owner?.login || '',
-      stars: Number(x.stargazers_count || 0),
-      updatedAt: x.pushed_at || x.updated_at || '',
-      tier: 'unverified',
-    }));
+    return d.items.map((x: any) => {
+      const avatar = typeof x.owner?.avatar_url === 'string' && x.owner.avatar_url.startsWith('https://avatars.githubusercontent.com/')
+        ? x.owner.avatar_url
+        : undefined;
+      return {
+        kind: 'git',
+        spec: 'https://github.com/' + x.full_name,
+        name: x.name,
+        fullName: x.full_name,
+        summary: typeof x.description === 'string' ? x.description.slice(0, 240) : '',
+        author: x.owner?.login || '',
+        ...(avatar ? { avatarUrl: avatar } : {}),
+        stars: Number(x.stargazers_count || 0),
+        updatedAt: x.pushed_at || x.updated_at || '',
+        tier: 'unverified',
+      };
+    });
   }
   check(kind === 'community');
   const override = process.env.PRISMGATE_MARKET_URL;
@@ -398,11 +408,12 @@ export async function preview(a: any) {
     const commit = (await json(api + '/commits/' + encodeURIComponent(ref))).sha;
     check(/^[a-f0-9]{40}$/.test(commit) && (!/^[a-f0-9]{40}$/.test(ref) || commit === ref));
     const base = 'https://raw.githubusercontent.com/' + m[1] + '/' + commit + '/';
-    const [pkgBuf, manifestBuf, readmeBuf, changelogBuf] = await Promise.all([
+    const [pkgBuf, manifestBuf, readmeBuf, changelogBuf, iconBuf] = await Promise.all([
       get(base + 'package.json'),
       get(base + 'prism-plugin.json'),
       get(base + 'README.md').catch(() => null),
       get(base + 'CHANGELOG.md').catch(() => null),
+      get(base + 'icon.svg', 16384).catch(() => null),
     ]);
     return {
       ...await bundled({
@@ -410,6 +421,7 @@ export async function preview(a: any) {
         manifest: manifestBuf.toString(),
         readme: readmeBuf?.toString(),
         changelog: changelogBuf?.toString(),
+        icon: iconBuf?.toString('utf8'),
       }, async name => (await get(base + name)).toString()),
       kind,
       source: spec,
@@ -447,7 +459,9 @@ export async function preview(a: any) {
             ? 'package/README.md'
             : lower === 'package/changelog.md'
               ? 'package/CHANGELOG.md'
-              : entry.path.startsWith('package/') && safeFile(entry.path.slice(8)) ? entry.path : '';
+              : lower === 'package/icon.svg'
+                ? 'package/icon.svg'
+                : entry.path.startsWith('package/') && safeFile(entry.path.slice(8)) ? entry.path : '';
       if (!normalized) return;
       check(entry.type === 'File' && entry.size <= 262144 && !files.has(normalized));
       files.set(normalized, '');
@@ -461,6 +475,7 @@ export async function preview(a: any) {
     manifest: files.get('package/prism-plugin.json'),
     readme: files.get('package/README.md'),
     changelog: files.get('package/CHANGELOG.md'),
+    icon: files.get('package/icon.svg'),
   }, async name => files.get('package/' + name));
   check(parsed.packageName === name && parsed.version === meta.version);
   return { ...parsed, source: spec, kind, integrity: meta.dist.integrity };

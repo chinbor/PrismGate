@@ -112,7 +112,7 @@ export function AppModals({
     );
   }
   return (
-    <Modal title={modal} close={close}>
+    <Modal title={modal} close={close} size={modal === '确认安装' || modal === '任务与作品详情' ? 'lg' : 'default'}>
       {modal === '创建子密钥' ? (
         <>
           <Field
@@ -268,48 +268,74 @@ export function AppModals({
         </>
       ) : modal === '确认安装' ? (
         <>
-          <div className="r split wrap gap-2 mb-2">
-            <div className="min-w-0">
-              <div className="text-sm font-semibold text-ink">{info.item.name}</div>
-              <small className="font-mono">
-                {info.item.packageName}@{info.item.version}
-              </small>
-            </div>
-            <div className="r wrap gap-1">
-              {info.item.capabilities.map((c: string) => (
-                <Tag key={c}>{tr(c)}</Tag>
-              ))}
+          <div className="flex items-start gap-3 mb-3">
+            {logo(info.item)}
+            <div className="flex-1 min-w-0">
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <div className="min-w-0">
+                  <div className="text-[15px] font-semibold text-ink truncate">{info.item.name}</div>
+                  <small className="font-mono text-muted">
+                    {info.item.packageName}@{info.item.version}
+                  </small>
+                </div>
+                <div className="r wrap gap-1 shrink-0">
+                  {info.item.capabilities.map((c: string) => (
+                    <Tag key={c}>{tr(c)}</Tag>
+                  ))}
+                </div>
+              </div>
+              {info.item.summary && (
+                <p className="text-xs text-ink/90 mt-1.5 leading-relaxed">{info.item.summary}</p>
+              )}
             </div>
           </div>
           {info.item.codePlugin && (
             <Notice>
               <strong className="text-amber-400">此社区插件含可执行代码，仅在信任来源时确认安装。</strong>
-              <p>插件在独立进程中运行，仍可访问本机文件和网络。</p>
-              <p className="break-all">安装文件：{info.item.fileList.join(', ')}</p>
-              <p className="break-all">整包 SHA-256 {info.item.bundleSha256}</p>
+              <p className="mt-0.5">
+                插件在独立进程中运行，仍可访问本机文件和网络 · 安装文件（{info.item.fileList.length} 个）：
+                <span className="font-mono text-[11px]">{info.item.fileList.join(', ')}</span>
+              </p>
             </Notice>
           )}
-          {info.item.summary && <p className="text-xs text-ink/90 my-2 leading-relaxed">{info.item.summary}</p>}
           {Array.isArray(info.item.notices) && info.item.notices.length > 0 && (
             <Notice>{info.item.notices.join('；')}</Notice>
           )}
-          <div className="kv-grid my-2">
+          <div className="kv-grid my-2.5">
             <div className="kv-item">
               <small>安装来源</small>
-              <span className="text-xs text-ink truncate block">{info.item.source}</span>
+              <span className="text-xs text-ink truncate block" title={info.item.source}>
+                {info.item.source}
+              </span>
             </div>
             <div className="kv-item">
               <small>运行时</small>
               <span className="text-xs text-ink">
-                {info.item.runtime?.type === 'openai-http' ? 'OpenAI HTTP 独立运行时' : info.item.adapter}
+                {info.item.runtime?.type === 'openai-http'
+                  ? 'OpenAI HTTP 独立运行时'
+                  : info.item.codePlugin
+                    ? `独立进程代码插件 (${info.item.adapter})`
+                    : info.item.adapter}
+              </span>
+            </div>
+            <div className="kv-item">
+              <small>版本快照</small>
+              <span className="text-xs font-mono text-ink truncate block" title={info.item.commit || info.item.integrity || '本地快照'}>
+                {info.item.commit || info.item.integrity || '本地快照'}
+              </span>
+            </div>
+            <div className="kv-item">
+              <small>{info.item.bundleSha256 ? '整包 SHA-256' : '清单 SHA-256'}</small>
+              <span className="text-xs font-mono text-ink truncate block" title={info.item.bundleSha256 || info.item.sha256}>
+                {info.item.bundleSha256 || info.item.sha256}
               </span>
             </div>
           </div>
           {info.item.runtime?.baseUrl && (
-            <small className="block mb-1.5 font-mono">上游地址：{info.item.runtime.baseUrl}</small>
+            <small className="block mb-2 font-mono">上游地址：{info.item.runtime.baseUrl}</small>
           )}
           {info.item.readme && (
-            <div className="my-2.5 max-h-52 overflow-y-auto rounded-panel border border-edge bg-base/55 p-3">
+            <div className="my-2.5 max-h-[46vh] min-h-[180px] overflow-y-auto rounded-panel border border-edge bg-base/55 p-4">
               <MarkdownView
                 content={info.item.readme}
                 onOpenUrl={onOpenUrl}
@@ -317,13 +343,6 @@ export function AppModals({
               />
             </div>
           )}
-          <div className="code-bar">
-            <code>
-              {info.item.commit || info.item.integrity || '本地快照'}
-              <br />
-              SHA-256 {info.item.sha256}
-            </code>
-          </div>
           {info.before && <Notice>将替换已安装版本 {info.before.version}</Notice>}
           <div className="dialog-footer">
             <Button variant="ghost" onClick={close}>

@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client';
 import {
   Icon,
   Logo,
+  hasBuiltinLogo,
   Tag,
   Badge,
   Tabs,
@@ -256,7 +257,24 @@ function App() {
     ? ext.current
     : p || products.find((x) => x.id === ext?.current.adapter);
   const logo = (x: any, boxed = true) => {
-    if (x?.id) return <Logo id={x.id} boxed={boxed} />;
+    if (typeof x?.icon === 'string' && x.icon.startsWith('data:image/svg+xml;base64,')) {
+      const img = <img src={x.icon} alt="" width={20} height={20} className="w-5 h-5 object-contain" />;
+      return boxed ? <span className="logo-box">{img}</span> : img;
+    }
+    if (hasBuiltinLogo(x?.id)) return <Logo id={x.id} boxed={boxed} />;
+    if (typeof x?.avatarUrl === 'string' && x.avatarUrl.startsWith('https://avatars.githubusercontent.com/')) {
+      const img = <img src={x.avatarUrl} alt="" width={22} height={22} className="w-[22px] h-[22px] rounded object-cover" />;
+      return boxed ? <span className="logo-box">{img}</span> : img;
+    }
+    const label = String(x?.name || x?.id || '').trim();
+    if (label) {
+      const ch = label.slice(0, 1).toUpperCase();
+      return (
+        <span className="logo-box text-accent-bright text-xs font-semibold">
+          {ch}
+        </span>
+      );
+    }
     return (
       <span className="logo-box text-accent-bright">
         <Icon i={0} size={18} />
@@ -793,7 +811,7 @@ function App() {
             const acc = s?.account ? accountBadgeTone(s.account) : null;
             return (
               <Row key={c.id} onClick={() => setPage(1, c.id, true)}>
-                {logo(products.find((x) => x.id === c.adapter))}
+                {logo(c.icon ? c : products.find((x) => x.id === c.adapter) || c)}
                 <span className="fill font-medium text-ink">
                   {c.name} · {c.version}
                   {c.runtime?.type === 'openai-http' && (
