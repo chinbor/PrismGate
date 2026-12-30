@@ -12,11 +12,11 @@ import { diffPermissions, extractChangelogRange, fetchGitHubCompareSummary } fro
 import { createStorageManager } from './storage-manager.js';
 import { executor, resultText, parseBackupPayload, resolveBackupPath } from './executor.js';
 import { HealthTracker } from './health.js';
-import { router, fetchHttpModels } from './routes.js';
+import { router, fetchHttpModels, sendAsset } from './routes.js';
 import { localProviders } from './local-providers.js';
 import { PluginHost } from './plugin-host.js';
 import { createCodeInstaller } from './code-install.js';
-import { fetchMediaPreview } from './media-preview.js';
+import { fetchMediaPreview, mediaMime } from './media-preview.js';
 
 const home = process.env.PRISMGATE_NEXT_HOME || path.resolve(__dirname, '../.runtime');
 fs.mkdirSync(home, { recursive: true, mode: 0o700 });
@@ -208,6 +208,23 @@ function activeAssetIds() {
 }
 const routes = router(gateway, read, save, health, id => pluginHost.has(id));
 let apiPort = 0;
+let previewPort = 0;
+const streams = new Map<string, { file: string; mime: string; until: number }>();
+async function previewMedia(a: any) {
+  const found = await gateway('previewAsset', { url: a.url, kind: a.kind, taskId: a.taskId, port: apiPort });
+  if (!found) return fetchMediaPreview(a, { proxyUrl: read('settings')?.proxyUrl || undefined });
+  if (found.error) return found;
+  const [file, mime] = found;
+  if (!mediaMime(mime, a.kind)) return { error: '媒体格式与预期类型不符' };
+  const stat = await fs.promises.lstat(file).catch(() => null);
+  if (!stat?.isFile() || !stat.size) return { error: '本地媒体已被清理或文件为空' };
+  const now = Date.now();
+  for (const [key, value] of streams) if (value.until <= now) streams.delete(key);
+  if (streams.size >= 512) streams.delete(streams.keys().next().value!);
+  const token = randomBytes(32).toString('hex');
+  streams.set(token, { file, mime, until: now + 15 * 60_000 });
+  return { streamUrl: 'http://127.0.0.1:' + previewPort + '/media/' + token, mime, bytes: stat.size, local: true };
+}
 const pending = new Map<string, { until: number; item: any; before: any }>();
 
 async function collectStatuses(installed: Record<string, any>) {
@@ -297,7 +314,7 @@ async function dispatch(action: string, a: any): Promise<any> {
         groups: routes.groups(),
         apiPort,
         installed: Object.values(installed),
-        settings,
+        settings: { ...settings, proxyUrl: undefined },
         topic: read('topic') || [],
         community: read('community') || [],
       };
@@ -438,12 +455,13 @@ async function dispatch(action: string, a: any): Promise<any> {
       const ok = result.status < 400 && !['failed', 'cancelled', 'unknown'].includes(body.status);
       const text = resultText(body);
       const detail =
-        result.localId && ok && !pending && kind !== 'chat'
+        result.localId && ok && !pending
           ? await gateway('taskDetail', { id: result.localId })
           : {};
       return {
         ok,
         pending,
+        id: result.localId,
         text: pending
           ? '任务已提交，请在「任务与作品」中查询进度。'
           : text,
@@ -469,7 +487,8 @@ async function dispatch(action: string, a: any): Promise<any> {
         typeof autoLaunch !== 'boolean'
       )
         throw Error('设置无效');
-      save('settings', { refresh: a.refresh, start: a.start, theme, enableTray, closeToBackground, autoLaunch });
+      save('settings', { refresh: a.refresh, start: a.start, theme, enableTray, closeToBackground, autoLaunch,
+        ...(settings.proxyUrl ? { proxyUrl: settings.proxyUrl } : {}) });
       return true;
     }
     case 'discover': {
@@ -763,7 +782,7 @@ async function dispatch(action: string, a: any): Promise<any> {
       };
     }
     case 'fetchMediaPreview':
-      return fetchMediaPreview(a);
+      return previewMedia(a);
     case 'storageInspect':
       return storageManager.inspect();
     case 'storageCleanCaches':
@@ -806,6 +825,18 @@ async function start() {
   const app = Fastify({ logger: false, bodyLimit: 13 * 1024 * 1024 });
   const token = randomBytes(32).toString('hex');
   const file = path.join(home, 'runtime.json');
+  // 播放器会多次发起 Range，请求凭证只绑定单个文件，不能用于 RPC 或网关。
+  app.get<{ Params: { token: string }; Querystring: { download?: string } }>('/media/:token', async (req, reply) => {
+    const stream = streams.get(req.params.token);
+    if (req.raw.socket.remoteAddress !== '127.0.0.1' || req.headers.host !== '127.0.0.1:' + previewPort ||
+        req.headers.origin !== undefined || !stream || stream.until <= Date.now())
+      return reply.code(403).send({ error: '预览链接无效或已过期' });
+    if (req.query.download === '1') {
+      const ext = stream.mime === 'audio/mpeg' ? 'mp3' : stream.mime.split('/')[1];
+      reply.header('Content-Disposition', 'attachment; filename="media.' + ext + '"');
+    }
+    return sendAsset(req, reply, stream.file, stream.mime);
+  });
   app.post('/rpc', async (req, reply) => {
     if (req.headers.origin || req.headers.authorization !== 'Bearer ' + token)
       return reply.code(403).send({ error: '无权限' });
@@ -822,6 +853,7 @@ async function start() {
     }
   });
   const port = Number(new URL(await app.listen({ host: '127.0.0.1', port: 0 })).port);
+  previewPort = port;
   fs.writeFileSync(file + '.tmp', JSON.stringify({ port, token, pid: process.pid }), { mode: 0o600 });
   fs.renameSync(file + '.tmp', file);
   function autoMaintenance() {

@@ -1,10 +1,48 @@
-import { createReadStream } from 'node:fs';
-import Fastify from 'fastify';
+import { lstat, open } from 'node:fs/promises';
+import { Readable } from 'node:stream';
+import Fastify, { type FastifyRequest, type FastifyReply } from 'fastify';
 import { randomBytes, createHash } from 'node:crypto';
 import { products } from './packages.js';
 import { requestDigest, type executor } from './executor.js';
 import { type HealthTracker, parseRetryAfterMs } from './health.js';
 import { AccountScheduler, meetsTier, quotaState, tierName, tierRank, verificationRequired, type QuotaState } from './account-scheduler.js';
+
+// 网关子密钥与桌面短时预览分别鉴权，仅共享已授权文件的响应实现。
+export async function sendAsset(req: FastifyRequest, reply: FastifyReply, file: string, mime: string) {
+  const stat = await lstat(file).catch(() => null);
+  if (!stat?.isFile()) return reply.code(404).send({ error: '找不到资产' });
+  const size = stat.size;
+  reply.header('X-Content-Type-Options', 'nosniff')
+    .header('Content-Security-Policy', "default-src 'none'; sandbox")
+    .header('Cache-Control', 'private, no-store')
+    .header('Accept-Ranges', 'bytes');
+  let start = 0, end = size - 1;
+  const range = req.headers.range;
+  if (range !== undefined) {
+    const match = /^bytes=(\d*)-(\d*)$/i.exec(range.trim());
+    if (match?.[1]) {
+      start = Number(match[1]);
+      if (match[2]) end = Math.min(end, Number(match[2]));
+    } else if (match?.[2]) {
+      start = Math.max(0, size - Number(match[2]));
+    } else start = size;
+    if (start >= size || start > end) return reply.code(416).header('Content-Range', 'bytes */' + size).send();
+    reply.code(206).header('Content-Range', 'bytes ' + start + '-' + end + '/' + size);
+  }
+  const handle = await open(file, 'r').catch(() => null);
+  const actual = await handle?.stat().catch(() => null);
+  if (!handle || !actual || actual.dev !== stat.dev || actual.ino !== stat.ino || actual.size !== size) {
+    await handle?.close();
+    return reply.removeHeader('Content-Range').code(404).send({ error: '找不到资产' });
+  }
+  reply.type(mime).header('Content-Length', end - start + 1);
+  if (req.method === 'HEAD' || !size) {
+    await handle.close();
+    // Fastify 的自动 HEAD 处理会把空 payload 的长度改为 0，实际文件流则会被读完。
+    return reply.send(Readable.from([]));
+  }
+  return reply.send(handle.createReadStream({ start, end }));
+}
 
 // 仅由本机启动者为隔离联测提供，插件清单和 HTTP 客户端不能授予信任。
 function localEvidence(plugin: any, account: any, model: any) {
@@ -427,11 +465,7 @@ export function router(run: Run, read: (id: string) => any, save: (id: string, v
       app.get(route, async (req: any, reply) => {
         const found = await run('asset', { id: req.params.id, principal: req.principal });
         if (!found) return reply.code(404).send({ error: '找不到资产' });
-        return reply
-          .header('X-Content-Type-Options', 'nosniff')
-          .header('Cache-Control', 'private, no-store')
-          .type(found[1])
-          .send(createReadStream(found[0]));
+        return sendAsset(req, reply, found[0], found[1]);
       });
     for (const [action, contract] of [
       ['lookupRequest', taskContract.idempotency.lookup],

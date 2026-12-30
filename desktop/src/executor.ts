@@ -3,7 +3,11 @@ import { archiveDetail } from './archive.js';
 import { DatabaseSync } from 'node:sqlite';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { basename, dirname, join, resolve } from 'node:path';
-import { lstatSync, readFileSync, mkdirSync, writeFileSync, readdirSync } from 'node:fs';
+import { createWriteStream, lstatSync, mkdirSync, writeFileSync, readdirSync } from 'node:fs';
+import { unlink } from 'node:fs/promises';
+import { pipeline } from 'node:stream/promises';
+import { assetPattern, detectMime, downloadMedia, mediaLimit, mediaMime, sessionCookies,
+  type MediaKind, type PreviewDependencies } from './media-preview.js';
 import type { PluginHost } from './plugin-host.js';
 import { verificationRequired, quotaState, meetsTier } from './account-scheduler.js';
 import { parseRetryAfterMs, HealthTracker } from './health.js';
@@ -187,7 +191,7 @@ export function resultText(result: any): string {
   const values = parts.filter((p): p is string => typeof p === 'string' && !!p.trim());
   return [...new Set(values)].join('\n\n').slice(0, textLimit)
     .replace(/\b(?:authorization|(?:set-)?cookie|(?:access[_-]?|refresh[_-]?|id[_-]?)?token|api[_-]?key|password|secret|signature)["']?\s*[:=]\s*[^\r\n]*/gi, '[已隐藏凭据]')
-    .replace(/\b(?:bearer\s+\S+|sk-[\w-]{10,}|eyJ[\w-]+\.[\w-]+\.[\w-]+)|[\w.+-]+@[\w.-]+\.[a-z]{2,}/gi, '[已隐藏]');
+    .replace(/\b(?:bearer\s+\S+|sk-[\w-]{10,}|eyJ[\w-]+\.[\w-]+\.[\w-]+)|[\w.+-]+@[\w.-]+\.[a-z]{2,}/gi, '[已隐藏]').slice(0, textLimit);
 }
 
 function streamHistory(send: (data: Buffer) => void) {
@@ -253,75 +257,168 @@ export function executor(home: string, host: PluginHost, read: (id: string) => a
   db.exec(
     'CREATE TABLE IF NOT EXISTS node_assets(id TEXT PRIMARY KEY,owner TEXT NOT NULL,mime TEXT NOT NULL)',
   );
-  function persist(data: Buffer, mime: string, owner: string, port: number) {
-    const id = randomUUID();
-    writeFileSync(join(assets, id), data, { mode: 0o600, flag: 'wx' });
-    db.prepare('INSERT INTO node_assets VALUES(?,?,?)').run(id, owner, mime);
-    return 'http://127.0.0.1:' + port + '/v1/assets/' + id;
+  type JobMedia = { owner: string; product: string; account?: string; kind: string; origin: string };
+  function transport(job: JobMedia): PreviewDependencies {
+    function account() {
+      if (!job.account || !job.product || !host.has?.(job.product)) return;
+      return read('ext-accounts/' + job.product)?.find((x: any) =>
+        x.id === job.account && x.profileId && x.enabled !== false && !['verification', 'expired'].includes(x.status));
+    }
+    return {
+      proxyUrl: read('settings')?.proxyUrl || undefined,
+      cookies: target => sessionCookies(target, account()?.session?.cookies),
+      bridge() {
+        const profileId = account()?.profileId;
+        if (profileId) return { home, product: job.product, profileId, origin: job.origin };
+      },
+    };
   }
-  function materialize(result: any, owner: string, port: number) {
+  async function persist(chunks: AsyncIterable<Buffer> | Buffer[], mime: string, owner: string, port: number) {
+    const id = randomUUID(), file = join(assets, id);
+    const out = createWriteStream(file, { mode: 0o600, flags: 'wx' });
+    try {
+      await pipeline(chunks, out);
+      db.prepare('INSERT INTO node_assets VALUES(?,?,?)').run(id, owner, mime);
+      return 'http://127.0.0.1:' + port + '/v1/assets/' + id;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'EEXIST')
+        await unlink(file).catch(() => {});
+      throw error;
+    }
+  }
+  const kinds = ['image', 'video', 'audio'] as const;
+  const dataKind = (kind: string): MediaKind =>
+    kind === 'video' ? 'video' : kind === 'audio' || kind === 'speech' ? 'audio' : 'image';
+  const itemUrl = (item: any) => typeof item === 'string' ? item : item?.url;
+  const urls = (body: any, job: JobMedia, kind: MediaKind): string[] => {
+    const primary = body[kind + 's'];
+    const items = Array.isArray(primary) && primary.length ? primary :
+      dataKind(job.kind) === kind && Array.isArray(body.data) ? body.data : [];
+    return items.map(itemUrl).filter((url: unknown) => typeof url === 'string');
+  };
+  function localize(item: any, url: string) {
+    if (typeof item === 'string') return url;
+    const { b64_json, ...rest } = item;
+    return { ...rest, url };
+  }
+  async function cacheRemote(url: string, kind: MediaKind, job: JobMedia, port: number) {
+    return downloadMedia({ url, kind }, transport(job), (mime, chunks) => persist(chunks, mime, job.owner, port));
+  }
+  async function materialize(result: any, job: JobMedia, port: number) {
     if (!result || typeof result !== 'object') return;
-    const saved = new Map<string, string>();
+    // 诊断数据仅留在任务库，禁止将上游提供的映射当作可信的会话请求目标。
+    delete result.originalUrls;
+    const saved = new Map<string, string | undefined>();
+    const fallback = dataKind(job.kind);
+    if (typeof result.b64_json === 'string' && !result.data) {
+      result.data = [{ b64_json: result.b64_json, mime: result.mime || result.content_type }];
+      delete result.b64_json;
+    }
     for (const key of ['images', 'videos', 'audios', 'data']) {
       if (!Array.isArray(result[key])) continue;
-      result[key] = result[key].map((item: any) => {
-        const value = typeof item === 'string' ? item : item?.url;
-        const data =
-          typeof value === 'string'
-            ? /^data:((?:image|audio|video)\/[a-z0-9.+-]+);base64,([a-z0-9+/=]+)$/i.exec(value)
-            : null;
-        if (!data && !item?.b64_json) return item;
-        const mime = data?.[1] || 'image/png';
-        if (!/^(image\/(png|jpeg|webp|gif)|audio\/(mpeg|wav|ogg)|video\/(mp4|webm))$/.test(mime)) return item;
-        const payload = data?.[2] || item.b64_json;
-        const fingerprint = mime + ':' + hash(payload);
-        const url = saved.get(fingerprint) || persist(Buffer.from(payload, 'base64'), mime, owner, port);
-        saved.set(fingerprint, url);
-        if (typeof item === 'string') return url;
-        const { b64_json, ...rest } = item;
-        return { ...rest, url };
-      });
+      const kind = key === 'data' ? fallback : key.slice(0, -1) as MediaKind;
+      for (const [index, item] of result[key].entries()) {
+        const value = itemUrl(item);
+        const remote = typeof value === 'string' && /^https:\/\//i.test(value);
+        const data = typeof value === 'string' && /^data:/i.test(value)
+          ? /^data:([^;,]+)(?:;[^,]*)?;base64,/i.exec(value) : null;
+        const encoded = data ? value.slice(data[0].length) : item?.b64_json;
+        if (!remote && typeof encoded !== 'string') continue;
+        try {
+          let mime = '', payload = '';
+          if (!remote) {
+            const max = mediaLimit(kind);
+            if (encoded.length > Math.ceil(max / 3) * 4 + 1024) continue;
+            payload = encoded.replace(/\s/g, '');
+            if (!payload || payload.length % 4 === 1 || /[^a-z0-9+/=_-]/i.test(payload)) continue;
+            const declared = String(data?.[1] || item.mime || item.mime_type || item.content_type || '').split(';')[0];
+            mime = detectMime(Buffer.from(payload.slice(0, 32), 'base64'), kind) || declared.toLowerCase() ||
+              { image: 'image/png', audio: 'audio/mpeg', video: 'video/mp4' }[kind];
+            if (!mediaMime(mime, kind)) continue;
+          }
+          const fingerprint = kind + ':' + (remote ? value : mime + ':' + hash(payload));
+          if (!saved.has(fingerprint)) {
+            if (remote) {
+              const local = await cacheRemote(value, kind, job, port);
+              saved.set(fingerprint, typeof local === 'string' ? local : undefined);
+              if (typeof local === 'string') (result.originalUrls ??= {})[assetPattern.exec(local)![1]] = value;
+            } else {
+              const bytes = Buffer.from(payload, 'base64');
+              if (!bytes.length || bytes.length > mediaLimit(kind)) continue;
+              saved.set(fingerprint, await persist([bytes], mime, job.owner, port));
+            }
+          }
+          const url = saved.get(fingerprint);
+          if (url) result[key][index] = localize(item, url);
+        } catch { /* 单项缓存失败保留上游结果，不能改变任务状态。 */ }
+      }
     }
+    if (!result[fallback + 's']?.length && Array.isArray(result.data)) {
+      const found = urls(result, job, fallback);
+      if (found.length) result[fallback + 's'] = found;
+    }
+  }
+  function publicResult(result: any) {
+    const { originalUrls, ...body } = result;
+    return body;
+  }
+  function asset(id: string, owner: string) {
+    if (!/^[a-f0-9-]{36}$/.test(id)) return null;
+    const row = db.prepare('SELECT mime FROM node_assets WHERE id=? AND owner=?').get(id, owner);
+    return row ? [join(assets, id), String(row.mime)] as const : null;
+  }
+
+  // 仅请求确实属于该任务的结果地址才可使用账号会话。归档库没有账号绑定。
+  async function previewAsset({ taskId, url, kind, port }: { taskId?: string; url: string; kind: MediaKind; port: number }) {
+    if (typeof url !== 'string' || !kinds.includes(kind)) return { error: '媒体地址或类型无效' };
+    const id = assetPattern.exec(url)?.[1];
+    const job: any = typeof taskId === 'string'
+      ? db.prepare('SELECT owner,product,account,kind,origin,result,status FROM jobs WHERE id=?').get(taskId) : null;
+    if (!job) return id ? (taskId ? null : asset(id, 'desktop')) : null;
+    const body = JSON.parse(job.result || '{}');
+    const links = urls(body, job, kind);
+    if (id) {
+      if (!links.some(link => assetPattern.exec(link)?.[1] === id)) return { error: '找不到任务资产' };
+      return asset(id, job.owner);
+    }
+    if (!links.includes(url)) {
+      const cached = links.map(link => assetPattern.exec(link)?.[1]).find(key => key && body.originalUrls?.[key] === url);
+      return cached ? asset(cached, job.owner) : null;
+    }
+    if (job.status !== 'succeeded') return null;
+    const local = await cacheRemote(url, kind, job, port);
+    if (typeof local !== 'string') return local;
+    const assetId = assetPattern.exec(local)![1];
+    // 下载期间其他条目也可能回填。重读后同步合并，避免覆盖并发写入。
+    const row = db.prepare("SELECT result FROM jobs WHERE id=? AND owner=? AND status='succeeded'").get(taskId!, job.owner);
+    if (row) {
+      const latest = JSON.parse(String(row.result));
+      for (const key of [kind + 's', ...(dataKind(job.kind) === kind ? ['data'] : [])]) {
+        if (Array.isArray(latest[key]))
+          latest[key] = latest[key].map((item: any) => itemUrl(item) === url ? localize(item, local) : item);
+      }
+      latest.originalUrls = { ...latest.originalUrls, [assetId]: url };
+      db.prepare('UPDATE jobs SET result=? WHERE id=? AND result=?').run(JSON.stringify(latest), taskId!, row.result);
+    }
+    return asset(assetId, job.owner);
   }
   const backups = join(home, 'backups');
   mkdirSync(backups, { recursive: true, mode: 0o700 });
   const legacy = db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='v1_tasks'").get();
   function storedResult(row: any, port: number) {
     const body = JSON.parse(row.result || '{}');
-    const local = /^http:\/\/127\.0\.0\.1:\d+\/v1\/assets\/([a-f0-9-]{36})$/;
     for (const key of ['images', 'videos', 'audios', 'data']) {
       if (!Array.isArray(body[key])) continue;
       body[key] = body[key].map((item: any) => {
         const url = typeof item === 'string' ? item : item?.url;
-        const id = typeof url === 'string' && local.exec(url)?.[1];
+        const id = typeof url === 'string' && assetPattern.exec(url)?.[1];
         if (!id || !db.prepare('SELECT 1 FROM node_assets WHERE id=? AND owner=?').get(id, row.owner))
           return item;
         const current = 'http://127.0.0.1:' + port + '/v1/assets/' + id;
         return typeof item === 'string' ? current : { ...item, url: current };
       });
     }
-    return { ...body, id: row.id, status: row.status };
-  }
-  function preview(items: unknown, owner: string) {
-    if (!Array.isArray(items)) return [];
-    return items
-      .map((item) => (typeof item === 'string' ? item : item?.url))
-      .filter((item) => typeof item === 'string')
-      .map((url) => {
-        const id = /^http:\/\/127\.0\.0\.1:\d+\/v1\/assets\/([a-f0-9-]{36})$/.exec(url)?.[1];
-        if (!id) return url;
-        const asset = db.prepare('SELECT mime FROM node_assets WHERE id=? AND owner=?').get(id, owner);
-        if (
-          !asset ||
-          !/^(image\/(png|jpeg|webp|gif)|audio\/(mpeg|wav|ogg)|video\/(mp4|webm))$/.test(String(asset.mime))
-        )
-          return url;
-        try {
-          return 'data:' + asset.mime + ';base64,' + readFileSync(join(assets, id)).toString('base64');
-        } catch {
-          return url;
-        }
-      });
+    return { ...publicResult(body), id: row.id, status: row.status };
   }
   function history(page?: any) {
     const query = String(page?.query || '')
@@ -496,6 +593,19 @@ export function executor(home: string, host: PluginHost, read: (id: string) => a
       : null;
     const id = task || randomUUID();
     const accountId = ep.accountId;
+    const job = { owner: principal, product, account: accountId, kind, origin: ep.baseUrl };
+    async function complete(result: any) {
+      await materialize(result, job, a.port);
+      const text = resultText(result);
+      const history = kind === 'generate' ? result : Object.fromEntries(
+        ['images', 'audios', 'videos', 'originalUrls'].filter(k => result[k]).map(k => [k, result[k]]));
+      finish(id, 'succeeded', { ...history, text });
+      success();
+    }
+    async function completeAudio(audio: string, contentType: string) {
+      const mime = contentType.split(';')[0].toLowerCase();
+      await complete({ audios: ['data:' + (mediaMime(mime, 'audio') ? mime : 'audio/mpeg') + ';base64,' + audio] });
+    }
     // 轮询已有远端任务不会再次提交生成，不与新请求争用生成租约。
     if (!task && accountId) {
       const account = read('ext-accounts/' + product)?.find((x: any) => x.id === accountId);
@@ -593,10 +703,7 @@ export function executor(home: string, host: PluginHost, read: (id: string) => a
         }
         if (nativeRes?.audio) {
           const mime = String(nativeRes.content_type || 'audio/mpeg').split(';')[0];
-          finish(id, 'succeeded', {
-            audios: [persist(Buffer.from(nativeRes.audio, 'base64'), mime, principal, a.port)],
-          });
-          success();
+          await completeAudio(nativeRes.audio, mime);
           return {
             status,
             localId: id,
@@ -605,16 +712,14 @@ export function executor(home: string, host: PluginHost, read: (id: string) => a
           };
         }
         const result: any = nativeRes?.body || {};
-        if (asynchronous || kind === 'generate') materialize(result, principal, a.port);
         if (!asynchronous && nativeRes?.state === 'failed') {
           finish(id, 'failed', {});
           failure(502);
           return { status: 502, body: { error: '插件未返回可用结果' } };
         }
         if (!asynchronous) {
-          finish(id, 'succeeded', kind === 'generate' ? result : { text: resultText(result) });
-          success();
-          return { status, localId: id, body: result };
+          await complete(result);
+          return { status, localId: id, body: publicResult(result) };
         }
         const remote = nativeRes?.remote || prior?.remote || result.id || result.task_id;
         const state = String(nativeRes?.state || result.status || 'succeeded').toLowerCase();
@@ -628,6 +733,7 @@ export function executor(home: string, host: PluginHost, read: (id: string) => a
         if (normalized === 'processing' && (typeof remote !== 'string' || !remote))
           throw Error('未收到可查询的上游任务编号');
         if (remote) db.prepare('UPDATE jobs SET remote=? WHERE id=?').run(String(remote), id);
+        if (normalized === 'succeeded') await materialize(result, job, a.port);
         const response = { ...result, id, status: normalized, ...(result.task_id ? { task_id: id } : {}) };
         finish(id, normalized, response);
         if (status >= 200 && status < 300) success();
@@ -635,7 +741,7 @@ export function executor(home: string, host: PluginHost, read: (id: string) => a
         return {
           status,
           localId: id,
-          body: { ...JSON.parse(current.result || '{}'), id, status: current.status },
+          body: { ...publicResult(JSON.parse(current.result || '{}')), id, status: current.status },
         };
       }
       const payload = task ? undefined : { ...body, model: a.model };
@@ -676,22 +782,15 @@ export function executor(home: string, host: PluginHost, read: (id: string) => a
       }
       if (kind === 'speech' && !ct.includes('json')) {
         const audio = Buffer.from(await upstream.arrayBuffer()).toString('base64');
-        finish(id, 'succeeded', {
-          audios: [persist(Buffer.from(audio, 'base64'), ct.split(';')[0], principal, a.port)],
-        });
-        success();
+        await completeAudio(audio, ct);
         return { status, localId: id, audio, content_type: ct };
       }
       const result: any = await upstream.json();
-      if (asynchronous || kind === 'generate') materialize(result, principal, a.port);
       if (!asynchronous) {
-        finish(id, 'succeeded', kind === 'generate' ? result : { text: resultText(result) });
-        success();
-        return { status, localId: id, body: result };
+        await complete(result);
+        return { status, localId: id, body: publicResult(result) };
       }
       const remote = prior?.remote || result.id || result.task_id;
-      if (typeof remote !== 'string' || !remote || remote === '.' || remote === '..')
-        throw Error('上游未返回有效任务编号');
       const state = String(result.status || 'queued').toLowerCase();
       const normalized = state === 'unknown' ? 'unknown' : ['succeeded', 'completed', 'success'].includes(state)
         ? 'succeeded'
@@ -700,7 +799,10 @@ export function executor(home: string, host: PluginHost, read: (id: string) => a
           : ['cancelled', 'canceled'].includes(state)
             ? 'cancelled'
             : 'processing';
-      db.prepare('UPDATE jobs SET remote=? WHERE id=?').run(remote, id);
+      if (typeof remote === 'string' && remote && remote !== '.' && remote !== '..')
+        db.prepare('UPDATE jobs SET remote=? WHERE id=?').run(remote, id);
+      else if (normalized === 'processing') throw Error('上游未返回有效任务编号');
+      if (normalized === 'succeeded') await materialize(result, job, a.port);
       const response = { ...result, id, status: normalized, ...(result.task_id ? { task_id: id } : {}) };
       finish(id, normalized, response);
       if (status >= 200 && status < 300) success();
@@ -708,7 +810,7 @@ export function executor(home: string, host: PluginHost, read: (id: string) => a
       return {
         status,
         localId: id,
-        body: { ...JSON.parse(current.result || '{}'), id, status: current.status },
+        body: { ...publicResult(JSON.parse(current.result || '{}')), id, status: current.status },
       };
     } catch (e) {
       if (!task) finish(id, 'unknown', {});
@@ -790,9 +892,9 @@ export function executor(home: string, host: PluginHost, read: (id: string) => a
         return {
           ...detail,
           text: resultText(media),
-          images: preview(media.images || media.data?.map?.((x: any) => x.url), owner),
-          videos: preview(media.videos, owner),
-          audios: preview(media.audios, owner),
+          images: urls(media, r, 'image'),
+          videos: urls(media, r, 'video'),
+          audios: urls(media, r, 'audio'),
         };
       }
       case 'clientCancel':
@@ -818,12 +920,10 @@ export function executor(home: string, host: PluginHost, read: (id: string) => a
         return analytics(db, [1, 7, 30, 90, 365].includes(a.days) ? a.days : 30);
       case 'clientUsage':
         return analytics(db, a.days, a.principal);
-      case 'asset': {
-        const asset = db
-          .prepare('SELECT mime FROM node_assets WHERE id=? AND owner=?')
-          .get(a.id, a.principal);
-        return asset ? [join(assets, a.id), asset.mime] : null;
-      }
+      case 'asset':
+        return asset(a.id, a.principal);
+      case 'previewAsset':
+        return previewAsset(a);
       case 'logs':
         return {
           ok: true,
