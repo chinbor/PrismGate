@@ -1,4 +1,4 @@
-import { codeFiles } from './code-bundle.js';
+import { codeFiles } from '../../packages/gateway/src/code-bundle.js';
 import { webProfiles } from './profiles.js';
 import { installTray } from './tray.js';
 import { app, BrowserWindow, clipboard, dialog, ipcMain, session, shell } from 'electron';

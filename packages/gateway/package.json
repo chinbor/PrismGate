@@ -1,0 +1,14 @@
+{
+  "name": "@prismgate/gateway",
+  "private": true,
+  "version": "1.0.0",
+  "description": "PrismGate 纯 Node 本地多模态网关核心（路由、执行、账号调度、插件宿主与存储管理）",
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "exports": {
+    ".": "./src/service.ts",
+    "./*": "./src/*.ts"
+  }
+}

@@ -25,8 +25,8 @@ async function loadTsModule(relPath) {
   return import(url);
 }
 
-const changelogMod = await loadTsModule('desktop/src/changelog.ts');
-const packagesMod = await loadTsModule('desktop/src/packages.ts');
+const changelogMod = await loadTsModule('packages/gateway/src/changelog.ts');
+const packagesMod = await loadTsModule('packages/gateway/src/packages.ts');
 
 const { compareSemver, extractChangelogRange, diffPermissions, fetchGitHubCompareSummary } = changelogMod;
 const { marketEntries, checkGitHubTopicUpdates, preview, ids } = packagesMod;

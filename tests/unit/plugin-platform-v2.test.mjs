@@ -28,6 +28,7 @@ async function loadProfilesModule() {
     format: 'cjs',
     bundle: true,
     packages: 'external',
+    nodePaths: [join(desktopDir, 'node_modules')],
   });
   const app = new EventEmitter();
   const isolated = {
@@ -71,10 +72,11 @@ async function loadProfilesModule() {
 async function loadPluginHost() {
   const output = join(desktopDir, 'dist', 'host-v2-test.cjs');
   await build({
-    entryPoints: [join(desktopDir, 'src/plugin-host.ts')],
+    entryPoints: [resolve(root, 'packages/gateway/src/plugin-host.ts')],
     platform: 'node',
     bundle: true,
     packages: 'external',
+    nodePaths: [join(desktopDir, 'node_modules')],
     outfile: output,
   });
   return { PluginHost: desktopRequire(output).PluginHost, cleanup: () => rmSync(output, { force: true }) };

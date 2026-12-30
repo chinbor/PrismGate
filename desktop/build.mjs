@@ -3,9 +3,10 @@ import { copyFileSync, mkdirSync } from 'node:fs';
 mkdirSync('dist', { recursive: true });
 for (const name of ['main', 'preload', 'service'])
   await build({
-    entryPoints: ['src/' + name + '.ts'],
+    entryPoints: [name === 'service' ? '../packages/gateway/src/service.ts' : 'src/' + name + '.ts'],
     outfile: 'dist/' + name + '.cjs',
     bundle: true,
+    nodePaths: ['node_modules'],
     platform: 'node',
     packages: name === 'service' ? 'bundle' : 'external',
     format: 'cjs',

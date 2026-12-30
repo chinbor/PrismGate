@@ -16,32 +16,43 @@ function include(dir, names) {
     copyFileSync(file, out);
   }
 }
-include('', 'package.json README.md LICENSE THIRD_PARTY_NOTICES.md AGENTS.md CONTRIBUTING.md CHANGELOG.md');
-include('docs', 'architecture.md inventory.md');
+include('', 'package.json README.md LICENSE THIRD_PARTY_NOTICES.md AGENTS.md CONTRIBUTING.md CHANGELOG.md biome.json');
+include('docs', 'architecture.md inventory.md plugin-development.md');
 include('assets', 'logo.png logo.svg logo.ico');
-include('scripts', 'stage-source.mjs plugin-dev.mjs generate-inventory.mjs daily-radar.mjs');
+include('scripts', 'stage-source.mjs plugin-dev.mjs generate-inventory.mjs daily-radar.mjs build-market.mjs');
 include('notebooks', 'MiniMax_H3_A100.ipynb');
 include('config', 'preinstalled.json plugin-market.json');
 include('config/plugin-examples/flow-video', 'package.json prism-plugin.json');
+include('packages/gateway', 'package.json README.md');
+include(
+  'packages/gateway/src',
+  'account-scheduler.ts analytics.ts archive.ts changelog.ts code-bundle.ts code-install.ts executor.ts health.ts local-providers.ts media-preview.ts packages.ts plugin-host.ts plugin-registry.ts routes.ts service.ts storage-manager.ts',
+);
 include(
   'desktop',
   'package.json package-lock.json tsconfig.json build.mjs dev.mjs launch.mjs stage.mjs mcp.mjs mcp-tools.json plugin-process.mjs plugin-thread.mjs fixture.mjs',
 );
 include(
   'desktop/src',
-  'analytics.ts archive.ts components.tsx executor.ts health.ts icons.ts index.html index.tsx local-providers.ts main.ts packages.ts plugin-host.ts preload.ts profiles.ts routes.ts service.ts theme.css tray.ts',
+  'components.tsx icons.ts index.html index.tsx main.ts preload.ts profiles.ts theme.css tray.ts',
 );
-include('desktop/src/pages', 'AccessPage.tsx SettingsPage.tsx StatsPage.tsx TasksPage.tsx');
-include('desktop/src/modals', 'AppModals.tsx');
+include(
+  'desktop/src/pages',
+  'AccessPage.tsx MarkdownView.tsx MediaPreview.tsx OverviewPage.tsx PluginAboutView.tsx PluginAccountsTab.tsx PluginModelsTab.tsx PluginsPage.tsx RoutesPage.tsx SettingsPage.tsx StatsPage.tsx TasksPage.tsx',
+);
+include(
+  'desktop/src/modals',
+  'AccountModals.tsx AppModals.tsx InstallPluginModal.tsx ModelTestModal.tsx QuickNavModal.tsx TaskDetailModal.tsx',
+);
 include('packages/ui', 'package.json README.md');
 include('packages/ui/src', 'forms.tsx icons.ts index.ts layout.tsx overlay.tsx primitives.tsx theme.css theme.ts');
 include(
   'packages/plugin-sdk',
-  'package.json README.md check.mjs cli.mjs host.mjs index.d.ts index.mjs instantiate.mjs provider-test.mjs provider.mjs web-provider.mjs worker.mjs',
+  'package.json README.md check.mjs cli.mjs host.mjs index.d.ts index.mjs instantiate.mjs provider-test.mjs provider.mjs validation.mjs web-provider.mjs worker.mjs',
 );
 include(
   'tests/unit',
-  'ui-theme.test.mjs plugins-protocol.test.mjs plugin-sdk.test.mjs flow-colab.test.mjs health-backup-diag.test.mjs',
+  'account-benefits.test.mjs account-scheduler.test.mjs changelog-updates.test.mjs community-web.test.mjs flow-colab.test.mjs health-backup-diag.test.mjs media-preview.test.mjs plugin-platform-v2.test.mjs plugin-registry.test.mjs plugin-sdk.test.mjs plugins-protocol.test.mjs storage-manager.test.mjs storage-rpc.test.mjs ui-theme.test.mjs',
 );
 include(
   'tests/integration',
@@ -50,5 +61,5 @@ include(
 include('tests/e2e', 'desktop.test.mjs portable.test.mjs');
 for (const id of plugins) {
   if (!/^[a-z][a-z0-9-]*$/.test(id)) throw Error('无效插件 ID');
-  include('plugins/' + id, 'index.mjs package.json prism-plugin.json');
+  include('plugins/' + id, 'icon.svg index.mjs package.json prism-plugin.json');
 }

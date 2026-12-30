@@ -29,7 +29,7 @@ async function loadTsModule(relPath) {
 }
 
 test('Flow 本地报价诊断不查询上游、不写入、不将缓存积分当成可用额度或现金', async t => {
-  const { router } = await loadTsModule('desktop/src/routes.ts');
+  const { router } = await loadTsModule('packages/gateway/src/routes.ts');
   const cached = { id: 'nano-banana-2.1', credits: 100, billing: { worstCaseCents: 0 } };
   let rows = [], reads = 0;
   const actions = [];
@@ -84,7 +84,7 @@ test('Flow 本地报价诊断不查询上游、不写入、不将缓存积分当
 });
 
 test('真实渠道拒绝客户端自报费用、积分和账号，即使提供模型名也不访问上游', async t => {
-  const { router } = await loadTsModule('desktop/src/routes.ts');
+  const { router } = await loadTsModule('packages/gateway/src/routes.ts');
   const actions = [];
   const app = router(async action => {
     actions.push(action);
@@ -104,7 +104,7 @@ test('真实渠道拒绝客户端自报费用、积分和账号，即使提供�
 });
 
 test('报价签发保留一秒读钟余量，较短的费用声明不得延期', async () => {
-  const { quoteExpiry } = await loadTsModule('desktop/src/routes.ts');
+  const { quoteExpiry } = await loadTsModule('packages/gateway/src/routes.ts');
   const now = 1_800_000_000_000;
   const clientNow = now - 1;
   assert.equal(now + 60_000 - clientNow, 60_001);
@@ -117,7 +117,7 @@ test('报价签发保留一秒读钟余量，较短的费用声明不得延期',
 });
 
 test('HealthTracker 连续失败达到阈值触发冷却，成功清零，过期自动恢复', async () => {
-  const { HealthTracker } = await loadTsModule('desktop/src/health.ts');
+  const { HealthTracker } = await loadTsModule('packages/gateway/src/health.ts');
   let now = 1_000_000;
   const tracker = new HealthTracker({ failureThreshold: 2, cooldownMs: 60_000, now: () => now });
 
@@ -162,7 +162,7 @@ test('HealthTracker 连续失败达到阈值触发冷却，成功清零，过期
 });
 
 test('HealthTracker 遇到 429 立即冷却并支持 retryAfterMs 与账号维度隔离', async () => {
-  const { HealthTracker, parseRetryAfterMs } = await loadTsModule('desktop/src/health.ts');
+  const { HealthTracker, parseRetryAfterMs } = await loadTsModule('packages/gateway/src/health.ts');
   let now = 2_000_000;
   const tracker = new HealthTracker({ failureThreshold: 2, cooldownMs: 60_000, now: () => now });
 
@@ -185,8 +185,8 @@ test('HealthTracker 遇到 429 立即冷却并支持 retryAfterMs 与账号维�
 });
 
 test('路由 select() 在 auto/* 与 priority 组中跳过冷却候选，全部冷却时拒绝派发', async () => {
-  const { HealthTracker } = await loadTsModule('desktop/src/health.ts');
-  const { router } = await loadTsModule('desktop/src/routes.ts');
+  const { HealthTracker } = await loadTsModule('packages/gateway/src/health.ts');
+  const { router } = await loadTsModule('packages/gateway/src/routes.ts');
 
   const now = 3_000_000;
   const health = new HealthTracker({ now: () => now });
@@ -247,8 +247,8 @@ test('路由 select() 在 auto/* 与 priority 组中跳过冷却候选，全部�
 });
 
 test('executor 记录 2xx 成功与 429/5xx 失败，忽略 400 客户端错误', async (t) => {
-  const { HealthTracker } = await loadTsModule('desktop/src/health.ts');
-  const { executor } = await loadTsModule('desktop/src/executor.ts');
+  const { HealthTracker } = await loadTsModule('packages/gateway/src/health.ts');
+  const { executor } = await loadTsModule('packages/gateway/src/executor.ts');
 
   const home = mkdtempSync(join(tmpdir(), 'pg-exec-health-'));
   let run;
@@ -342,7 +342,7 @@ test('executor 记录 2xx 成功与 429/5xx 失败，忽略 400 客户端错误'
 });
 
 test('安全备份路径防穿越校验与非敏感结构解析', async (t) => {
-  const { resolveBackupPath, parseBackupPayload } = await loadTsModule('desktop/src/executor.ts');
+  const { resolveBackupPath, parseBackupPayload } = await loadTsModule('packages/gateway/src/executor.ts');
 
   const dir = mkdtempSync(join(tmpdir(), 'pg-backup-test-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));

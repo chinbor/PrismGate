@@ -10,12 +10,14 @@ import { setImmediate as tick } from 'node:timers/promises';
 import { webProvider } from '../../packages/plugin-sdk/web-provider.mjs';
 
 const desktop = resolve(import.meta.dirname, '../../desktop');
+const gatewaySrc = resolve(import.meta.dirname, '../../packages/gateway/src');
 const require = createRequire(join(desktop, 'package.json'));
 const { build } = require('esbuild');
 const bundle = await build({
-  stdin: { resolveDir: join(desktop, 'src'), contents:
+  stdin: { resolveDir: gatewaySrc, contents:
     ['account-scheduler', 'health', 'routes', 'executor', 'plugin-host'].map(name => "export * from './" + name + ".ts'").join(';') },
   write: false, platform: 'node', format: 'cjs', bundle: true, packages: 'external',
+  nodePaths: [join(desktop, 'node_modules')],
 });
 const mod = { exports: {} };
 new Function('require', 'module', '__dirname', bundle.outputFiles[0].text)(require, mod, join(desktop, 'dist'));
@@ -264,7 +266,8 @@ test('Electron 保活跳过已失效会话，隐藏窗口只回收空闲项并�
   const isolated = { getUserAgent: () => '' };
   const electron = { app, BrowserWindow: Window, session: { fromPartition: () => isolated } };
   const entry = await build({ entryPoints: [join(desktop, 'src/profiles.ts')], write: false,
-    platform: 'node', format: 'cjs', bundle: true, packages: 'external' });
+    platform: 'node', format: 'cjs', bundle: true, packages: 'external',
+    nodePaths: [join(desktop, 'node_modules')] });
   const profilesModule = { exports: {} };
   new Function('require', 'module', '__dirname', entry.outputFiles[0].text)(
     name => name === 'electron' ? electron : require(name), profilesModule, join(desktop, 'dist'));

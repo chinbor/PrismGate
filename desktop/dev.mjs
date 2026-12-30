@@ -36,6 +36,7 @@ function spawnChild(tag, cmd, args, extraEnv = {}) {
 
 const common = {
   bundle: true,
+  nodePaths: [path.join(cwd, 'node_modules')],
   platform: 'node',
   format: 'cjs',
   target: 'node24',
@@ -52,7 +53,7 @@ const contexts = await Promise.all([
   }),
   esbuild.context({
     ...common,
-    entryPoints: ['src/service.ts'],
+    entryPoints: ['../packages/gateway/src/service.ts'],
     outfile: 'dist/service.cjs',
   }),
   esbuild.context({
@@ -77,7 +78,7 @@ spawnChild('css', process.execPath, [twBin, '-i', 'src/theme.css', '-o', 'dist/v
 
 // 开启 esbuild watch
 await Promise.all(contexts.map((c) => c.watch()));
-log('watch', '监听 desktop/src 与 plugins/*/index.mjs 变更中...');
+log('watch', '监听 desktop/src、packages/gateway/src 与 plugins/*/index.mjs 变更中...');
 
 // 拉起 Electron（带 PRISMGATE_DEV=1 热重载）
 spawnChild('electron', String(electronBin), ['.']);

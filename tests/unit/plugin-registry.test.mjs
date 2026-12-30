@@ -32,9 +32,9 @@ async function loadTsModule(relPath) {
   return import(url);
 }
 
-const registryMod = await loadTsModule('desktop/src/plugin-registry.ts');
-const packagesMod = await loadTsModule('desktop/src/packages.ts');
-const codeInstallMod = await loadTsModule('desktop/src/code-install.ts');
+const registryMod = await loadTsModule('packages/gateway/src/plugin-registry.ts');
+const packagesMod = await loadTsModule('packages/gateway/src/packages.ts');
+const codeInstallMod = await loadTsModule('packages/gateway/src/code-install.ts');
 
 const { isOfficialOverridePackage, resolveCatalogView, createPluginRegistry } = registryMod;
 const { preview, products: builtinProducts } = packagesMod;

@@ -1,5 +1,38 @@
 # PrismGate Node 架构
 
+## 目录架构与模块职责
+
+PrismGate 采用 monorepo 工作区结构，将纯 Node 网关内核、Electron 桌面壳、插件 SDK、共享 UI 组件与官方内置插件解耦为独立包：
+
+```mermaid
+flowchart LR
+  UI["desktop/ (Electron + React UI)"] --> IPC["受控 preload IPC / web-bridge"]
+  IPC --> GW["packages/gateway/ (纯 Node 网关核心)"]
+  UI --> SharedUI["packages/ui/ (双主题 Design System)"]
+  GW --> SDK["packages/plugin-sdk/ (契约 / 单一校验源 / CLI)"]
+  GW --> Host["PluginHost (独立进程 JSON-RPC 2.0)"]
+  Host --> Plugins["plugins/ (7 个官方内置插件 / 社区插件)"]
+  GW --> Store["gate.sqlite / tasks.db / 媒体资产与缓存"]
+```
+
+| 目录 | 职责与核心模块 |
+| --- | --- |
+| `packages/gateway/` | **纯 Node 网关内核**（`package.json`、`README.md` 与 `src/` 下 16 个模块，独立于 Electron 与 React）：Fastify 服务与生命周期（`service.ts`）；OpenAI 兼容多模态路由、幂等重放、Range / HTTP 206 资产流式输出（`routes.ts`）；异步任务执行与备份恢复（`executor.ts`）；模型与账号健康度追踪（`health.ts`）；`AccountScheduler` 多档位硬过滤、配额状态判定、并发配额与冷却防风控（`account-scheduler.ts`）；媒体预览代理与 MIME 校验（`media-preview.ts`）；存储治理 `StorageManager`（`storage-manager.ts`）；三层 `PluginRegistry`（官方热覆盖 `override` / 社区安装 `installed` / 内置 `builtin`）与 `@prismgate/plugin-<id>` 官方热覆盖校验（`plugin-registry.ts`）；独立进程 `PluginHost`、JSON-RPC 2.0（protocolVersion 1/2、`stream/chunk` 与 `stream/end` 流式通知）与 Node `--permission` 沙箱（`plugin-host.ts`）；插件包发现/安装/清单与代码包校验（`packages.ts`、`code-bundle.ts`、`code-install.ts`）；本地提供方（`local-providers.ts`）；变更日志与权限差异（`changelog.ts`）；统计与历史归档（`analytics.ts`、`archive.ts`） |
+| `desktop/` | **Electron 桌面壳与 React UI**：主进程、托盘与受控 preload（`src/main.ts`、`src/tray.ts`、`src/preload.ts`）；隔离网页会话、持久化分区与按插件 ID 派生 `pgp1.<pluginId>.<mac>` 令牌的 `web-bridge`（`src/profiles.ts`）；应用入口、通用组件、图标与样式（`src/index.html`、`src/index.tsx`、`src/components.tsx`、`src/icons.ts`、`src/theme.css`）；模块化页面 `src/pages/`（12 个文件：`AccessPage.tsx`、`MarkdownView.tsx`、`MediaPreview.tsx`、`OverviewPage.tsx`、`PluginAboutView.tsx`、`PluginAccountsTab.tsx`、`PluginModelsTab.tsx`、`PluginsPage.tsx`、`RoutesPage.tsx`、`SettingsPage.tsx`、`StatsPage.tsx`、`TasksPage.tsx`）与弹窗 `src/modals/`（6 个文件：`AccountModals.tsx`、`AppModals.tsx`、`InstallPluginModal.tsx`、`ModelTestModal.tsx`、`QuickNavModal.tsx`、`TaskDetailModal.tsx`）；以及子进程入口与 MCP 工具入口（`plugin-process.mjs`、`plugin-thread.mjs`、`mcp.mjs`、`mcp-tools.json`） |
+| `packages/plugin-sdk/` | **插件协议与开发 SDK**：`webProvider`（`web-provider.mjs`）、单一校验源（`validation.mjs`，统一约束安全路径、权限、环境依赖、SVG 图标与包文件清单）、完整 TypeScript 类型声明（`index.d.ts`）、宿主/Worker/测试辅助（`host.mjs`、`worker.mjs`、`provider.mjs`、`provider-test.mjs`、`instantiate.mjs`、`index.mjs`）以及校验与命令行工具（`check.mjs`、`cli.mjs`） |
+| `packages/ui/` | **双主题 Design System 与原语组件**：`theme.css`、`theme.ts`、`primitives.tsx`、`forms.tsx`、`layout.tsx`、`overlay.tsx`、`icons.ts`、`index.ts` |
+| `plugins/` | **7 个官方内置插件**：`aistudio`、`flow`、`flowmusic`、`gemini`、`grok`、`muse`、`vids`（均含 `package.json`、`prism-plugin.json`、`index.mjs` 与 `icon.svg`，零宿主硬编码） |
+| 根配置与工具 | `biome.json`（统一 Biome 静态检查配置）、`config/`（预装清单与插件市场索引）、`scripts/`（源码打包、清单生成、市场构建与插件脚手架）、`docs/`（架构、能力清单与插件开发指南）、`tests/`（单元、集成与端到端测试） |
+
+### 网关核心机制要点
+
+- **调度与防风控**：`account-scheduler.ts` 维护账号状态机（`active`、`refreshing`、`expired`、`verification`、`cooldown`、`backoff`）与额度状态（`ok`、`low`、`exhausted`、`unknown`），支持 `tierRank` / `meetsTier` 订阅档位硬过滤、全局与单产品并发上限以及验证/风控信号识别。
+- **全模态资产与预览**：`routes.ts` 将本地落盘资产通过 `/v1/assets/:id` 与 `/api/v1-gateway/assets/:id` 提供给客户端，并支持 `Accept-Ranges: bytes` 与 HTTP `206` / `416` 流式分片读取；`media-preview.ts` 负责受控远端预览代理（拦截私网地址、按魔数识别 MIME 并限制大小）。
+- **三层插件注册表**：`plugin-registry.ts` 按 `override` → `installed` → `builtin` 优先级解析插件目录视图，官方热覆盖仅允许包名为 `@prismgate/plugin-<id>` 的包覆盖同 ID 内置插件。
+- **独立进程与沙箱**：`plugin-host.ts` 经独立 Node 子进程承载插件通信，支持 JSON-RPC 2.0 协议 v1/v2 与 `stream/chunk`、`stream/end` 流式通知；共享 `node-stdio` 包及声明了受限权限（非 `host` 文件系统且无 `cli` 权限）的外部代码插件以 Node `--permission` 方式启动，仅开放必要读取目录与专属 `plugin-data` 写入目录。
+- **存储治理**：`storage-manager.ts` 统一检查并清理全局与分区缓存及冗余数据库空间，跳过活跃分区和外部托管目录，避免误删运行中数据。
+- **网页桥接令牌**：`profiles.ts` 与 `plugin-host.ts` 使用主令牌对插件 ID 做 HMAC-SHA256 派生（`pgp1.<pluginId>.<mac>`），避免向插件子进程暴露全局 `web-bridge` 主令牌。
+
 ## 插件解耦目标与验收
 
 目标是宿主与插件之间没有私有源码依赖，插件之间没有直接依赖。双方只共享公开、版本化的协议。桌面通过 JSON-RPC 2.0 和独立 Node 子进程通信。Gate 旧同步存储接口由子进程内的 Worker 适配。共享 Prism 包直接使用标准输入输出，不加载 Gate SDK。
@@ -42,7 +75,7 @@ Electron 主进程维护托盘、文件选择和独立网页窗口。渲染层�
 插件可实现只读 readAccountInfo(ctx, account)，登录、手动刷新以及账号页请求 includeBenefits 时调用。列表按会话版本缓存 60 秒，跳过停用账号。仅展示校验过的 tier、expiresAt（套餐到期）、refreshAt（额度刷新）、credits、tokens、computeUnits、unitsPerHour、quotas（分项余量与总量）、modelCount 和检查时间。时间戳使用毫秒。AI Studio 在等级查询缺失时只核对该分区默认账号 Google One 的当前方案，不采用推荐项。无法核实的字段留空，不用会话过期时间推算会员期限，不根据可见模型推断订阅等级。刷新权益失败不阻断登录。展示用的权益快照不能签发报价。
 
 - 内置包导出接收 provider 的 ESM 工厂。插件声明服务地址、网页入口、指南和附加模型。PluginHost 经独立进程调用 status、accounts、models、testModel、power 和内部 endpoint。热替换先校验候选实例，旧实例等请求完成后退出。Worker 不作为第三方代码沙箱。
-- npm、GitHub 和本地市场来源走同一清单解析流程。声明式插件禁止可执行入口。社区 webProvider 允许同名适配器和 web 或 web+api-key 账号驱动，按 package.json 的 files 属性安装扁平的 .mjs、.json 和 .md 文件。最多声明 20 项，每项至多 256 KiB，含自动补齐的 package.json 合计至多 2 MiB。HTTP 兼容包按启用账号分别发现模型，执行绑定到返回该模型的账号。内置产品同名模型优先使用可运行的网页账号，其次按添加顺序选择。更换服务地址前需移除旧账号。详见 [SDK 开发说明](../packages/plugin-sdk/README.md)。
+- npm、GitHub 和本地市场来源走同一清单解析流程。声明式插件禁止可执行入口。社区 webProvider 允许同名适配器和 web 或 web+api-key 账号驱动，按 package.json 的 files 属性安装通过 `packages/plugin-sdk/validation.mjs` 安全路径校验的 `.mjs`、`.json`、`.md` 和 `.svg` 文件（最多声明 40 项，最多 3 级路径，`icon.svg` 需为无脚本无外链且不超过 16 KiB 的纯 SVG）。HTTP 兼容包按启用账号分别发现模型，执行绑定到返回该模型的账号。内置产品同名模型优先使用可运行的网页账号，其次按添加顺序选择。更换服务地址前需移除旧账号。详见 [SDK 开发说明](../packages/plugin-sdk/README.md)。
 - SDK 的 serve 命令用于独立联调，支持模型发现和非流式聊天。桌面后台另有流式聊天、语音、图片和异步媒体路由。两者尚未完全合并。
 
 ### Colab 算力插件
