@@ -135,6 +135,33 @@
       "spec": "@prismgate/plugin-vids@1.0.0"
     }
   ],
-  "community": [],
+  "community": [
+    {
+      "id": "colab",
+      "name": "Google Colab",
+      "version": "1.0.0",
+      "packageName": "prismgate-plugin-colab",
+      "family": "Google",
+      "summary": "用 Google Colab 的远程 CPU / T4 / A100 算力运行开源音视频与图像配方，实时查看计算单元余额与在途实例。",
+      "capabilities": [
+        "image",
+        "video",
+        "audio",
+        "speech",
+        "music"
+      ],
+      "accountDriver": "web",
+      "license": "MIT",
+      "riskNote": "消耗计算单元",
+      "author": "prismgate-dev",
+      "repository": "https://github.com/prismgate-dev/prismgate-plugin-colab",
+      "kind": "git",
+      "spec": "https://github.com/prismgate-dev/prismgate-plugin-colab#66b74e53dc8afd7e8e14aede8d88e952dc2ff970",
+      "tier": "verified",
+      "commit": "66b74e53dc8afd7e8e14aede8d88e952dc2ff970",
+      "icon": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA0OCA0OCIgZmlsbD0ibm9uZSI+CiAgPHBhdGggc3Ryb2tlPSIjZjlhYjAwIiBzdHJva2Utd2lkdGg9IjUiIHN0cm9rZS1saW5lY2FwPSJyb3VuZCIgZD0iTTIyIDE3YTggOCAwIDEgMCAwIDE0Ii8+CiAgPHBhdGggc3Ryb2tlPSIjZTg3MTBhIiBzdHJva2Utd2lkdGg9IjUiIHN0cm9rZS1saW5lY2FwPSJyb3VuZCIgZD0iTTI2IDE3YTggOCAwIDEgMSAwIDE0Ii8+CiAgPHBhdGggc3Ryb2tlPSIjZjlhYjAwIiBzdHJva2Utd2lkdGg9IjUiIHN0cm9rZS1saW5lY2FwPSJyb3VuZCIgZD0iTTIwIDE3bDggMTQiLz4KICA8cGF0aCBzdHJva2U9IiNlODcxMGEiIHN0cm9rZS13aWR0aD0iNSIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIiBkPSJNMjggMTdsLTggMTQiLz4KPC9zdmc+",
+      "codePlugin": true
+    }
+  ],
   "plugins": []
 }

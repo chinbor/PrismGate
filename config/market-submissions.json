@@ -5,5 +5,11 @@
     "officialScope": "@prismgate",
     "repository": "https://github.com/prismgate-dev/PrismGate"
   },
-  "community": []
+  "community": [
+    {
+      "kind": "git",
+      "spec": "https://github.com/prismgate-dev/prismgate-plugin-colab#66b74e53dc8afd7e8e14aede8d88e952dc2ff970",
+      "tier": "verified"
+    }
+  ]
 }
