@@ -78,6 +78,10 @@ export function AppModals({
   copyText,
   runTestModel,
 }: AppModalsProps) {
+  const [showFullDocs, setShowFullDocs] = React.useState(false);
+  React.useEffect(() => {
+    setShowFullDocs(false);
+  }, [modal, info?.ticket]);
   if (!modal) return null;
   function results(data: any) {
     return (
@@ -109,8 +113,31 @@ export function AppModals({
       </>
     );
   }
+  const installItem = modal === '确认安装' ? info?.item : null;
+  const installIsSameVersion = Boolean(
+    installItem &&
+      (typeof info?.sameVersion === 'boolean'
+        ? info.sameVersion
+        : info?.before &&
+          info.before.version === installItem.version &&
+          (!installItem.commit || !info.before.commit || info.before.commit === installItem.commit) &&
+          (!installItem.bundleSha256 ||
+            !info.before.bundleSha256 ||
+            info.before.bundleSha256 === installItem.bundleSha256)),
+  );
+  const modalTitle =
+    modal === '确认安装' && installItem
+      ? installIsSameVersion
+        ? '已是最新版本'
+        : info?.before
+          ? '确认升级'
+          : '确认安装'
+      : modal;
+  const modalSize =
+    modal === '任务与作品详情' || (modal === '确认安装' && !installIsSameVersion) ? 'lg' : 'default';
+
   return (
-    <Modal title={modal} close={close} size={modal === '确认安装' || modal === '任务与作品详情' ? 'lg' : 'default'}>
+    <Modal title={modalTitle} close={close} size={modalSize}>
       {modal === '创建子密钥' ? (
         <>
           <Field
@@ -267,57 +294,239 @@ export function AppModals({
       ) : modal === '确认安装' ? (
         (() => {
           const item = info.item;
-          const isSameVersion = Boolean(
-            info.before &&
-              info.before.version === item.version &&
-              (!item.commit || !info.before.commit || info.before.commit === item.commit),
-          );
+          const isSameVersion = installIsSameVersion;
+          const isUpgrade = Boolean(info.before && !isSameVersion);
           const repoBase =
             item.kind === 'git' && typeof item.source === 'string' && item.source.startsWith('https://github.com/')
               ? item.source.split('#')[0].replace(/\.git$/i, '')
               : typeof item.repository === 'string' && item.repository.startsWith('https://')
                 ? item.repository.replace(/\.git$/i, '').replace(/\/+$/, '')
                 : '';
+          const compareSourceUrl =
+            isUpgrade &&
+            repoBase &&
+            repoBase.startsWith('https://github.com/') &&
+            info.before?.commit &&
+            item.commit &&
+            info.before.commit !== item.commit
+              ? `${repoBase}/compare/${info.before.commit}...${item.commit}`
+              : '';
           const inspectSourceUrl =
-            repoBase && item.commit && repoBase.startsWith('https://github.com/')
+            compareSourceUrl ||
+            (repoBase && item.commit && repoBase.startsWith('https://github.com/')
               ? `${repoBase}/tree/${item.commit}`
               : repoBase ||
                 (item.kind === 'npm' && item.packageName
                   ? `https://www.npmjs.com/package/${item.packageName}`
-                  : '');
+                  : ''));
           const perms = item.permissions;
+          const permDiff = item.permissionDiff;
           const prereqs: any[] = Array.isArray(item.prerequisites) ? item.prerequisites : [];
-          const fsLabel =
-            perms?.filesystem === 'none'
+          const formatFsScope = (scope?: string) =>
+            scope === 'none'
               ? '无需本地文件'
-              : perms?.filesystem === 'plugin-data'
+              : scope === 'plugin-data'
                 ? '仅插件数据目录'
-                : perms?.filesystem === 'host'
+                : scope === 'host'
                   ? '宿主文件读写'
-                  : '';
-          return (
-            <>
-              <div className="flex items-start gap-3 mb-3">
-                {logo(item)}
-                <div className="flex-1 min-w-0">
-                  <div className="flex items-center justify-between gap-2 flex-wrap">
-                    <div className="min-w-0">
-                      <div className="text-[15px] font-semibold text-ink truncate">{item.name}</div>
-                      <small className="font-mono text-muted">
-                        {item.packageName}@{item.version}
-                      </small>
+                  : scope || '';
+          const fsLabel = formatFsScope(perms?.filesystem);
+          const changelogContent =
+            (typeof item.changelogRange === 'string' && item.changelogRange.trim()) ||
+            (typeof item.changelog === 'string' && item.changelog.trim()) ||
+            '';
+          const compareCommits: Array<{ sha: string; message: string; author?: string; date?: string }> =
+            Array.isArray(item.compareCommits) ? item.compareCommits : [];
+
+          const pluginHeader = (compact = false) => (
+            <div className="flex items-start gap-3 mb-3">
+              {logo(item)}
+              <div className="flex-1 min-w-0">
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <div className="min-w-0">
+                    <div className="text-[15px] font-semibold text-ink truncate">{item.name}</div>
+                    <small className="font-mono text-muted">
+                      {item.packageName}@{item.version}
+                    </small>
+                  </div>
+                  <div className="r wrap gap-1 shrink-0">
+                    {(item.capabilities || []).map((c: string) => (
+                      <Tag key={c}>{tr(c)}</Tag>
+                    ))}
+                  </div>
+                </div>
+                {!compact && item.summary && (
+                  <p className="text-xs text-ink/90 mt-1.5 leading-relaxed">{item.summary}</p>
+                )}
+              </div>
+            </div>
+          );
+
+          // 状态 A：同版本
+          if (isSameVersion) {
+            return (
+              <>
+                {pluginHeader(true)}
+                <Notice>
+                  <strong className="text-ink">当前已是最新版本 v{item.version}，无需升级。</strong>
+                  {item.commit && (
+                    <span className="block mt-1 font-mono text-[11px] text-soft">
+                      当前提交：{item.commit.slice(0, 7)}
+                    </span>
+                  )}
+                </Notice>
+                <div className="dialog-footer">
+                  {inspectSourceUrl && onOpenUrl && (
+                    <Button variant="ghost" onClick={() => onOpenUrl(inspectSourceUrl)}>
+                      查看源码 ↗
+                    </Button>
+                  )}
+                  <span className="fill" />
+                  <Button
+                    variant="ghost"
+                    disabled={loading}
+                    onClick={() => mutate('install', { ticket: info.ticket })}
+                  >
+                    强制覆盖重装
+                  </Button>
+                  <Button variant="primary" onClick={close}>
+                    关闭
+                  </Button>
+                </div>
+              </>
+            );
+          }
+
+          // 状态 B：版本升级（聚焦本次变更）
+          if (isUpgrade) {
+            return (
+              <>
+                {pluginHeader(true)}
+                <div className="my-2.5 rounded-panel border border-accent/35 bg-accent/10 px-3.5 py-2.5 flex items-center justify-between gap-2 flex-wrap text-xs">
+                  <span className="font-mono text-ink font-medium">
+                    v{info.before.version}
+                    {info.before.commit ? ` (${info.before.commit.slice(0, 7)})` : ''} → v{item.version}
+                    {item.commit ? ` (${item.commit.slice(0, 7)})` : ''}
+                  </span>
+                  <span className="text-soft">保留旧版本快照，支持一键回滚</span>
+                </div>
+
+                {permDiff?.expanded && (
+                  <div className="my-2.5 rounded-panel border border-critical/40 bg-critical/10 p-3 space-y-1.5 text-xs">
+                    <div className="font-semibold text-critical">注意：新版本申请了更多权限</div>
+                    <ul className="pl-4 list-disc space-y-1 text-ink/90">
+                      {Array.isArray(permDiff.addedNetwork) && permDiff.addedNetwork.length > 0 && (
+                        <li>
+                          新增外网域名：
+                          <span className="font-mono">{permDiff.addedNetwork.join(', ')}</span>
+                        </li>
+                      )}
+                      {Array.isArray(permDiff.addedCli) && permDiff.addedCli.length > 0 && (
+                        <li>
+                          新增外部 CLI：
+                          <span className="font-mono">{permDiff.addedCli.join(', ')}</span>
+                        </li>
+                      )}
+                      {permDiff.browserExpanded && <li>浏览器权限扩大：新增浏览器控制权限</li>}
+                      {permDiff.filesystemExpanded && (
+                        <li>
+                          文件范围扩大：{formatFsScope(permDiff.filesystemExpanded.from)} →{' '}
+                          {formatFsScope(permDiff.filesystemExpanded.to)}
+                        </li>
+                      )}
+                    </ul>
+                  </div>
+                )}
+
+                <div className="my-2.5 rounded-panel border border-edge bg-base/55 p-3.5">
+                  <div className="text-xs font-semibold text-ink mb-2">本次更新内容（Changelog）</div>
+                  {changelogContent ? (
+                    <div className="max-h-[42vh] overflow-y-auto pr-1">
+                      <MarkdownView
+                        content={changelogContent}
+                        onOpenUrl={onOpenUrl}
+                        onCopy={(text, label) => copyText(text, label || '代码已复制')}
+                      />
                     </div>
-                    <div className="r wrap gap-1 shrink-0">
-                      {item.capabilities.map((c: string) => (
-                        <Tag key={c}>{tr(c)}</Tag>
+                  ) : compareCommits.length > 0 ? (
+                    <div className="max-h-[38vh] overflow-y-auto rounded-control border border-edge bg-raised/50 divide-y divide-edge/70">
+                      {compareCommits.map((c) => (
+                        <div key={c.sha} className="px-3 py-2 text-xs flex items-start gap-2.5">
+                          <span className="font-mono text-[11px] text-accent-bright shrink-0 mt-0.5">
+                            {c.sha.slice(0, 7)}
+                          </span>
+                          <span className="fill text-ink leading-relaxed break-words">
+                            {c.message || '(无提交说明)'}
+                          </span>
+                          {c.author && (
+                            <span className="text-[11px] text-muted shrink-0 whitespace-nowrap">
+                              {c.author}
+                            </span>
+                          )}
+                        </div>
                       ))}
                     </div>
-                  </div>
-                  {item.summary && (
-                    <p className="text-xs text-ink/90 mt-1.5 leading-relaxed">{item.summary}</p>
+                  ) : (
+                    <p className="text-xs text-muted m-0">
+                      该版本未提供更新日志，可点击左下角查看源码对比。
+                    </p>
                   )}
                 </div>
-              </div>
+
+                {(item.readme || (Array.isArray(item.notices) && item.notices.length > 0)) && (
+                  <div className="my-2.5">
+                    <button
+                      type="button"
+                      className="inline-flex items-center gap-1.5 text-xs text-soft hover:text-ink transition-colors"
+                      onClick={() => setShowFullDocs((v) => !v)}
+                    >
+                      <span>{showFullDocs ? '收起完整插件说明 ▲' : '查看完整插件说明 ▼'}</span>
+                    </button>
+                    {showFullDocs && (
+                      <div className="mt-2 space-y-2.5">
+                        {Array.isArray(item.notices) && item.notices.length > 0 && (
+                          <Notice>{item.notices.join('；')}</Notice>
+                        )}
+                        {item.readme && (
+                          <div className="max-h-[36vh] overflow-y-auto rounded-panel border border-edge bg-base/55 p-4">
+                            <MarkdownView
+                              content={item.readme}
+                              onOpenUrl={onOpenUrl}
+                              onCopy={(text, label) => copyText(text, label || '代码已复制')}
+                            />
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                <div className="dialog-footer">
+                  {inspectSourceUrl && onOpenUrl && (
+                    <Button variant="ghost" onClick={() => onOpenUrl(inspectSourceUrl)}>
+                      查看源码 ↗
+                    </Button>
+                  )}
+                  <span className="fill" />
+                  <Button variant="ghost" onClick={close}>
+                    取消
+                  </Button>
+                  <Button
+                    variant="primary"
+                    disabled={loading}
+                    onClick={() => mutate('install', { ticket: info.ticket })}
+                  >
+                    确认升级
+                  </Button>
+                </div>
+              </>
+            );
+          }
+
+          // 状态 C：首次安装
+          return (
+            <>
+              {pluginHeader(false)}
               {item.codePlugin && (
                 <Notice>
                   <strong className="text-warning">此社区插件含可执行代码，仅在信任来源时确认安装。</strong>
@@ -397,19 +606,6 @@ export function AppModals({
                   />
                 </div>
               )}
-              {info.before && (
-                <Notice>
-                  {isSameVersion ? (
-                    <>当前已安装相同版本 v{item.version}，确认将重新覆盖安装</>
-                  ) : (
-                    <>
-                      将从 {info.before.version}
-                      {info.before.commit ? ` (${info.before.commit.slice(0, 7)})` : ''} 升级为 {item.version}
-                      {item.commit ? ` (${item.commit.slice(0, 7)})` : ''}，旧版本快照将保留以支持回滚
-                    </>
-                  )}
-                </Notice>
-              )}
               <div className="dialog-footer">
                 {inspectSourceUrl && onOpenUrl && (
                   <Button variant="ghost" onClick={() => onOpenUrl(inspectSourceUrl)}>
@@ -420,8 +616,12 @@ export function AppModals({
                 <Button variant="ghost" onClick={close}>
                   取消
                 </Button>
-                <Button variant="primary" onClick={() => mutate('install', { ticket: info.ticket })}>
-                  {!info.before ? '确认安装' : isSameVersion ? '重新安装' : '确认升级'}
+                <Button
+                  variant="primary"
+                  disabled={loading}
+                  onClick={() => mutate('install', { ticket: info.ticket })}
+                >
+                  确认安装
                 </Button>
               </div>
             </>

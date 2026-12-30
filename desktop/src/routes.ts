@@ -3,7 +3,8 @@ import Fastify from 'fastify';
 import { randomBytes, createHash } from 'node:crypto';
 import { products } from './packages.js';
 import { requestDigest, type executor } from './executor.js';
-import type { HealthTracker } from './health.js';
+import { type HealthTracker, parseRetryAfterMs } from './health.js';
+import { AccountScheduler, meetsTier, quotaState, tierName, tierRank, verificationRequired, type QuotaState } from './account-scheduler.js';
 
 // 仅由本机启动者为隔离联测提供，插件清单和 HTTP 客户端不能授予信任。
 function localEvidence(plugin: any, account: any, model: any) {
@@ -36,46 +37,158 @@ function localEvidence(plugin: any, account: any, model: any) {
   };
 }
 
-export async function fetchHttpModels(plugin: any, accountsList: any[], internal = false) {
+type Evidence = ReturnType<typeof localEvidence>;
+type Option = {
+  accountId: string;
+  tier?: string | null;
+  requiredTier?: string | null;
+  quotaState: QuotaState;
+  unavailableReason?: string | null;
+  evidence?: Evidence;
+};
+type Model = {
+  id: string;
+  category: string;
+  accountId?: string;
+  accountIds?: string[];
+  accountOptions?: Option[];
+  requiredTier?: string | null;
+  tier?: string | null;
+  quotaState?: QuotaState;
+  eligibleAccountCount?: number;
+  totalAccountCount?: number;
+  unavailableReason?: string | null;
+  retryAfterMs?: number;
+  evidence?: Evidence;
+};
+function summary(m: Model) {
+  return {
+    requiredTier: tierName(m.requiredTier ?? m.tier),
+    eligibleAccountCount: m.eligibleAccountCount ?? 0,
+    totalAccountCount: m.totalAccountCount ?? 0,
+    quotaState: m.quotaState ?? 'unknown',
+    unavailableReason: m.unavailableReason ?? null,
+  };
+}
+
+function rankAccounts(product: string, model: Model, accounts: any[], scheduler: AccountScheduler, health?: HealthTracker) {
+  const modelId = product + '/' + model.id;
+  const requiredTier = tierName(model.requiredTier ?? model.tier);
+  const ids = model.accountIds?.length ? model.accountIds : model.accountId ? [model.accountId] : [];
+  const options: Option[] = model.accountOptions?.length ? model.accountOptions : ids.map(accountId =>
+    ({ accountId, quotaState: quotaState(model) }));
+  const modelWait = health?.remainingMs(modelId) ?? 0;
+  const candidates = options.map(option => {
+    const { accountId } = option;
+    const account = accounts.find(a => a.id === accountId);
+    const state = scheduler.snapshot(product, accountId);
+    const tier = option.tier ?? account?.tier ?? account?.accountInfo?.tier;
+    const required = option.requiredTier ?? requiredTier;
+    const quota = quotaState(option, account);
+    const retry = Math.max(modelWait, health?.remainingMs({ modelId, accountId }) ?? 0, state.retryAfterMs);
+    const reason = account?.enabled === false ? 'disabled'
+      : ['verification', 'expired', 'error', 'disabled'].includes(account?.status) ? account.status
+      : state.state !== 'active' ? state.state
+      : retry ? 'cooldown'
+      : !model.accountOptions?.length && model.eligibleAccountCount === 0 ? model.unavailableReason || 'unavailable'
+      : option.unavailableReason || (!meetsTier(tier, required) ? 'tier' : quota === 'exhausted' ? 'exhausted'
+        : state.busy ? 'busy' : null);
+    return { ...option, quotaState: quota, reason, retry, lastUsed: state.lastUsed,
+      rank: tierRank(tier) < 0 ? Number.MAX_SAFE_INTEGER : tierRank(tier) };
+  });
+  const eligible = candidates.filter(x => !x.reason);
+  const order = ['ok', 'unknown', 'low', 'exhausted'];
+  eligible.sort((a,b) => order.indexOf(a.quotaState) - order.indexOf(b.quotaState) ||
+    a.rank - b.rank || a.lastUsed - b.lastUsed);
+  const best = eligible[0];
+  const wait = candidates.filter(x => x.retry > 0).sort((a,b) => a.retry - b.retry)[0];
+  const retryAfterMs = wait?.retry || modelWait || undefined;
+  // 无账号的共享协议插件仍可路由。显式报告零可用账号的模型不可退回默认账号。
+  const unavailableReason = best ? null : wait?.reason || candidates[0]?.reason || model.unavailableReason ||
+    (retryAfterMs ? 'cooldown' : quotaState(model) === 'exhausted' ? 'exhausted' : model.eligibleAccountCount === 0 ? 'unavailable' : null);
+  return {
+    ...model, requiredTier, accountId: best?.accountId, evidence: best?.evidence,
+    accountIds: eligible.map(x => x.accountId), totalAccountCount: model.totalAccountCount ?? (accounts.length || options.length),
+    eligibleAccountCount: eligible.length, quotaState: best?.quotaState ?? candidates[0]?.quotaState ?? quotaState(model),
+    unavailableReason, retryAfterMs: best ? undefined : retryAfterMs,
+  };
+}
+
+// 只保留可公开的目录字段。冷却期间展示上一次目录，不向已熔断账号重新请求 /models。
+const catalogs = new WeakMap<AccountScheduler, Map<string, Model[]>>();
+export async function fetchHttpModels(plugin: any, accountsList: any[], internal = false,
+  scheduler = new AccountScheduler(), health?: HealthTracker) {
   const active = accountsList.filter(
     (x) => x.enabled !== false && x.apiKey && (!x.baseUrl || x.baseUrl === plugin.runtime.baseUrl),
   );
-  const lists = await Promise.allSettled(
-    active.map(async (account) => {
-      const r = await fetch(plugin.runtime.baseUrl + '/models', {
-        redirect: 'error',
-        headers: { Authorization: 'Bearer ' + account.apiKey },
-        signal: AbortSignal.timeout(8000),
+  const cache = catalogs.get(scheduler) ?? new Map<string, Model[]>();
+  catalogs.set(scheduler, cache);
+  const discover = async (account: any) => {
+    const key = JSON.stringify([plugin.id, account.id, plugin.runtime.baseUrl, account.revision]);
+    const state = scheduler.snapshot(plugin.id, account.id);
+    if (state.state !== 'active' || ['verification', 'expired'].includes(account.status)) return cache.get(key) ?? [];
+    const r = await fetch(plugin.runtime.baseUrl + '/models', {
+      redirect: 'error', headers: { Authorization: 'Bearer ' + account.apiKey }, signal: AbortSignal.timeout(8000),
+    });
+    if (!r.ok) {
+      if (r.status === 429) scheduler.block(plugin.id, account.id, 'cooldown', parseRetryAfterMs(r.headers.get('retry-after')));
+      else if (r.status === 401) scheduler.block(plugin.id, account.id, 'expired');
+      else if (r.status === 403 && verificationRequired(await r.json().catch(() => null)))
+        scheduler.block(plugin.id, account.id, 'verification');
+      else if (r.status >= 500) scheduler.block(plugin.id, account.id, 'backoff');
+      if (!r.bodyUsed) await r.body?.cancel();
+      if (scheduler.snapshot(plugin.id, account.id).state !== 'active') return cache.get(key) ?? [];
+      throw Error('读取模型失败');
+    }
+    const body = (await r.json()) as any;
+    if (!Array.isArray(body?.data)) throw Error('模型列表无效');
+    const rows: Model[] = [];
+    for (const m of body.data) {
+      if (typeof m?.id !== 'string' || !m.id || m.allowed === false || m.enabled === false) continue;
+      const requiredTier = tierName(m.requiredTier ?? m.tier);
+      rows.push({
+        id: m.id, requiredTier, quotaState: quotaState(m, account),
+        category: typeof m.category === 'string' ? m.category : plugin.capabilities?.[0] || 'text',
+        ...(internal ? { evidence: localEvidence(plugin, account, m) } : {}),
       });
-      if (!r.ok) {
-        await r.body?.cancel();
-        throw Error('读取模型失败');
-      }
-      const body = (await r.json()) as any;
-      if (!Array.isArray(body?.data)) throw Error('模型列表无效');
-      return body.data;
-    }),
-  );
-  if (active.length && lists.every((l) => l.status === 'rejected')) throw Error('无法拉取插件模型列表');
-  const merged = new Map<string, { id: string; category: string; accountId: string; evidence?: ReturnType<typeof localEvidence> }>();
+    }
+    cache.set(key, rows.map(({evidence, ...row}) => row));
+    return rows;
+  };
+  const lists: PromiseSettledResult<Model[]>[] = [];
+  let cursor = 0;
+  // 保持账号顺序，限制每轮目录请求的扇出。
+  await Promise.all(Array.from({ length: Math.min(2, active.length) }, async () => {
+    while (cursor < active.length) {
+      const i = cursor++;
+      try { lists[i] = { status: 'fulfilled', value: await discover(active[i]) }; }
+      catch (reason) { lists[i] = { status: 'rejected', reason }; }
+    }
+  }));
+  if (active.length && lists.every(l => l.status === 'rejected')) throw Error('无法拉取插件模型列表');
+  const merged = new Map<string, Model>();
   lists.forEach((list, i) => {
     if (list.status !== 'fulfilled') return;
     for (const m of list.value) {
-      if (typeof m?.id !== 'string' || !m.id || merged.has(m.id)) continue;
-      merged.set(m.id, {
-        id: m.id,
-        accountId: active[i].id,
-        ...(internal ? { evidence: localEvidence(plugin, active[i], m) } : {}),
-        category: typeof m.category === 'string' ? m.category : plugin.capabilities[0] || 'text',
-      });
+      const model = merged.get(m.id) ?? { ...m, accountOptions: [] };
+      const accountId = active[i].id;
+      if (!model.accountOptions!.some(o => o.accountId === accountId))
+        model.accountOptions!.push({ accountId, requiredTier: m.requiredTier, quotaState: m.quotaState!, evidence: m.evidence });
+      merged.set(m.id, model);
     }
   });
-  return [...merged.values()];
+  return [...merged.values()].map(m => {
+    const result = rankAccounts(plugin.id, m, active, scheduler, health);
+    // 桌面试运行只识别 offline，不能让未选中账号的模型落入默认端点。
+    return !internal && result.unavailableReason ? { ...result, offline: true } : result;
+  });
 }
 
 // 目录没有逐请求报价。不能把积分余额或“已登录”解释为免费。
-function publicModel({ id, category, evidence }: { id: string; category?: string; evidence?: ReturnType<typeof localEvidence> }) {
+function publicModel(model: Partial<Model> & { id: string }) {
+  const { id, category, evidence } = model;
   return {
+    ...(model.totalAccountCount !== undefined ? summary(model as Model) : {}),
     id,
     category,
     billing: evidence?.billing ?? { costType: 'unknown', worstCaseCents: null, currency: null, source: null, asOf: null },
@@ -132,67 +245,60 @@ export function router(run: Run, read: (id: string) => any, save: (id: string, v
       (x: any) => x?.enabled && x?.current?.runtime?.type === 'openai-http',
     ) as any[];
   }
+  const scheduler = health?.scheduler ?? run.scheduler ?? new AccountScheduler();
   async function models(targets?: string[]) {
     const status = await run('status');
-    const lists = await Promise.all(
-      providers()
-        .filter((p) => !targets || targets.some((id) => id.startsWith(p.id + '/')))
-        .filter((p) => status.some((x: any) => x.id === p.service && x.running))
-        .map(async (p) => {
-          const list = await run('models', { product: p.id }).catch(() => []);
-          return list
-            .filter((m: any) => !m.offline)
-            .map((m: any) => ({
-              id: p.id + '/' + m.id,
-              model: p.service + '/' + m.id,
-              accountId: m.accountId,
-              accountIds:
-                Array.isArray(m.accountIds) && m.accountIds.length
-                  ? m.accountIds.filter((x: unknown) => typeof x === 'string' && x)
-                  : m.accountId
-                    ? [m.accountId]
-                    : [],
-              category: m.category,
-            }));
-        }),
-    );
-    const httpLists = await Promise.all(
-      httpPlugins()
-        .filter((x) => !targets || targets.some((id) => id.startsWith(x.current.id + '/')))
-        .map(async (x) => {
-          const accs: any[] = read('ext-accounts/' + x.current.id) || [];
-          const items = await fetchHttpModels(x.current, accs, true).catch(() => []);
-          return items.map((m) => ({
-            id: x.current.id + '/' + m.id,
-            model: m.id,
-            category: m.category,
-            accountId: m.accountId,
-            accountIds: m.accountId ? [m.accountId] : [],
-            runtime: true,
-            evidence: m.evidence,
-          }));
-        }),
-    );
-    return [...lists.flat(), ...httpLists.flat()] as {
-      id: string;
-      model: string;
-      category: string;
-      evidence?: ReturnType<typeof localEvidence>;
-      runtime?: boolean;
-      accountId?: string;
-      accountIds?: string[];
-    }[];
+    const requested = (id: string) => !targets || targets.some(t => t.startsWith(id + '/'));
+    const lists = await Promise.all(providers().filter(p => requested(p.id)).map(async p => {
+      const accounts: any[] = read('ext-accounts/' + p.id) || [];
+      const running = status.some((x: any) => x.id === p.service && x.running);
+      const list: Model[] = running ? await run('models', { product: p.id }).catch(() => []) : [];
+      return list.filter((m: any) => !m.offline).map(m => ({
+        ...rankAccounts(p.id, m, accounts, scheduler, health),
+        id: p.id + '/' + m.id, model: p.service + '/' + m.id, runtime: false,
+      }));
+    }));
+    const httpLists = await Promise.all(httpPlugins().filter(x => requested(x.current.id)).map(async x => {
+      const accs: any[] = read('ext-accounts/' + x.current.id) || [];
+      const items = await fetchHttpModels(x.current, accs, true, scheduler, health).catch(() => []);
+      return items.map(m => ({ ...m, id: x.current.id + '/' + m.id, model: m.id, runtime: true }));
+    }));
+    return [...lists.flat(), ...httpLists.flat()];
   }
-  function bindHealthyAccount<T extends { id: string; accountId?: string; accountIds?: string[] }>(item: T): T {
-    const ids = item.accountIds?.length ? item.accountIds : item.accountId ? [item.accountId] : [];
-    if (ids.length <= 1) return item;
-    const healthyId = ids.find((aid) => !health?.isCooling({ modelId: item.id, accountId: aid }));
-    return { ...item, accountId: healthyId ?? ids[0] };
+  function unavailable(reason: string, retryAfterMs?: number) {
+    const status = ['verification', 'expired', 'tier', 'disabled', 'unauthorized'].includes(reason) ? 403 : 429;
+    const error = '没有可用账号，' + (status === 403 ? '请核对登录状态和模型权限' : '请稍后重试或核对额度');
+    return Object.assign(Error(error), { status, statusCode: status, code: 'NO_ELIGIBLE_ACCOUNT',
+      unavailableReason: reason, retryAfterMs });
   }
-  function hasHealthyAccount(item: { id: string; accountId?: string; accountIds?: string[] }) {
-    const ids = item.accountIds?.length ? item.accountIds : item.accountId ? [item.accountId] : [];
-    if (!ids.length) return !health?.isCooling({ modelId: item.id });
-    return ids.some((aid) => !health?.isCooling({ modelId: item.id, accountId: aid }));
+  function selectError(error: any) {
+    if (error?.code === 'NO_ELIGIBLE_ACCOUNT') throw error;
+    return null;
+  }
+  function choose(available: Awaited<ReturnType<typeof models>>, session?: string) {
+    const eligible = available.filter(m => !m.unavailableReason);
+    if (!eligible.length) {
+      const blocked = available.filter(m => m.retryAfterMs).sort((a,b) => a.retryAfterMs! - b.retryAfterMs!)[0] ?? available[0];
+      if (!blocked) throw Error('没有在线的候选模型');
+      throw unavailable(blocked.unavailableReason, blocked.retryAfterMs);
+    }
+    const index = session === undefined ? 0 : createHash('sha256').update(session).digest().readUInt32BE() % eligible.length;
+    return eligible[index];
+  }
+  // 所有账号已被熔断时，插件可能不再返回目录。仍要区分账号受限和没有在线模型。
+  function rejectBlockedProducts(ids: string[]) {
+    for (const product of new Set(ids)) {
+      const accounts: any[] = (read('ext-accounts/' + product) || []).filter((a: any) => a.enabled !== false);
+      if (!accounts.length) continue;
+      const states = accounts.map(a => {
+        const state = scheduler.snapshot(product, a.id);
+        const reason = ['verification', 'expired'].includes(a.status) ? a.status : state.state;
+        return { reason, retry: state.retryAfterMs };
+      });
+      if (states.some(s => s.reason === 'active')) continue;
+      const blocked = states.filter(s => s.retry).sort((a, b) => a.retry - b.retry)[0] ?? states[0];
+      throw unavailable(blocked.reason, blocked.retry || undefined);
+    }
   }
   async function select(ref: string, session: string) {
     if (typeof ref !== 'string' || ref.length > 512) throw Error('模型名称无效');
@@ -209,28 +315,24 @@ export function router(run: Run, read: (id: string) => any, save: (id: string, v
         (m) =>
           m.category === kind || (kind === 'speech' && m.category === 'audio' && /tts|speech/i.test(m.id)),
       );
-      if (!candidates.length) throw Error('没有在线的候选模型');
-      const healthy = candidates.find(hasHealthyAccount);
-      return bindHealthyAccount(healthy ?? candidates[0]);
+      if (!candidates.length) {
+        const plugins = [...providers(), ...httpPlugins().map(x => x.current)];
+        rejectBlockedProducts(plugins.filter(p => p.capabilities?.includes(kind)).map(p => p.id));
+      }
+      return choose(candidates);
     }
     const group = groups().find((g) => 'group/' + g.name === ref);
     const targets = group?.targets || [ref];
     const list = await models(targets);
     const ordered = group?.policy === 'manual' ? targets.slice(0, 1) : targets;
     const available = ordered.flatMap((id) => list.filter((m) => m.id === id));
-    if (!available.length) throw Error('没有在线的候选模型');
-    if (group?.policy === 'manual') return bindHealthyAccount(available[0]);
-    if (group?.policy === 'session') {
-      const index = createHash('sha256').update(session).digest().readUInt32BE() % available.length;
-      return bindHealthyAccount(available[index]);
-    }
-    const healthy = available.find(hasHealthyAccount);
-    return bindHealthyAccount(healthy ?? available[0]);
+    if (!available.length) rejectBlockedProducts(ordered.map(target => target.split('/')[0]));
+    return choose(available, group?.policy === 'session' ? session : undefined);
   }
   async function edit(action: string, a: any) {
     if (action === 'route') return (await select(a.model, String(a.session || 'default'))).id;
     if (action === 'options')
-      return (await models()).map(({ id, model, category }) => ({ id, model, category }));
+      return (await models()).map(m => ({ id: m.id, model: m.model, category: m.category, ...summary(m) }));
     if (typeof a.name !== 'string' || !/^[-a-z0-9_]{1,40}$/.test(a.name))
       throw Error('组名可用小写字母、数字、短横线和下划线');
     if (action === 'saveGroup') {
@@ -301,6 +403,12 @@ export function router(run: Run, read: (id: string) => any, save: (id: string, v
   }
   function createApp() {
     const app = Fastify({ logger: false, bodyLimit: 32 * 1024 * 1024 });
+    app.setErrorHandler((err: any, _req, reply) => {
+      if (err.code !== 'NO_ELIGIBLE_ACCOUNT') return reply.send(err);
+      if (err.retryAfterMs) reply.header('Retry-After', Math.ceil(err.retryAfterMs / 1000));
+      return reply.code(err.status).send({ code: err.code, error: err.message,
+        unavailableReason: err.unavailableReason, retryAfterMs: err.retryAfterMs });
+    });
     app.addHook('onRequest', async (req, reply) => {
       const auth = req.headers.authorization;
       if (req.headers.origin || !auth?.startsWith('Bearer ') || auth.length > 300)
@@ -397,7 +505,7 @@ export function router(run: Run, read: (id: string) => any, save: (id: string, v
           return reject(reply, 400, 'INVALID_DIAGNOSTIC_REQUEST');
         return quoteDiagnostics(model) ?? reject(reply, 404, 'DIAGNOSTICS_UNAVAILABLE');
       }
-      const choice = await select(model, req.headers['x-session-id'] || 'default').catch(() => null);
+      const choice = await select(model, req.headers['x-session-id'] || 'default').catch(selectError);
       if (!choice) return reply.code(404).send({ error: '没有在线的候选模型' });
       return { model, selected: choice.id, category: choice.category };
     });
@@ -446,16 +554,11 @@ export function router(run: Run, read: (id: string) => any, save: (id: string, v
         const guarded = token !== undefined || String(requestId).startsWith('pgq1.');
         if (guarded && (!validKey(requestId) || !['image','video'].includes(kind)))
           return reject(reply, 400, 'INVALID_QUOTE_REQUEST');
-        if (requestId && asyncKinds.has(kind)) {
-          const replay = await run('replay', {
-            principal: req.principal,
-            kind,
-            requestId,
-            body,
-            port: req.raw.socket.localPort,
-          });
-          if (replay) return reply.code(replay.status).send(replay.body);
-        }
+        const replayRequest = () => requestId && asyncKinds.has(kind)
+          ? run('replay', { principal: req.principal, kind, requestId, body, port: req.raw.socket.localPort })
+          : null;
+        const replay = await replayRequest();
+        if (replay) return reply.code(replay.status).send(replay.body);
         // 已入库的同调用方同请求可只读重放，重启或报价过期后也不会二次派发。
         const quote = guarded ? quotes.get(token) : undefined;
         if (guarded) {
@@ -469,7 +572,15 @@ export function router(run: Run, read: (id: string) => any, save: (id: string, v
           const available = await models();
           ref = available.find((m) => m.id.endsWith('/' + ref))?.id ?? ref;
         }
-        const choice = await select(ref, req.headers['x-session-id'] || 'default').catch(() => null);
+        let selectionError: unknown;
+        const choice = await select(ref, req.headers['x-session-id'] || 'default').catch(error => {
+          selectionError = error;
+          return null;
+        });
+        // 发现模型需要等待上游。同键请求可能已在这期间建单并持有租约。
+        const concurrent = await replayRequest();
+        if (concurrent) return reply.code(concurrent.status).send(concurrent.body);
+        if (selectionError) selectError(selectionError);
         if (quote && (!choice || !eligible(choice, kind, body) || choice.accountId !== quote.accountId ||
           JSON.stringify(choice.evidence) !== JSON.stringify(quote.evidence)))
           return reject(reply, 409, 'QUOTE_STALE');
@@ -505,6 +616,8 @@ export function router(run: Run, read: (id: string) => any, save: (id: string, v
             reply.raw.end();
             return;
           }
+          if (result.status === 429 && result.body?.retryAfterMs > 0)
+            reply.header('Retry-After', Math.ceil(result.body.retryAfterMs / 1000));
           if (result.audio) return reply.type(result.content_type).send(Buffer.from(result.audio, 'base64'));
           return reply.code(result.status || 200).send(result.body);
         } catch {

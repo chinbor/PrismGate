@@ -20,6 +20,12 @@ export type CatalogItem = {
   updatedAt?: string;
 };
 
+export type TopicUpdateInfo = {
+  latestCommit: string;
+  latestSpec: string;
+  compareUrl?: string;
+};
+
 export type PluginsPageProps = {
   tab: number;
   onTabChange: (index: number) => void;
@@ -33,6 +39,7 @@ export type PluginsPageProps = {
   installed: any[];
   community: CatalogItem[];
   topic: CatalogItem[];
+  topicUpdates?: Record<string, TopicUpdateInfo>;
   services: any[];
   online: boolean;
   loading: boolean;
@@ -100,12 +107,64 @@ function findInstalledRecord(item: CatalogItem, installed: any[]): any | null {
   return null;
 }
 
+const SEMVER_RE = /^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/i;
+
+export function compareSemver(a: string, b: string): number {
+  const ma = typeof a === 'string' ? SEMVER_RE.exec(a.trim()) : null;
+  const mb = typeof b === 'string' ? SEMVER_RE.exec(b.trim()) : null;
+  if (!ma || !mb) {
+    const sa = String(a ?? '').trim();
+    const sb = String(b ?? '').trim();
+    if (sa === sb) return 0;
+    return sa.localeCompare(sb, 'en', { numeric: true });
+  }
+  for (let i = 1; i <= 3; i++) {
+    const na = Number(ma[i]);
+    const nb = Number(mb[i]);
+    if (na !== nb) return na > nb ? 1 : -1;
+  }
+  const pa = ma[4] ? ma[4].split('.') : [];
+  const pb = mb[4] ? mb[4].split('.') : [];
+  if (!pa.length && !pb.length) return 0;
+  if (!pa.length) return 1;
+  if (!pb.length) return -1;
+  const len = Math.max(pa.length, pb.length);
+  for (let i = 0; i < len; i++) {
+    if (i >= pa.length) return -1;
+    if (i >= pb.length) return 1;
+    const aNum = /^\d+$/.test(pa[i]);
+    const bNum = /^\d+$/.test(pb[i]);
+    if (aNum && bNum) {
+      const diff = Number(pa[i]) - Number(pb[i]);
+      if (diff !== 0) return diff > 0 ? 1 : -1;
+    } else if (aNum !== bNum) {
+      return aNum ? -1 : 1;
+    } else if (pa[i] !== pb[i]) {
+      return pa[i] > pb[i] ? 1 : -1;
+    }
+  }
+  return 0;
+}
+
 function isUpdateAvailable(installedCurrent: any, latest: CatalogItem): boolean {
   if (!installedCurrent || !latest) return false;
   if (latest.version && installedCurrent.version && latest.version !== installedCurrent.version) {
-    return latest.version.localeCompare(installedCurrent.version, 'en', { numeric: true }) > 0;
+    return compareSemver(latest.version, installedCurrent.version) > 0;
   }
   return Boolean(latest.commit && installedCurrent.commit && latest.commit !== installedCurrent.commit);
+}
+
+export function findOfficialUpdate(product: any, community: CatalogItem[]): CatalogItem | null {
+  if (!product?.id || !product?.version) return null;
+  return (
+    community.find(
+      (item) =>
+        item.tier === 'official' &&
+        item.id === product.id &&
+        typeof item.version === 'string' &&
+        compareSemver(item.version, product.version) > 0,
+    ) ?? null
+  );
 }
 
 export function findCommunityUpdate(installedCurrent: any, community: CatalogItem[]): CatalogItem | null {
@@ -161,6 +220,7 @@ export function PluginsPage({
   installed,
   community,
   topic,
+  topicUpdates,
   services,
   online,
   loading,
@@ -309,6 +369,7 @@ export function PluginsPage({
               const status = unifiedStatus(getServiceState(x));
               const summary = x.summary || x.usage?.summary || '';
               const usageCount = usageByProduct?.[x.id] || 0;
+              const officialUpdate = findOfficialUpdate(x, community);
               return (
                 <div
                   key={x.id}
@@ -322,6 +383,19 @@ export function PluginsPage({
                   <div className="flex-1 min-w-0">
                     <div className="flex items-center gap-2 min-w-0">
                       <b className="text-[13.5px] font-semibold text-ink tracking-tight truncate">{x.name}</b>
+                      {officialUpdate?.version && (
+                        <button
+                          type="button"
+                          className="inline-flex items-center rounded px-1.5 py-0.5 text-[10px] font-medium text-accent-bright bg-accent/15 border border-accent/35 hover:bg-accent/25 transition-colors shrink-0"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onOpenPlugin(x.id);
+                          }}
+                          title={`官方已发布新版本 v${officialUpdate.version}（当前 v${x.version}），点击进入详情查看`}
+                        >
+                          有更新 v{officialUpdate.version}
+                        </button>
+                      )}
                       {usageCount > 0 && (
                         <span className="text-[11px] font-mono text-muted shrink-0">
                           {usageCount.toLocaleString()} 次
@@ -360,6 +434,9 @@ export function PluginsPage({
               const summary = c.summary || c.usage?.summary || c.packageName || '';
               const sourceLabel = extensionSourceLabel(c);
               const availableUpdate = findCommunityUpdate(c, community);
+              const rawTopicUpdate = c.id ? topicUpdates?.[c.id] : undefined;
+              const topicUpdate =
+                rawTopicUpdate && rawTopicUpdate.latestCommit !== c.commit ? rawTopicUpdate : undefined;
               const status = !enabled
                 ? { text: '已停用', good: false }
                 : s?.account
@@ -381,7 +458,7 @@ export function PluginsPage({
                         {c.name} · {c.version}
                       </b>
                       <Tag className="shrink-0">{sourceLabel}</Tag>
-                      {availableUpdate && (
+                      {availableUpdate ? (
                         <button
                           type="button"
                           className="inline-flex items-center rounded px-1.5 py-0.5 text-[10px] font-medium text-accent-bright bg-accent/15 border border-accent/35 hover:bg-accent/25 transition-colors shrink-0"
@@ -393,7 +470,19 @@ export function PluginsPage({
                         >
                           可更新
                         </button>
-                      )}
+                      ) : topicUpdate ? (
+                        <button
+                          type="button"
+                          className="inline-flex items-center rounded px-1.5 py-0.5 text-[10px] font-medium text-accent-bright bg-accent/15 border border-accent/35 hover:bg-accent/25 transition-colors shrink-0"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onPreview('git', topicUpdate.latestSpec);
+                          }}
+                          title={`GitHub 仓库有新提交 (${topicUpdate.latestCommit.slice(0, 7)})，点击预览更新`}
+                        >
+                          预览更新
+                        </button>
+                      ) : null}
                     </div>
                     {summary && (
                       <div className="text-xs text-soft truncate mt-0.5" title={summary}>
@@ -558,10 +647,20 @@ export function PluginsPage({
           items.map((x) => {
             const installedEntry = findInstalledRecord(x, installed);
             const installedFlag = isCatalogItemInstalled(x, installed, products);
-            const hasUpdate = Boolean(installedEntry?.current && isUpdateAvailable(installedEntry.current, x));
-            const targetId = installedEntry?.current?.id || x.id;
+            const installedId = installedEntry?.current?.id;
+            const rawTopicUpdate = installedId ? topicUpdates?.[installedId] : undefined;
+            const topicUpdate =
+              rawTopicUpdate && rawTopicUpdate.latestCommit !== installedEntry?.current?.commit
+                ? rawTopicUpdate
+                : undefined;
+            const hasUpdate =
+              Boolean(installedEntry?.current && isUpdateAvailable(installedEntry.current, x)) ||
+              Boolean(topicUpdate);
+            const targetId = installedId || x.id;
             const handleActivate = () => {
-              if (installedFlag && !hasUpdate && targetId) {
+              if (topicUpdate) {
+                onPreview('git', topicUpdate.latestSpec);
+              } else if (installedFlag && !hasUpdate && targetId) {
                 onOpenPlugin(targetId);
               } else {
                 onPreview(x.kind, x.spec);

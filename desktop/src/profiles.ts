@@ -3,6 +3,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { readFileSync, existsSync, writeFileSync, renameSync, unlinkSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { join } from 'node:path';
+import { AccountScheduler } from './account-scheduler.js';
 
 type Profile = {
   id: string;
@@ -35,9 +36,22 @@ export function webProfiles(home: string, call: (action: string, args?: any) => 
   const file = join(home, 'web-profiles.json');
   const bridgeFile = join(home, 'web-bridge.json');
   const windows = new Map<string, BrowserWindow>();
+  const scheduler = new AccountScheduler();
   const syncing = new Map<string, Promise<any>>();
   const completed = new WeakSet<BrowserWindow>();
   const hiddenWorkers = new Map<string, BrowserWindow>();
+  const usage = new Map<BrowserWindow, { leases: number; idleSince: number }>();
+  function trimIdle() {
+    const idle = [...usage].filter(([, entry]) => !entry.leases)
+      .sort((a, b) => b[1].idleSince - a[1].idleSince);
+    idle.forEach(([w, entry], i) => {
+      if (i >= 3 || Date.now() - entry.idleSince >= 300_000) {
+        usage.delete(w);
+        if (!w.isDestroyed()) w.destroy();
+      }
+    });
+  }
+  const idleTimer = setInterval(trimIdle, 15_000).unref();
   const injectedInitScripts = new Map<string, Set<string>>();
   const removing = new Set<string>();
   const bridgeToken = randomBytes(32).toString('hex');
@@ -50,7 +64,7 @@ export function webProfiles(home: string, call: (action: string, args?: any) => 
     renameSync(file + '.tmp', file);
   }
 
-  async function extractAndSync(product: string, profile: Profile, currentUrl = '', interactive = false, refreshInfo = false) {
+  async function extractAndSync(product: string, profile: Profile, currentUrl = '', interactive = false, refreshInfo = false, manual = false) {
     const partition = 'persist:pg-' + product + '-' + profile.id;
     const isolated = session.fromPartition(partition);
     const cfgRes = await call('webAuthConfig', { product }).catch(() => null);
@@ -70,7 +84,7 @@ export function webProfiles(home: string, call: (action: string, args?: any) => 
         expirationDate: c.expirationDate,
       }));
     const syncRes = await call('syncWebAccount', {
-      interactive, refreshInfo,
+      interactive, refreshInfo, manual,
       product,
       profileId: profile.id,
       label: profile.label,
@@ -81,7 +95,7 @@ export function webProfiles(home: string, call: (action: string, args?: any) => 
       const nextLabel = typeof syncRes?.data?.label === 'string' && syncRes.data.label.trim() ? syncRes.data.label.trim() : profile.label;
       const updated = read().map((p) =>
         p.id === profile.id
-          ? { ...p, label: nextLabel, lastKeepaliveAt: Date.now(), lastKeepaliveStatus: 'ok' as const }
+          ? { ...p, label: nextLabel, lastKeepaliveAt: Date.now(), lastKeepaliveStatus: 'ok' as const, lastKeepaliveError: undefined }
           : p,
       );
       save(updated);
@@ -89,155 +103,114 @@ export function webProfiles(home: string, call: (action: string, args?: any) => 
     return syncRes;
   }
 
-  let retryTimer: NodeJS.Timeout | undefined;
-  function classifyKeepaliveError(message: string): 'expired' | 'verification' | 'error' {
-    if (/验证|校验|captcha|challenge|2fa|checkpoint/i.test(message)) return 'verification';
+  function classifyKeepaliveError(message: string) {
+    if (/验证|校验|captcha|challenge|verification|2fa|checkpoint/i.test(message)) return 'verification';
     if (/登录|cookie|过期|会话|失效|未检测到/i.test(message)) return 'expired';
     return 'error';
   }
 
-  async function keepaliveAll(targetProduct?: string, targetProfileId?: string) {
-    const all = read().filter(
-      (p) => (!targetProduct || p.product === targetProduct) && (!targetProfileId || p.id === targetProfileId),
-    );
-    const results: Array<{ id: string; product: string; ok: boolean; failure?: string; error?: string }> = [];
-    let hasNetworkFailure = false;
-    for (const profile of all) {
-      if (removing.has(profile.id) || !profile.lastKeepaliveAt || windows.has(profile.id)) continue;
-      let failure: 'expired' | 'verification' | 'network' | 'error' | null = null;
-      try {
-        const partition = 'persist:pg-' + profile.product + '-' + profile.id;
-        const isolated = session.fromPartition(partition);
-        const cfgRes = await call('webAuthConfig', { product: profile.product }).catch(() => null);
-        if (cfgRes?.data?.externalBrowserAuth) {
-          if (process.env.NODE_ENV === 'test') {
-            results.push({ id: profile.id, product: profile.product, ok: true });
-            continue;
-          }
-          const extRes = await call('externalKeepalive', {
-            product: profile.product,
-            profileId: profile.id,
-            label: profile.label,
-            refreshInfo: Boolean(targetProfileId),
-          }).catch((e) => ({ error: e?.message || '外部浏览器会话检查失败' }));
-          if (extRes?.data?.ok) {
-            const nextLabel =
-              typeof extRes.data.label === 'string' && extRes.data.label.trim()
-                ? extRes.data.label.trim()
-                : profile.label;
-            save(
-              read().map((p) =>
-                p.id === profile.id
-                  ? { ...p, label: nextLabel, lastKeepaliveAt: Date.now(), lastKeepaliveStatus: 'ok' as const, lastKeepaliveError: undefined }
-                  : p,
-              ),
-            );
-            results.push({ id: profile.id, product: profile.product, ok: true });
-          } else {
-            const code = (extRes?.data?.failure || classifyKeepaliveError(String(extRes?.error || extRes?.data?.error || ''))) as
-              | 'expired'
-              | 'verification'
-              | 'error';
-            const error = String(extRes?.error || extRes?.data?.error || '登录已过期，请点击重新登录完成续登');
-            save(
-              read().map((p) =>
-                p.id === profile.id
-                  ? { ...p, lastKeepaliveAt: Date.now(), lastKeepaliveStatus: code, lastKeepaliveError: error }
-                  : p,
-              ),
-            );
-            results.push({ id: profile.id, product: profile.product, ok: false, failure: code, error });
-          }
-          continue;
-        }
-        const webUrl = cfgRes?.data?.webUrl;
-        if (webUrl && webUrl.startsWith('https://') && process.env.NODE_ENV !== 'test') {
-          try {
-            const resp = await isolated.fetch(webUrl, { method: 'GET', redirect: 'follow' });
-            const finalUrl = String(resp.url || '');
-            const lowerUrl = finalUrl.toLowerCase();
-            if (/challenge|captcha|verify|2fa|checkpoint|accounts\.google\.com\/v3\/signin\/challenge/.test(lowerUrl)) {
-              failure = 'verification';
-            } else if (resp.status === 401 || resp.status === 403) {
-              failure = 'expired';
-            } else if (finalUrl.startsWith('https://')) {
-              const targetOrigin = new URL(webUrl).origin;
-              const finalParsed = new URL(finalUrl);
-              if (finalParsed.origin !== targetOrigin && /\/(?:signin|login|auth|oauth|servicelogin)(?:\/|\?|$)/i.test(finalParsed.pathname)) {
-                failure = 'expired';
-              }
-            }
-          } catch {
-            failure = 'network';
-          }
-        }
-        if (failure === 'network') {
-          hasNetworkFailure = true;
-          const error = '连接产品失败，稍后会自动重试';
-          await call('sync', { product: profile.product, profileId: profile.id, failure: 'network' }).catch(() => {});
-          save(
-            read().map((p) =>
-              p.id === profile.id
-                ? { ...p, lastKeepaliveAt: Date.now(), lastKeepaliveStatus: 'error' as const, lastKeepaliveError: error }
-                : p,
-            ),
-          );
-          results.push({ id: profile.id, product: profile.product, ok: false, failure: 'network', error });
-          continue;
-        }
-        const syncRes = await extractAndSync(profile.product, profile, '', false, Boolean(targetProfileId));
-        if (syncRes?.error || failure) {
-          const code = failure || classifyKeepaliveError(String(syncRes?.error || ''));
-          const error =
-            syncRes?.error ||
-            (code === 'verification' ? '产品要求身份验证，请打开网页完成验证' : '登录已过期，请打开网页重新登录');
-          await call('sync', { product: profile.product, profileId: profile.id, failure: code }).catch(() => {});
-          save(
-            read().map((p) =>
-              p.id === profile.id
-                ? { ...p, lastKeepaliveAt: Date.now(), lastKeepaliveStatus: code, lastKeepaliveError: error }
-                : p,
-            ),
-          );
-          results.push({ id: profile.id, product: profile.product, ok: false, failure: code, error });
-        } else {
-          save(
-            read().map((p) =>
-              p.id === profile.id ? { ...p, lastKeepaliveStatus: 'ok' as const, lastKeepaliveError: undefined } : p,
-            ),
-          );
-          results.push({ id: profile.id, product: profile.product, ok: true });
-        }
-      } catch (e: any) {
-        const error = e?.message || '续期失败';
-        const code = classifyKeepaliveError(error);
-        await call('sync', { product: profile.product, profileId: profile.id, failure: code }).catch(() => {});
-        save(
-          read().map((p) =>
-            p.id === profile.id
-              ? { ...p, lastKeepaliveAt: Date.now(), lastKeepaliveStatus: code, lastKeepaliveError: error }
-              : p,
-          ),
-        );
-        results.push({ id: profile.id, product: profile.product, ok: false, failure: code, error });
+  function synchronize(profile: Profile, work: () => Promise<any>, background = false) {
+    const { id, product } = profile;
+    const pending = syncing.get(id);
+    if (pending) return pending;
+    const refresh = async () => {
+      if (removing.has(id)) return { error: '会话正在移除' };
+      const res = await work();
+      if (res?.data?.ok) {
+        if (!background) scheduler.recover(product, id);
+        scheduler.scheduleNext(product, id);
       }
+      return res;
+    };
+    const task = (background ? scheduler.runProbe(product, id, refresh)
+      : scheduler.singleFlight(product, id, refresh, true)).finally(() => syncing.delete(id));
+    syncing.set(id, task);
+    return task;
+  }
+
+  async function probe(profile: Profile, refreshInfo: boolean) {
+    const { product, id: profileId, label } = profile;
+    const fail = async (failure: 'verification' | 'expired' | 'network' | 'error', message?: string) => {
+      const error = message || (failure === 'verification' ? '产品要求身份验证，请打开网页完成验证'
+        : failure === 'expired' ? '登录已过期，请打开网页重新登录' : '连接产品失败，稍后会自动重试');
+      if (failure === 'verification' || failure === 'expired') scheduler.block(product, profileId, failure);
+      else scheduler.scheduleNext(product, profileId, failure === 'network' ? 120_000 : 20 * 60_000);
+      if (!removing.has(profileId)) {
+        save(read().map(p => p.id !== profileId ? p : { ...p, lastKeepaliveAt: Date.now(),
+          lastKeepaliveStatus: failure === 'network' ? 'error' : failure, lastKeepaliveError: error }));
+        await call('sync', { product, profileId, failure }).catch(() => {});
+      }
+      return { error, failure };
+    };
+    try {
+      // 网关与 Electron 分属不同进程。先查本地账号状态，避免继续访问已熔断的网页。
+      const rows = (await call('accounts', { product })).data;
+      const account = rows?.find((a: any) => a.profileId === profileId);
+      if (!account || account.enabled === false || windows.has(profileId) || removing.has(profileId)) {
+        scheduler.scheduleNext(product, profileId);
+        return { error: '账号不可用或已打开' };
+      }
+      if (account.status === 'expired' || account.status === 'verification') return fail(account.status);
+      if (account.runtimeState === 'expired' || account.runtimeState === 'verification') return fail(account.runtimeState);
+      if (account.busy || account.retryAfterMs) {
+        scheduler.scheduleNext(product, profileId, Math.max(120_000, account.retryAfterMs || 0));
+        return { error: '账号正在执行任务或冷却，稍后重试' };
+      }
+      const cfg = (await call('webAuthConfig', { product })).data;
+      if (cfg?.externalBrowserAuth) {
+        if (process.env.NODE_ENV === 'test') return { data: { ok: true } };
+        const res = await call('externalKeepalive', { product, profileId, label, refreshInfo });
+        if (!res?.data?.ok) {
+          const message = res?.error || res?.data?.error;
+          return fail(res?.data?.failure || classifyKeepaliveError(String(message || '')), message);
+        }
+        if (!removing.has(profileId)) save(read().map(p => p.id !== profileId ? p : {
+          ...p, label: res.data.label?.trim() || label, lastKeepaliveAt: Date.now(),
+          lastKeepaliveStatus: 'ok' as const, lastKeepaliveError: undefined,
+        }));
+        return res;
+      }
+      const webUrl = cfg?.webUrl;
+      if (webUrl?.startsWith('https://') && process.env.NODE_ENV !== 'test') {
+        const isolated = session.fromPartition('persist:pg-' + product + '-' + profileId);
+        const resp = await isolated.fetch(webUrl, { method: 'GET', redirect: 'follow',
+          signal: AbortSignal.timeout(30_000) }).catch(() => null);
+        if (!resp) return fail('network');
+        await resp.body?.cancel().catch(() => {});
+        if (/challenge|captcha|verify|2fa|checkpoint/i.test(resp.url) || resp.status === 403) return fail('verification');
+        if (resp.status === 401 || (resp.url && new URL(resp.url).origin !== new URL(webUrl).origin &&
+            /\/(?:signin|login|auth|oauth|servicelogin)(?:\/|\?|$)/i.test(new URL(resp.url).pathname))) return fail('expired');
+        if (resp.status === 429 || resp.status >= 500) return fail('network');
+      }
+      const result = await extractAndSync(product, profile, '', false, refreshInfo);
+      if (!result?.data?.ok) return fail(classifyKeepaliveError(String(result?.error || '')), result?.error);
+      return result;
+    } catch (e: any) {
+      return fail(classifyKeepaliveError(e?.message || ''), e?.message);
     }
-    if (hasNetworkFailure && (app.isPackaged || process.env.NODE_ENV !== 'test') && !retryTimer) {
-      retryTimer = setTimeout(() => {
-        retryTimer = undefined;
-        void keepaliveAll().catch(() => {});
-      }, 2 * 60 * 1000);
-      retryTimer.unref();
-    }
-    return results;
+  }
+
+  async function keepaliveAll(targetProduct?: string, targetProfileId?: string, automatic = false) {
+    const due = read().filter(p => {
+      if ((targetProduct && p.product !== targetProduct) || (targetProfileId && p.id !== targetProfileId) ||
+          !p.lastKeepaliveAt || removing.has(p.id) || windows.has(p.id) ||
+          ['expired', 'verification'].includes(p.lastKeepaliveStatus || '')) return false;
+      const state = scheduler.snapshot(p.product, p.id);
+      if (!automatic) return true;
+      if (!state.nextRunAt) scheduler.scheduleNext(p.product, p.id);
+      return state.state === 'active' && !!state.nextRunAt && state.nextRunAt <= Date.now();
+    });
+    return Promise.all(due.map(async p => {
+      const res = await synchronize(p, () => probe(p, !!targetProfileId), true);
+      return { id: p.id, product: p.product, ok: !!res?.data?.ok, failure: res?.failure, error: res?.error };
+    }));
   }
 
   let keepaliveTimer: NodeJS.Timeout | undefined;
   if (app.isPackaged || process.env.NODE_ENV !== 'test') {
     keepaliveTimer = setInterval(() => {
-      void keepaliveAll().catch(() => {});
-    }, 20 * 60 * 1000);
-    keepaliveTimer.unref();
+      void keepaliveAll(undefined, undefined, true).catch(() => {});
+    }, 30_000).unref();
   }
 
   // 本机内部 Web Session Bridge：供插件 Worker 线程复用 Electron 真 Chromium 网络栈与同源页面上下文
@@ -303,6 +276,7 @@ export function webProfiles(home: string, call: (action: string, args?: any) => 
     }
 
     if (req.url === '/web-eval') {
+      let lease: { leases: number; idleSince: number } | undefined;
       try {
         const target = new URL(String(body.url || ''));
         if (target.protocol !== 'https:') return send(400, { error: '仅允许 HTTPS 页面' });
@@ -322,12 +296,17 @@ export function webProfiles(home: string, call: (action: string, args?: any) => 
             },
           });
           hiddenWorkers.set(key, w);
+          usage.set(w, { leases: 0, idleSince: Date.now() });
           if (cleanUa) w.webContents.setUserAgent(cleanUa);
           w.once('closed', () => {
+            usage.delete(w!);
+            if (hiddenWorkers.get(key) !== w) return;
             hiddenWorkers.delete(key);
             injectedInitScripts.delete(key);
           });
         }
+        lease = usage.get(w);
+        if (lease) lease.leases++;
         let initInjectedNow = false;
         if (typeof body.initScript === 'string' && body.initScript.trim() && w === hiddenWorkers.get(key)) {
           const scriptText = body.initScript;
@@ -367,6 +346,11 @@ export function webProfiles(home: string, call: (action: string, args?: any) => 
         return send(200, { value });
       } catch (e: any) {
         return send(502, { error: e?.message || '网页上下文执行失败' });
+      } finally {
+        if (lease && --lease.leases === 0) {
+          lease.idleSince = Date.now();
+          trimIdle();
+        }
       }
     }
 
@@ -387,7 +371,7 @@ export function webProfiles(home: string, call: (action: string, args?: any) => 
 
   app.once('will-quit', () => {
     if (keepaliveTimer) clearInterval(keepaliveTimer);
-    if (retryTimer) clearTimeout(retryTimer);
+    clearInterval(idleTimer);
     for (const w of hiddenWorkers.values()) {
       if (!w.isDestroyed()) w.destroy();
     }
@@ -440,12 +424,17 @@ export function webProfiles(home: string, call: (action: string, args?: any) => 
     const partition = 'persist:pg-' + product + '-' + id;
     const isolated = session.fromPartition(partition);
     const existing = windows.get(id);
-    const login = !profile.lastKeepaliveAt || profile.lastKeepaliveStatus !== 'ok';
+    let login = !profile.lastKeepaliveAt || profile.lastKeepaliveStatus !== 'ok';
+    if (!login && action === 'openProfile') {
+      const rows = (await call('accounts', { product })).data;
+      const account = rows?.find((a: any) => a.profileId === id);
+      login = [account?.status, account?.runtimeState].some(state => state === 'verification' || state === 'expired');
+    }
     function syncWindow(w: BrowserWindow) {
       const pending = syncing.get(id);
       if (pending) return pending;
       const current = w.webContents.getURL();
-      const task = extractAndSync(product, profile!, current, login, true).then(res => {
+      return synchronize(profile!, () => extractAndSync(product, profile!, current, login, true, true).then(res => {
         if (!removing.has(id) && res?.data?.ok && !w.isDestroyed() &&
             windows.get(id) === w && w.webContents.getURL() === current) {
           if (login && res.data.closeLogin) {
@@ -455,39 +444,40 @@ export function webProfiles(home: string, call: (action: string, args?: any) => 
           }
         }
         return res;
-      }).finally(() => syncing.delete(id));
-      syncing.set(id, task);
-      return task;
+      }));
     }
 
     if (action === 'syncProfile') {
       const cfgRes = await call('webAuthConfig', { product }).catch(() => null);
       if (cfgRes?.data?.externalBrowserAuth) {
-        const extRes = await call('externalKeepalive', {
-          product,
-          profileId: profile.id,
-          label: profile.label,
-          refreshInfo: true,
+        return synchronize(profile, async () => {
+          const extRes = await call('externalKeepalive', {
+            manual: true,
+            product,
+            profileId: profile.id,
+            label: profile.label,
+            refreshInfo: true,
+          });
+          if (extRes?.data?.ok) {
+            const nextLabel =
+              typeof extRes.data.label === 'string' && extRes.data.label.trim()
+                ? extRes.data.label.trim()
+                : profile.label;
+            save(
+              read().map((p) =>
+                p.id === profile.id
+                  ? { ...p, label: nextLabel, lastKeepaliveAt: Date.now(), lastKeepaliveStatus: 'ok' as const, lastKeepaliveError: undefined }
+                  : p,
+              ),
+            );
+            return extRes;
+          }
+          return { error: String(extRes?.error || extRes?.data?.error || '会话已过期，请点击重新登录完成续登') };
         });
-        if (extRes?.data?.ok) {
-          const nextLabel =
-            typeof extRes.data.label === 'string' && extRes.data.label.trim()
-              ? extRes.data.label.trim()
-              : profile.label;
-          save(
-            read().map((p) =>
-              p.id === profile.id
-                ? { ...p, label: nextLabel, lastKeepaliveAt: Date.now(), lastKeepaliveStatus: 'ok' as const, lastKeepaliveError: undefined }
-                : p,
-            ),
-          );
-          return extRes;
-        }
-        return { error: String(extRes?.error || extRes?.data?.error || '会话已过期，请点击重新登录完成续登') };
       }
       if (existing && !existing.isDestroyed()) return syncWindow(existing);
       if (login) return { error: '请打开网页登录窗口并完成登录' };
-      return extractAndSync(product, profile, '', false, true);
+      return synchronize(profile, () => extractAndSync(product, profile, '', false, true, true));
     }
 
     if (action === 'removeProfile') {
@@ -527,7 +517,7 @@ export function webProfiles(home: string, call: (action: string, args?: any) => 
       const cfgRes = await call('webAuthConfig', { product }).catch(() => null);
       if (cfgRes?.data?.externalBrowserAuth && process.env.NODE_ENV !== 'test') {
         if (!syncing.has(id)) {
-          const task = call('externalLogin', { product, profileId: profile.id, label: profile.label })
+          void synchronize(profile, () => call('externalLogin', { product, profileId: profile.id, label: profile.label })
             .then((res) => {
               if (res?.data?.ok && !removing.has(id)) {
                 const nextLabel =
@@ -552,16 +542,15 @@ export function webProfiles(home: string, call: (action: string, args?: any) => 
             .catch(() => {
               notify(product, 'error');
               return null;
-            })
-            .finally(() => syncing.delete(id));
-          syncing.set(id, task);
+            }));
         }
         return { data: profile };
       }
     }
-    if (existing) {
-      existing.show();
-      existing.focus();
+    const opened = windows.get(id);
+    if (opened) {
+      opened.show();
+      opened.focus();
       return { data: profile };
     }
     isolated.setPermissionRequestHandler((_c, _p, cb) => cb(false));

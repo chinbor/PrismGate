@@ -104,6 +104,68 @@ function accountBadgeTone(acc?: any) {
   };
 }
 
+function modelTierMeta(raw?: unknown): { label: string; className: string } | null {
+  if (typeof raw !== 'string') return null;
+  const key = raw.trim().toLowerCase();
+  if (!key) return null;
+  switch (key) {
+    case 'free':
+      return { label: 'Free', className: 'bg-positive/10 text-positive border-positive/25' };
+    case 'plus':
+      return { label: 'Plus+', className: 'bg-accent/15 text-accent-bright border-accent/30' };
+    case 'pro':
+      return { label: 'Pro 专属', className: 'bg-warning/15 text-warning border-warning/35' };
+    case 'ultra':
+      return { label: 'Ultra 专属', className: 'bg-critical/15 text-critical border-critical/35' };
+    case 'paid':
+      return { label: '付费', className: 'bg-warning/10 text-warning border-warning/25' };
+    default:
+      return { label: raw.trim(), className: 'bg-accent/10 text-accent-bright border-accent/25' };
+  }
+}
+
+function normalizeTopicUpdates(
+  res: any,
+): Record<string, { latestCommit: string; latestSpec: string; compareUrl?: string }> {
+  const map: Record<string, { latestCommit: string; latestSpec: string; compareUrl?: string }> = {};
+  if (Array.isArray(res)) {
+    for (const item of res) {
+      if (item?.id && item?.latestSpec) {
+        map[item.id] = {
+          latestCommit: String(item.latestCommit || ''),
+          latestSpec: String(item.latestSpec),
+          compareUrl: typeof item.compareUrl === 'string' ? item.compareUrl : undefined,
+        };
+      }
+    }
+  } else if (res && typeof res === 'object') {
+    for (const [id, item] of Object.entries<any>(res)) {
+      if (item?.latestSpec) {
+        map[id] = {
+          latestCommit: String(item.latestCommit || ''),
+          latestSpec: String(item.latestSpec),
+          compareUrl: typeof item.compareUrl === 'string' ? item.compareUrl : undefined,
+        };
+      }
+    }
+  }
+  return map;
+}
+
+function extractFreedBytes(res: any): number {
+  if (typeof res?.freedBytes === 'number' && Number.isFinite(res.freedBytes)) return res.freedBytes;
+  if (Array.isArray(res)) return res.reduce((sum, item) => sum + extractFreedBytes(item), 0);
+  if (Array.isArray(res?.results)) return res.results.reduce((sum: number, item: any) => sum + extractFreedBytes(item), 0);
+  return 0;
+}
+
+function formatFreedMb(bytes: number): string {
+  const mb = Math.max(0, Number.isFinite(bytes) ? bytes : 0) / (1024 * 1024);
+  if (mb === 0) return '0 MB';
+  if (mb < 0.01) return '< 0.01 MB';
+  return (mb >= 10 ? mb.toFixed(1) : mb.toFixed(2)) + ' MB';
+}
+
 function AccountIdentity({ account, product, onError }: {
   account: any; product: string; onError: (msg: string) => void;
 }) {
@@ -243,6 +305,11 @@ function App() {
     [diagLoading, setDiagLoading] = useState(false),
     [cacheStats, setCacheStats] = useState<any>(null),
     [cacheBusy, setCacheBusy] = useState(false),
+    [storageReport, setStorageReport] = useState<any>(null),
+    [storageBusy, setStorageBusy] = useState(''),
+    [topicUpdates, setTopicUpdates] = useState<
+      Record<string, { latestCommit: string; latestSpec: string; compareUrl?: string }>
+    >({}),
     [usageByProduct, setUsageByProduct] = useState<Record<string, number>>({}),
     [seq, refresh] = useState(0);
 
@@ -428,6 +495,11 @@ function App() {
           setUsageByProduct(map);
         })
         .catch(() => {});
+      api('checkTopicUpdates')
+        .then((res) => {
+          if (live && res) setTopicUpdates(normalizeTopicUpdates(res));
+        })
+        .catch(() => {});
       return () => {
         live = false;
       };
@@ -475,11 +547,13 @@ function App() {
         api('logs', { service: logService }).catch(() => ({ text: '' })),
         api('backups').catch(() => ({ backups: [] })),
         api('cacheStats').catch(() => null),
-      ]).then(([lg, bk, cache]) => {
+        api('storageInspect').catch(() => null),
+      ]).then(([lg, bk, cache, st]) => {
         if (!live) return;
         setLogText(lg?.text || '');
         setBackups(Array.isArray(bk?.backups) ? bk.backups : []);
         if (cache) setCacheStats(cache);
+        if (st) setStorageReport(st);
       });
       return () => {
         live = false;
@@ -829,6 +903,7 @@ function App() {
             installed={cat.installed || []}
             community={cat.community || []}
             topic={cat.topic || []}
+            topicUpdates={topicUpdates}
             services={services}
             online={online}
             loading={loading}
@@ -850,6 +925,13 @@ function App() {
                 try {
                   await api('discover', { kind });
                   await reload();
+                  if (kind === 'topic') {
+                    api('checkTopicUpdates')
+                      .then((res) => {
+                        if (res) setTopicUpdates(normalizeTopicUpdates(res));
+                      })
+                      .catch(() => {});
+                  }
                   if (!silent) showToast('目录已同步');
                 } catch (e: any) {
                   if (!silent) throw e;
@@ -1106,41 +1188,99 @@ function App() {
               </Button>
             </Toolbar>
             {data && !visibleModels.length && <Empty>没有匹配的模型</Empty>}
-            {visibleModels.map((x) => (
-              <Row key={x.id}>
-                {logo(target)}
-                <span className="fill min-w-0 text-xs text-ink">
-                  {x.title || x.id}
-                  {x.input && <small className="block text-muted">{x.id} · 输入{x.input} · 超时 {x.timeoutSeconds} 秒</small>}
-                </span>
-                {x.source === 'live' && <Tag accent>实时发现</Tag>}
-                {x.offline && <Tag>{x.computePlan ? x.notebookUrl ? '需初始化' : 'CLI 未绑定' : '未连接'}</Tag>}
-                {x.computeTier && <Tag>{x.computeTier}</Tag>}
-                <Tag>{tr(x.category)}</Tag>
-                {x.notebookUrl && x.offline ? (
-                  <Button
-                    size="sm"
-                    variant="primary"
-                    onClick={() => { U(null); T(2); }}
-                  >
-                    查看部署说明
-                  </Button>
-                ) : (
-                  !x.offline && <Button size="sm" onClick={() => openModelTest(x.id)}>
-                    试运行
-                  </Button>
-                )}
-                {!x.offline && <Button
-                  size="sm"
-                  onClick={() => {
-                    R(target.id + '/' + x.id);
-                    setPage(2);
-                  }}
-                >
-                  路由预检
-                </Button>}
-              </Row>
-            ))}
+            {visibleModels.map((x) => {
+              const tierInfo = modelTierMeta(x.requiredTier ?? x.tier);
+              const isExhausted = x.quotaState === 'exhausted';
+              const isLowQuota = x.quotaState === 'low';
+              const hasEligibleCount = typeof x.eligibleAccountCount === 'number';
+              const hasTotalCount = typeof x.totalAccountCount === 'number';
+              const noEligibleAccount = hasEligibleCount && x.eligibleAccountCount === 0;
+              const isUnavailable = isExhausted || noEligibleAccount;
+              const disabledReason =
+                x.unavailableReason ||
+                (isExhausted ? '当前无可用账号或额度已耗尽' : '当前无可用账号或额度已耗尽');
+              return (
+                <Row key={x.id}>
+                  {logo(target)}
+                  <span className="fill min-w-0 text-xs text-ink">
+                    <span className="inline-flex items-center gap-1.5 flex-wrap">
+                      <span>{x.title || x.id}</span>
+                      {tierInfo && (
+                        <span
+                          className={
+                            'inline-flex items-center rounded px-1.5 py-0.5 text-[10px] font-medium border ' +
+                            tierInfo.className
+                          }
+                        >
+                          {tierInfo.label}
+                        </span>
+                      )}
+                    </span>
+                    {x.input && (
+                      <small className="block text-muted">
+                        {x.id} · 输入{x.input} · 超时 {x.timeoutSeconds} 秒
+                      </small>
+                    )}
+                  </span>
+                  {x.source === 'live' && <Tag accent>实时发现</Tag>}
+                  {x.offline && (
+                    <Tag>{x.computePlan ? (x.notebookUrl ? '需初始化' : 'CLI 未绑定') : '未连接'}</Tag>
+                  )}
+                  {x.computeTier && <Tag>{x.computeTier}</Tag>}
+                  {isExhausted ? (
+                    <Badge tone="danger" value="额度耗尽" />
+                  ) : isLowQuota ? (
+                    <Badge tone="warn" value="额度紧张" />
+                  ) : null}
+                  {hasEligibleCount && (
+                    <Badge
+                      tone={noEligibleAccount ? 'danger' : 'neutral'}
+                      value={
+                        hasTotalCount
+                          ? `${x.eligibleAccountCount}/${x.totalAccountCount} 账号可用`
+                          : `${x.eligibleAccountCount} 账号可用`
+                      }
+                    />
+                  )}
+                  <Tag>{tr(x.category)}</Tag>
+                  {x.notebookUrl && x.offline ? (
+                    <Button
+                      size="sm"
+                      variant="primary"
+                      onClick={() => {
+                        U(null);
+                        T(2);
+                      }}
+                    >
+                      查看部署说明
+                    </Button>
+                  ) : (
+                    !x.offline && (
+                      <Button
+                        size="sm"
+                        disabled={isUnavailable}
+                        title={isUnavailable ? disabledReason : undefined}
+                        className={isUnavailable ? 'opacity-50 cursor-not-allowed' : undefined}
+                        onClick={() => openModelTest(x.id)}
+                      >
+                        试运行
+                      </Button>
+                    )
+                  )}
+                  {!x.offline && (
+                    <Button
+                      size="sm"
+                      onClick={() => {
+                        R(target.id + '/' + x.id);
+                        setPage(2);
+                      }}
+                    >
+                      路由预检
+                    </Button>
+                  )}
+                </Row>
+              );
+            })}
           </>
         );
       case 'about': {
@@ -1455,6 +1595,78 @@ function App() {
             loading={loading}
             cacheStats={cacheStats}
             cacheBusy={cacheBusy}
+            storage={{
+              report: storageReport,
+              busy: storageBusy,
+              onInspect: () => {
+                if (storageBusy) return;
+                setStorageBusy('inspect');
+                E('');
+                api('storageInspect')
+                  .then((res) => {
+                    setStorageReport(res);
+                    showToast('存储空间统计已更新');
+                  })
+                  .catch((e) => E((e as Error).message))
+                  .finally(() => setStorageBusy(''));
+              },
+              onCleanCaches: () => {
+                if (storageBusy) return;
+                setStorageBusy('caches');
+                E('');
+                api('storageCleanCaches')
+                  .then(async (res) => {
+                    const freed = extractFreedBytes(res);
+                    const fresh = await api('storageInspect').catch(() => null);
+                    if (fresh) setStorageReport(fresh);
+                    showToast(`安全缓存清理完成，释放 ${formatFreedMb(freed)}（已保留全部账号登录态与凭据）`);
+                  })
+                  .catch((e) => E((e as Error).message))
+                  .finally(() => setStorageBusy(''));
+              },
+              onCleanOrphans: () => {
+                if (storageBusy) return;
+                setStorageBusy('orphans');
+                E('');
+                api('storageCleanOrphans')
+                  .then(async (res) => {
+                    const freed = extractFreedBytes(res);
+                    const fresh = await api('storageInspect').catch(() => null);
+                    if (fresh) setStorageReport(fresh);
+                    showToast(`孤儿分区清理完成，释放 ${formatFreedMb(freed)}（已保留全部账号登录态与凭据）`);
+                  })
+                  .catch((e) => E((e as Error).message))
+                  .finally(() => setStorageBusy(''));
+              },
+              onCleanAssets: () => {
+                if (storageBusy) return;
+                setStorageBusy('assets');
+                E('');
+                api('storageCleanAssets')
+                  .then(async (res) => {
+                    const freed = extractFreedBytes(res);
+                    const fresh = await api('storageInspect').catch(() => null);
+                    if (fresh) setStorageReport(fresh);
+                    showToast(`过期资产清理完成，释放 ${formatFreedMb(freed)}（已保留全部账号登录态与凭据）`);
+                  })
+                  .catch((e) => E((e as Error).message))
+                  .finally(() => setStorageBusy(''));
+              },
+              onMaintainDb: () => {
+                if (storageBusy) return;
+                setStorageBusy('db');
+                E('');
+                api('storageMaintainDb')
+                  .then(async (res) => {
+                    const freed = extractFreedBytes(res);
+                    const fresh = await api('storageInspect').catch(() => null);
+                    if (fresh) setStorageReport(fresh);
+                    showToast(`数据库优化完成，释放 ${formatFreedMb(freed)}（已保留全部账号登录态与凭据）`);
+                  })
+                  .catch((e) => E((e as Error).message))
+                  .finally(() => setStorageBusy(''));
+              },
+            }}
             onChangeTheme={changeTheme}
             onChangeSettings={(next) => mutate('settings', next)}
             onCreateBackup={() => mutate('createBackup')}

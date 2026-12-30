@@ -1,3 +1,5 @@
+import { AccountScheduler } from './account-scheduler.js';
+
 export type HealthKeyTarget = string | { modelId: string; accountId?: string };
 
 export type HealthTrackerOptions = {
@@ -67,7 +69,7 @@ function resolveTarget(target: HealthKeyTarget): { key: string; modelId: string;
  * 解析 HTTP Retry-After 响应头为毫秒数。
  */
 export function parseRetryAfterMs(headerValue?: string | null, nowMs = Date.now()): number | undefined {
-  if (!headerValue) return undefined;
+  if (typeof headerValue !== 'string') return undefined;
   const trimmed = headerValue.trim();
   if (!trimmed) return undefined;
   const seconds = Number(trimmed);
@@ -86,6 +88,7 @@ export function parseRetryAfterMs(headerValue?: string | null, nowMs = Date.now(
  * 轻量级模型/账号健康冷却追踪器。
  */
 export class HealthTracker {
+  readonly scheduler: AccountScheduler;
   private readonly failureThreshold: number;
   private readonly cooldownMs: number;
   private readonly now: () => number;
@@ -99,6 +102,7 @@ export class HealthTracker {
     this.cooldownMs =
       Number.isFinite(options.cooldownMs) && options.cooldownMs! > 0 ? options.cooldownMs! : 60_000;
     this.now = options.now ?? (() => Date.now());
+    this.scheduler = new AccountScheduler({ now: this.now });
   }
 
   private expireIfNeeded(record: InternalHealthRecord, currentMs: number): boolean {
@@ -107,6 +111,12 @@ export class HealthTracker {
     record.cooldownUntil = 0;
     record.failures = 0;
     return false;
+  }
+
+  remainingMs(target: HealthKeyTarget) {
+    const record = this.records.get(resolveTarget(target).key);
+    const now = this.now();
+    return record && this.expireIfNeeded(record, now) ? record.cooldownUntil - now : 0;
   }
 
   isCooling(target: HealthKeyTarget): boolean {
@@ -138,7 +148,7 @@ export class HealthTracker {
     if (details.reason) record.lastReason = details.reason;
 
     const isRateLimit = details.status === 429;
-    if (isRateLimit || record.failures >= this.failureThreshold) {
+    if (isRateLimit || details.reason === 'ACCOUNT_MODEL_UNAUTHORIZED' || record.failures >= this.failureThreshold) {
       const duration =
         typeof details.retryAfterMs === 'number' &&
         Number.isFinite(details.retryAfterMs) &&

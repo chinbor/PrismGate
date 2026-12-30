@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import { capabilities as allowedCapabilities, codeFiles, isCodeManifest, safeFile, readBundle, safeSvgDataUrl, safeIconDataUrl, validatePermissions, validatePrerequisites } from './code-bundle.js';
+import { diffPermissions, extractChangelogRange, fetchGitHubCompareSummary } from './changelog.js';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { list } from 'tar';
@@ -324,7 +325,7 @@ async function get(url: string, max = 262144) {
   return Buffer.concat(parts);
 }
 const json = async (url: string) => JSON.parse((await get(url, 2097152)).toString());
-function marketEntries(data: any) {
+export function marketEntries(data: any) {
   check(data.schemaVersion === 1 || data.schemaVersion === 2);
   const community = data.schemaVersion === 1 ? data.plugins : data.community;
   const official = data.schemaVersion === 1 ? [] : data.official;
@@ -338,10 +339,14 @@ function marketEntries(data: any) {
           : kind === 'git' && gitPattern.test(spec) && /#[a-f0-9]{40}$/.test(spec)),
     );
     const fields: Record<string, string> = {};
-    for (const key of ['id', 'name', 'version', 'summary', 'author', 'repository', 'family', 'packageName',
+    for (const key of ['id', 'name', 'version', 'summary', 'author', 'repository', 'pluginDir', 'family', 'packageName',
       'license', 'accountDriver', 'riskNote', 'integrity', 'commit']) {
       if (typeof x[key] === 'string') fields[key] = x[key].slice(0, 400);
     }
+    const recentChangelog =
+      typeof x.recentChangelog === 'string' && x.recentChangelog.trim() && Buffer.byteLength(x.recentChangelog, 'utf8') <= 16384
+        ? x.recentChangelog
+        : undefined;
     const capabilities = Array.isArray(x.capabilities)
       ? x.capabilities.filter((c: unknown) => typeof c === 'string' && allowedCapabilities.includes(c))
       : undefined;
@@ -356,6 +361,7 @@ function marketEntries(data: any) {
       tier,
       ...(x.codePlugin === true && { codePlugin: true }),
       ...fields,
+      ...(recentChangelog ? { recentChangelog } : {}),
       ...(icon ? { icon } : {}),
       ...(permissions ? { permissions } : {}),
       ...(prerequisites ? { prerequisites } : {}),
@@ -364,8 +370,71 @@ function marketEntries(data: any) {
   }
   return [
     ...community.map(x => normalize(x, 'verified')),
-    ...official.map(x => normalize(x, 'official')).filter(x => !ids.includes(x.id)),
+    ...official.map(x => normalize(x, 'official')),
   ];
+}
+
+export type GitHubTopicUpdate = {
+  id: string;
+  latestCommit: string;
+  compareUrl: string;
+  latestSpec: string;
+};
+
+export async function checkGitHubTopicUpdates(
+  installedList: any[],
+  fetchImpl: typeof fetch = globalThis.fetch,
+): Promise<GitHubTopicUpdate[]> {
+  if (!Array.isArray(installedList) || !installedList.length) return [];
+  const headers = { accept: 'application/vnd.github+json', 'user-agent': 'PrismGate' };
+  const fetchJson = async (url: string) => {
+    const res = await fetchImpl(url, { signal: AbortSignal.timeout(8000), headers });
+    if (!res.ok) return null;
+    return res.json();
+  };
+
+  const results = await Promise.all(
+    installedList.map(async (raw): Promise<GitHubTopicUpdate | null> => {
+      const entry = raw?.current && typeof raw.current === 'object' ? raw.current : raw;
+      if (!entry || entry.kind !== 'git') return null;
+      const id = typeof raw?.id === 'string' ? raw.id : typeof entry.id === 'string' ? entry.id : '';
+      const localCommit = typeof entry.commit === 'string' ? entry.commit.trim() : '';
+      if (!id || !/^[a-f0-9]{40}$/.test(localCommit)) return null;
+
+      const candidates = [entry.source, entry.spec, entry.repository];
+      let repo = '';
+      for (const candidate of candidates) {
+        if (typeof candidate !== 'string') continue;
+        const m = gitPattern.exec(candidate.trim());
+        if (m && !m[1].endsWith('/.')) {
+          repo = m[1];
+          break;
+        }
+      }
+      if (!repo) return null;
+
+      try {
+        const repoMeta: any = await fetchJson(`https://api.github.com/repos/${repo}`);
+        const defaultBranch = typeof repoMeta?.default_branch === 'string' ? repoMeta.default_branch.trim() : '';
+        if (!defaultBranch) return null;
+        const commitMeta: any = await fetchJson(
+          `https://api.github.com/repos/${repo}/commits/${encodeURIComponent(defaultBranch)}`,
+        );
+        const latestCommit = typeof commitMeta?.sha === 'string' ? commitMeta.sha.trim() : '';
+        if (!/^[a-f0-9]{40}$/.test(latestCommit) || latestCommit === localCommit) return null;
+        return {
+          id,
+          latestCommit,
+          compareUrl: `https://github.com/${repo}/compare/${localCommit}...${latestCommit}`,
+          latestSpec: `https://github.com/${repo}#${latestCommit}`,
+        };
+      } catch {
+        return null;
+      }
+    }),
+  );
+
+  return results.filter((item): item is GitHubTopicUpdate => item !== null);
 }
 
 export async function discover(kind: string) {
@@ -410,7 +479,7 @@ async function bundled(input: any, load: (name: string) => Promise<string | unde
   return { ...parsed, ...await readBundle(JSON.parse(input.package), JSON.parse(input.manifest), input, load) };
 }
 
-export async function preview(a: any) {
+async function previewCore(a: any) {
   const { kind, spec = '' } = a;
   check(typeof spec === 'string' && spec.length <= 300 && !spec.includes('..'));
   if (kind === 'example')
@@ -499,4 +568,32 @@ export async function preview(a: any) {
   }, async name => files.get('package/' + name));
   check(parsed.packageName === name && parsed.version === meta.version);
   return { ...parsed, source: spec, kind, integrity: meta.dist.integrity };
+}
+
+export async function preview(a: any, before?: any) {
+  const item: any = await previewCore(a);
+  if (!before || typeof before !== 'object') return item;
+
+  const versionChanged = Boolean(before.version && item.version && before.version !== item.version);
+  const commitChanged = Boolean(before.commit && item.commit && before.commit !== item.commit);
+  if (!versionChanged && !commitChanged) return item;
+
+  const changelogRange =
+    typeof item.changelog === 'string' && item.changelog.trim()
+      ? extractChangelogRange(item.changelog, before.version, item.version)
+      : '';
+  const permissionDiff = diffPermissions(before.permissions, item.permissions);
+  let compareCommits: Awaited<ReturnType<typeof fetchGitHubCompareSummary>> | undefined;
+  if (item.kind === 'git' && !changelogRange && commitChanged) {
+    const repoUrl = item.repository || item.source || a.spec || '';
+    const commits = await fetchGitHubCompareSummary(repoUrl, before.commit, item.commit);
+    if (commits.length) compareCommits = commits;
+  }
+
+  return {
+    ...item,
+    ...(changelogRange ? { changelogRange } : {}),
+    permissionDiff,
+    ...(compareCommits ? { compareCommits } : {}),
+  };
 }

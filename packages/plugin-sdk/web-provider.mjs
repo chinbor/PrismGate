@@ -113,8 +113,29 @@ export function webProvider(spec) {
   } = spec;
 
   const storeKey = 'ext-accounts/' + id;
+  // 每个 provider 共享两条查询通道。会话版本和明文展示权限均参与去重键。
+  const flights = new Map();
+  const queue = [];
+  let running = 0;
+  function query(key, fn) {
+    if (flights.has(key)) return flights.get(key);
+    const result = new Promise(resolve => {
+      if (running < 2) { running++; resolve(); }
+      else queue.push(resolve);
+    }).then(fn).finally(() => {
+      flights.delete(key);
+      if (queue.length) queue.shift()();
+      else running--;
+    });
+    flights.set(key, result);
+    return result;
+  }
+  function readBenefits(ctx, profileId, session) {
+    const version = createHash('sha256').update(JSON.stringify(session ?? null)).digest('hex');
+    return query('benefits:' + profileId + ':' + version, () => fetchBenefits(ctx, profileId, session));
+  }
   const benefits = new Map();
-  async function readBenefits(ctx, profileId, session) {
+  async function fetchBenefits(ctx, profileId, session) {
     let timer;
     let info;
     try {
@@ -129,6 +150,7 @@ export function webProvider(spec) {
     return {
       ...(typeof source === 'string' && /^[\p{L}\d +_-]{1,48}$/u.test(source) ? { source } : {}),
       checkedAt: Date.now(),
+      ...(['ok','low','exhausted','unknown'].includes(info?.quotaState) ? { quotaState: info.quotaState } : {}),
       tier: typeof info?.tier === 'string' && /^[\p{L}\d +_-]{1,40}$/u.test(info.tier) ? info.tier : null,
       ...(Number.isSafeInteger(info?.refreshAt) && info.refreshAt >= 1e12 && info.refreshAt < 1e13
         ? { refreshAt: info.refreshAt } : {}),
@@ -151,7 +173,13 @@ export function webProvider(spec) {
   const CACHE_TTL_MS = 10 * 60_000;
   const identities = new Map();
   const pageIdentity = spec.pageIdentity || (spec.googleIdentity && currentGoogleIdentity);
-  async function identity(ctx, profileId, refresh = false, reveal = false) {
+  function identity(ctx, profileId, refresh = false, reveal = false) {
+    const account = listRaw(ctx).find(a => a.profileId === profileId);
+    const version = account ? revision(account) : '';
+    return query(JSON.stringify(['identity', profileId, version, reveal]), () =>
+      fetchIdentity(ctx, profileId, refresh, reveal));
+  }
+  async function fetchIdentity(ctx, profileId, refresh, reveal) {
     if (!profileId) return null;
     const previous = identities.get(profileId);
     if (!reveal && !refresh && previous?.until > Date.now()) return previous.value;
@@ -241,6 +269,27 @@ export function webProvider(spec) {
     };
   }
 
+  const tiers = ['free', 'basic', 'plus', 'pro', 'max', 'ultra', 'enterprise'];
+  const cleanTier = value => typeof value === 'string' && /^[\p{L}\d +_-]{1,40}$/u.test(value.trim()) ? value.trim() : null;
+  const rank = value => tiers.indexOf(value?.toLowerCase().split(/[ _-]+/).at(-1));
+  function eligibility(model, account) {
+    const info = account.accountInfo;
+    const tier = cleanTier(account.tier ?? info?.tier);
+    const requiredTier = cleanTier(model.requiredTier ?? model.tier);
+    const quota = model.quotaState ?? account.quotaState ?? info?.quotaState;
+    const remaining = model.quota?.remaining ?? model.remaining ?? account.quota?.remaining ?? info?.credits;
+    const exhausted = [quota, account.quotaState, info?.quotaState].includes('exhausted') ||
+      [remaining, account.quota?.remaining, info?.credits].some(n => Number.isFinite(n) && n <= 0);
+    const quotaState = exhausted ? 'exhausted'
+      : quota === 'ok' || quota === 'low' ? quota : !Number.isFinite(remaining) ? 'unknown'
+      : remaining <= 1 || remaining <= model.quota?.total * 0.1 ? 'low' : 'ok';
+    const allowed = !requiredTier || rank(requiredTier) === 0 || tier?.toLowerCase() === requiredTier.toLowerCase() ||
+      (rank(requiredTier) > 0 && rank(tier) >= rank(requiredTier));
+    const unavailableReason = model.offline ? 'offline' : !allowed ? 'tier'
+      : quotaState === 'exhausted' ? 'exhausted' : null;
+    return { accountId: account.id, tier, requiredTier, quotaState, unavailableReason };
+  }
+
   return {
     id,
     guides,
@@ -292,6 +341,9 @@ export function webProvider(spec) {
     async syncWebAccount(ctx, args = {}) {
       const { profileId, label, cookies = [], currentUrl = '' } = args;
       if (!profileId || !Array.isArray(cookies)) throw Error('缺少网页会话信息');
+      const previous = listRaw(ctx).find(a => a.profileId === profileId);
+      if (!args.interactive && !args.manual && ['verification', 'expired'].includes(previous?.status))
+        throw Error(previous.statusReason || '账号需要人工验证或重新登录');
       if (args.interactive) {
         const page = currentUrl && new URL(currentUrl);
         if (!page || page.origin !== new URL(webUrl).origin ||
@@ -318,6 +370,8 @@ export function webProvider(spec) {
       }
       const items = listRaw(ctx);
       const existing = items.find((x) => x.profileId === profileId);
+      if (!args.interactive && !args.manual && ['verification', 'expired'].includes(existing?.status))
+        throw Error(existing.statusReason || '账号需要人工验证或重新登录');
       const accountLabel =
         extracted?.label ||
         String(label || '网页账号')
@@ -365,7 +419,7 @@ export function webProvider(spec) {
           a.mode === 'web' && a.enabled !== false;
         const account = items.find(matches);
         if (!account || !args.masked) throw Error('请刷新账号后再试');
-        const email = pageIdentity ? await identity(ctx, account.profileId, true, true) : account.label;
+        const email = pageIdentity || spec.externalIdentity ? await identity(ctx, account.profileId, true, true) : account.label;
         if (maskedEmail(email) !== args.masked || !listRaw(ctx).some(matches))
           throw Error('无法确认当前邮箱，请刷新账号后再试');
         return email;
@@ -376,9 +430,9 @@ export function webProvider(spec) {
         if (args.includeIdentity || args.includeBenefits) {
           for (const row of rows) delete row.accountInfo;
         }
-        if (args.includeIdentity && pageIdentity) {
+        if (args.includeIdentity && (pageIdentity || spec.externalIdentity)) {
           await Promise.all(rows.map(async row => {
-            if (row.mode === 'web' && row.enabled) {
+            if (row.mode === 'web' && usable(row) && !args.pausedAccountIds?.includes(row.id)) {
               const current = await identity(ctx, row.profileId);
               if (current || spec.googleIdentity) row.identity = current;
             }
@@ -386,7 +440,7 @@ export function webProvider(spec) {
         }
         if (args.includeBenefits && readAccountInfo) {
           await Promise.all(rows.map(async (row, i) => {
-            if (row.mode !== 'web' || !row.enabled || !row.profileId) return;
+            if (row.mode !== 'web' || !usable(row) || !row.profileId || args.pausedAccountIds?.includes(row.id)) return;
             const account = items[i];
             const version = revision(account);
             let cached = benefits.get(row.profileId);
@@ -396,7 +450,17 @@ export function webProvider(spec) {
             }
             const result = await cached.value;
             const current = listRaw(ctx).find(a => a.id === row.id && a.profileId === row.profileId);
-            if (current && current.enabled !== false && revision(current) === version) row.accountInfo = result;
+            if (current && usable(current) && revision(current) === version && benefits.get(row.profileId) === cached) {
+              row.accountInfo = result;
+              if (ctx.store.save && current.accountInfo?.checkedAt !== result.checkedAt) {
+                const latest = listRaw(ctx);
+                const saved = latest.find(a => a.id === current.id && usable(a) && revision(a) === version);
+                if (saved) {
+                  saved.accountInfo = result;
+                  saveRaw(ctx, latest);
+                }
+              }
+            }
           }));
         }
         return rows;
@@ -433,13 +497,15 @@ export function webProvider(spec) {
       if (op === 'externalKeepalive') {
         if (typeof spec.externalKeepalive !== 'function') throw Error('该插件不支持外部浏览器保活');
         const acc = items.find((a) => (args.profileId && a.profileId === args.profileId) || (args.accountId && a.id === args.accountId));
+        if (!args.manual && ['verification', 'expired'].includes(acc?.status))
+          return { ok: false, failure: acc.status, error: acc.statusReason };
         const res = await spec.externalKeepalive.call(spec, ctx, {
           profileId: args.profileId || acc?.profileId,
           accountId: args.accountId || acc?.id,
         });
         if (res?.ok) {
           return this.syncWebAccount(ctx, {
-            interactive: false,
+            interactive: false, manual: args.manual,
             refreshInfo: Boolean(args.refreshInfo),
             profileId: args.profileId || acc?.profileId,
             label: res.label || acc?.label || args.label,
@@ -480,6 +546,7 @@ export function webProvider(spec) {
         };
         const acc = items.find(a => a.profileId && a.profileId === args.profileId);
         if (acc && acc.enabled !== false && Object.hasOwn(reasons, args.failure)) {
+          if (acc.status === 'verification' && args.failure !== 'verification') return true;
           acc.status = args.failure === 'network' ? 'error' : args.failure;
           acc.statusReason = reasons[args.failure];
           delete acc.cachedModels;
@@ -496,7 +563,12 @@ export function webProvider(spec) {
       const active = listRaw(ctx).filter(a => usable(a) && (!args.accountId || a.id === args.accountId));
       active.sort((a, b) => Number(!!a.apiKey) - Number(!!b.apiKey));
       const now = Date.now();
-      const lists = await Promise.all(active.map(async acc => {
+      const lists = await Promise.all(active.map(acc => query(JSON.stringify(['models', acc.id, revision(acc)]), async () => {
+        if (!listRaw(ctx).some(a => a.id === acc.id && usable(a) && revision(a) === revision(acc))) return [];
+        if (args.pausedAccountIds?.includes(acc.id)) {
+          return acc.discoveryRevision === revision(acc) && Array.isArray(acc.cachedModels)
+            ? acc.cachedModels.map(m => ({ ...m, source: 'cached' })) : [];
+        }
         if (acc.apiKey) {
           const items = await sdkFor(ctx, normalizeBaseUrl(acc.baseUrl)).models(accountContext(ctx, acc)).catch(() => []);
           return items.map(m => ({ ...m, source: 'live' }));
@@ -528,20 +600,35 @@ export function webProvider(spec) {
         current.discoveryRevision = version;
         saveRaw(ctx, latest);
         return rows.map(m => ({ ...m, source: m.source || 'live' }));
-      }));
+      })));
       const merged = new Map();
       const latest = listRaw(ctx);
       lists.forEach((list, i) => {
-        const acc = active[i];
-        if (!latest.some(a => a.id === acc.id && usable(a) && revision(a) === revision(acc))) return;
+        const acc = latest.find(a => a.id === active[i].id && usable(a) && revision(a) === revision(active[i]));
+        if (!acc) return;
         for (const model of list) {
-          const existing = merged.get(model.id);
-          if (!existing || (existing.offline && !model.offline)) {
-            merged.set(model.id, { ...model, accountId: acc.id, accountIds: [acc.id] });
-          } else if (!model.offline && !existing.accountIds.includes(acc.id)) existing.accountIds.push(acc.id);
+          const option = eligibility(model, acc);
+          if (args.pausedAccountIds?.includes(acc.id)) option.unavailableReason = 'busy';
+          const previous = merged.get(model.id);
+          if (!previous || (previous.offline && !model.offline)) {
+            merged.set(model.id, { ...model, requiredTier: option.requiredTier, tier: option.requiredTier,
+              accountOptions: [option] });
+          } else if (!model.offline && !previous.accountOptions.some(o => o.accountId === acc.id)) {
+            previous.accountOptions.push(option);
+          }
         }
       });
-      return [...merged.values()];
+      const order = ['ok', 'unknown', 'low', 'exhausted'];
+      return [...merged.values()].map(model => {
+        const eligible = model.accountOptions.filter(o => !o.unavailableReason);
+        eligible.sort((a, b) => order.indexOf(a.quotaState) - order.indexOf(b.quotaState) ||
+          (rank(a.tier) < 0 ? Infinity : rank(a.tier)) - (rank(b.tier) < 0 ? Infinity : rank(b.tier)));
+        const best = eligible[0];
+        return { ...model, accountId: best?.accountId, accountIds: eligible.map(o => o.accountId),
+          quotaState: (best ?? model.accountOptions[0]).quotaState,
+          eligibleAccountCount: eligible.length, totalAccountCount: active.length,
+          unavailableReason: best ? null : model.accountOptions[0].unavailableReason };
+      });
     },
     async refreshModels(ctx, args = {}) {
       return this.models(ctx, { ...args, force: true });
@@ -578,6 +665,13 @@ export function webProvider(spec) {
           },
         };
       }
+      if (!req.task) {
+        const cached = acc.discoveryRevision === revision(acc) && acc.cachedModels?.find(m => m.id === req.model);
+        const option = eligibility(cached || {}, acc);
+        if (option.unavailableReason) return option.quotaState === 'exhausted'
+          ? { status: 429, body: { code: 'QUOTA_EXHAUSTED', error: '账号额度已用尽' } }
+          : { status: 403, body: { code: 'ACCOUNT_MODEL_UNAUTHORIZED', error: '当前账号无权访问该模型' } };
+      }
       const saveSession = (nextSession) => {
         const all = listRaw(ctx);
         const found = all.find((x) => x.id === acc.id);
@@ -589,8 +683,12 @@ export function webProvider(spec) {
         }
       };
       const result = await executeNative(ctx, { ...req, account: acc, saveSession });
-      if (result?.markSessionFailure && acc.profileId) {
-        await this.accounts(ctx, 'sync', { profileId: acc.profileId, failure: result.markSessionFailure }).catch(() => {});
+      const failure = result?.markSessionFailure || (result?.status === 401 ? 'expired'
+        : result?.status === 403 && /verif(?:y|ication)|captcha|challenge|checkpoint|2fa|risk[_ -]?control|验证|风控/i.test(
+          [result.body?.code, result.body?.error?.code, result.body?.error?.message, result.body?.error].join(' '))
+          ? 'verification' : undefined);
+      if (failure && acc.profileId) {
+        await this.accounts(ctx, 'sync', { profileId: acc.profileId, failure }).catch(() => {});
       }
       if (result?.invalidateModels || (result?.status === 403 && result?.body?.code === 'ACCOUNT_MODEL_UNAUTHORIZED')) {
         const all = listRaw(ctx);
@@ -605,7 +703,7 @@ export function webProvider(spec) {
     },
     async testModel(ctx, args) {
       const candidate = (await this.models(ctx)).find((m) => m.id === args.model && !m.offline);
-      if (!candidate) throw Error('模型当前不可用');
+      if (!candidate?.accountId) throw Error('模型当前不可用');
       const acc = pickAccount(ctx, candidate.accountId);
       if ((acc.mode || (acc.apiKey ? 'api-key' : 'web')) === 'api-key') {
         return sdkFor(ctx, normalizeBaseUrl(acc.baseUrl)).testModel(accountContext(ctx, acc), args);

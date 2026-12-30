@@ -133,6 +133,7 @@ async function ready() {
         ...process.env,
         NODE_ENV: app.isPackaged ? 'production' : process.env.NODE_ENV,
         PRISMGATE_NEXT_HOME: home,
+        PRISMGATE_USER_DATA_DIR: app.getPath('userData'),
       },
     },
   );

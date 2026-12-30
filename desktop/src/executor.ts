@@ -5,7 +5,8 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { basename, dirname, join, resolve } from 'node:path';
 import { lstatSync, readFileSync, mkdirSync, writeFileSync, readdirSync } from 'node:fs';
 import type { PluginHost } from './plugin-host.js';
-import { parseRetryAfterMs, type HealthTracker } from './health.js';
+import { verificationRequired, quotaState, meetsTier } from './account-scheduler.js';
+import { parseRetryAfterMs, HealthTracker } from './health.js';
 
 export type RestorableBackupData = {
   settings?: {
@@ -211,7 +212,9 @@ function streamHistory(send: (data: Buffer) => void) {
   };
 }
 
-export function executor(home: string, host: PluginHost, read: (id: string) => any, health?: HealthTracker) {
+export function executor(home: string, host: PluginHost, read: (id: string) => any, health = new HealthTracker()) {
+  const scheduler = health.scheduler;
+  host.scheduler = scheduler;
   const db = new DatabaseSync(join(home, 'tasks.db'));
   db.exec(`PRAGMA journal_mode=WAL;
     CREATE TABLE IF NOT EXISTS api_keys(id TEXT PRIMARY KEY,name TEXT NOT NULL,client_id TEXT DEFAULT '',key_prefix TEXT NOT NULL,key_hash TEXT NOT NULL UNIQUE,revoked INTEGER DEFAULT 0,created_at REAL NOT NULL,last_used_at REAL DEFAULT 0);
@@ -467,6 +470,9 @@ export function executor(home: string, host: PluginHost, read: (id: string) => a
     const previous = request && replay(a, hash(JSON.stringify([kind, product, body])));
     if (previous) return previous;
     const ep = await endpoint(product, prior?.account ?? a.accountId);
+    // endpoint 可能经过异步 RPC。复查后到获取租约、建单之间不能再等待。
+    const concurrent = request && replay(a);
+    if (concurrent) return concurrent;
     if (a.quote && (a.quote.expiresAt <= Date.now() || ep.baseUrl !== a.quote.baseUrl ||
         ep.accountId !== a.quote.accountId || ep.revision !== a.quote.revision ||
         !ep.apiKey || hash(ep.apiKey) !== a.quote.keyHash))
@@ -486,30 +492,72 @@ export function executor(home: string, host: PluginHost, read: (id: string) => a
                 : rawModel)
         : undefined;
     const healthTarget = modelId
-      ? { modelId, accountId: task ? prior?.account || undefined : a.accountId || undefined }
+      ? { modelId, accountId: ep.accountId }
       : null;
     const id = task || randomUUID();
-    if (!task) {
-      const changes = db
-        .prepare(
-          "INSERT OR IGNORE INTO jobs(id,owner,kind,product,model,account,origin,status,created,request,digest,prompt) VALUES(?,?,?,?,?,?,?,'submitting',?,?,?,?)",
-        )
-        .run(
-          id,
-          principal,
-          kind,
-          product,
-          body.model,
-          ep.accountId,
-          ep.baseUrl,
-          Date.now() / 1000,
-          request,
-          digest,
-          String(body.prompt || '').slice(0, 16000),
-        ).changes;
-      if (!changes) return (request && replay(a)) || { status: 409, body: { error: '任务已提交' } };
+    const accountId = ep.accountId;
+    // 轮询已有远端任务不会再次提交生成，不与新请求争用生成租约。
+    if (!task && accountId) {
+      const account = read('ext-accounts/' + product)?.find((x: any) => x.id === accountId);
+      const state = scheduler.snapshot(product, accountId);
+      const blocked = [state.state, account?.status].find(s => s === 'verification' || s === 'expired');
+      if (blocked) return { status: 403, body: { code: 'ACCOUNT_BLOCKED', unavailableReason: blocked,
+        error: '账号需要人工验证或重新登录' } };
+      const cached = account?.cachedModels?.find((m: any) => m.id === a.model);
+      if (quotaState(cached, account) === 'exhausted')
+        return { status: 429, body: { code: 'QUOTA_EXHAUSTED', unavailableReason: 'exhausted', error: '账号额度已用尽' } };
+      if (cached && !meetsTier(account.tier ?? account.accountInfo?.tier, cached.requiredTier ?? cached.tier))
+        return { status: 403, body: { code: 'ACCOUNT_MODEL_UNAUTHORIZED', error: '账号订阅档位不足' } };
+      const retryAfterMs = Math.max(state.retryAfterMs, healthTarget ? health.remainingMs(healthTarget) : 0,
+        modelId ? health.remainingMs(modelId) : 0);
+      if (retryAfterMs) return { status: 429, body: { code: 'ACCOUNT_COOLDOWN', retryAfterMs, error: '账号正在冷却' } };
+    }
+    const lease = !task && accountId ? scheduler.acquireAccountLease(product, accountId) : null;
+    if (!task && accountId && !lease)
+      return { status: 429, body: { code: 'ACCOUNT_BUSY', retryAfterMs: 1000, error: '账号正在执行其他任务' } };
+
+    function failure(status: number, detail: any = {}, retry?: number) {
+      const verification = detail?.markSessionFailure === 'verification' ||
+        (status === 403 && (verificationRequired(detail) || verificationRequired(detail?.body)));
+      const expired = status === 401 || detail?.markSessionFailure === 'expired';
+      const denied = status === 403 && !verification && !expired;
+      if (accountId) {
+        if (verification || expired) scheduler.block(product, accountId, verification ? 'verification' : 'expired');
+        else if (status === 429) scheduler.block(product, accountId, 'cooldown', retry);
+        else if (status >= 500) scheduler.block(product, accountId, 'backoff');
+      }
+      const retryAfterMs = denied ? 300_000 : status === 429 ? retry : undefined;
+      if (healthTarget && (denied || status === 429 || status >= 500)) {
+        health.recordFailure(healthTarget, { status, retryAfterMs, reason: denied ? 'ACCOUNT_MODEL_UNAUTHORIZED' : undefined });
+      }
+      return Math.max(retryAfterMs ?? 0, accountId ? scheduler.snapshot(product, accountId).retryAfterMs : 0,
+        healthTarget ? health.remainingMs(healthTarget) : 0) || undefined;
+    }
+    function success() {
+      if (!task && healthTarget) health.recordSuccess(healthTarget);
+      if (!task && accountId) scheduler.recordSuccess(product, accountId);
     }
     try {
+      if (!task) {
+        const changes = db
+          .prepare(
+            "INSERT OR IGNORE INTO jobs(id,owner,kind,product,model,account,origin,status,created,request,digest,prompt) VALUES(?,?,?,?,?,?,?,'submitting',?,?,?,?)",
+          )
+          .run(
+            id,
+            principal,
+            kind,
+            product,
+            body.model,
+            ep.accountId,
+            ep.baseUrl,
+            Date.now() / 1000,
+            request,
+            digest,
+            String(body.prompt || '').slice(0, 16000),
+          ).changes;
+        if (!changes) return (request && replay(a)) || { status: 409, body: { error: '任务已提交' } };
+      }
       if (ep.mode === 'web' || ep.mode === 'stdio') {
         if (ep.mode === 'stdio') db.prepare("UPDATE jobs SET status='running' WHERE id=?").run(id);
         const nativeRes = await host.callPlugin(product, 'execute', {
@@ -526,19 +574,13 @@ export function executor(home: string, host: PluginHost, read: (id: string) => a
         });
         const status = Number(nativeRes?.status || 200);
         if (status >= 400) {
-          if (!task) finish(id, status >= 500 && asynchronous ? 'unknown' : 'failed', {}, status);
-          const unauthorized = status === 403 && nativeRes?.body?.code === 'ACCOUNT_MODEL_UNAUTHORIZED';
-          if (healthTarget && (status === 429 || status >= 500 || unauthorized)) {
-            const retryAfter = unauthorized
-              ? 300_000
-              : Number(nativeRes?.retryAfterMs ?? nativeRes?.body?.retryAfterMs);
-            health?.recordFailure(healthTarget, {
-              status,
-              retryAfterMs: Number.isFinite(retryAfter) && retryAfter > 0 ? retryAfter : undefined,
-              reason: unauthorized ? 'ACCOUNT_MODEL_UNAUTHORIZED' : undefined,
-            });
-          }
-          return { status, body: nativeRes?.body || { error: '上游返回 HTTP ' + status } };
+          if (!task) finish(id, status >= 500 || status === 408 ? 'unknown' : 'failed', {}, status);
+          const headers = nativeRes?.headers;
+          const retry = parseRetryAfterMs(headers?.['retry-after'] ?? headers?.['Retry-After']) ??
+            Number(nativeRes?.retryAfterMs ?? nativeRes?.body?.retryAfterMs ?? headers?.['retry-after-ms']);
+          const retryAfterMs = failure(status, nativeRes, Number.isFinite(retry) && retry > 0 ? retry : undefined);
+          const errorBody = nativeRes?.body || { error: '上游返回 HTTP ' + status };
+          return { status, body: retryAfterMs ? { ...errorBody, retryAfterMs } : errorBody };
         }
         if (Array.isArray(nativeRes?.chunks) && chunk) {
           const history = streamHistory(chunk);
@@ -546,7 +588,7 @@ export function executor(home: string, host: PluginHost, read: (id: string) => a
             history.push(typeof part === 'string' ? Buffer.from(part, 'utf8') : Buffer.from(part));
           }
           finish(id, 'succeeded', history.result());
-          if (healthTarget) health?.recordSuccess(healthTarget);
+          success();
           return { status };
         }
         if (nativeRes?.audio) {
@@ -554,7 +596,7 @@ export function executor(home: string, host: PluginHost, read: (id: string) => a
           finish(id, 'succeeded', {
             audios: [persist(Buffer.from(nativeRes.audio, 'base64'), mime, principal, a.port)],
           });
-          if (healthTarget) health?.recordSuccess(healthTarget);
+          success();
           return {
             status,
             localId: id,
@@ -566,17 +608,17 @@ export function executor(home: string, host: PluginHost, read: (id: string) => a
         if (asynchronous || kind === 'generate') materialize(result, principal, a.port);
         if (!asynchronous && nativeRes?.state === 'failed') {
           finish(id, 'failed', {});
-          if (healthTarget) health?.recordFailure(healthTarget, { status: 502, reason: '插件未返回可用结果' });
+          failure(502);
           return { status: 502, body: { error: '插件未返回可用结果' } };
         }
         if (!asynchronous) {
           finish(id, 'succeeded', kind === 'generate' ? result : { text: resultText(result) });
-          if (healthTarget) health?.recordSuccess(healthTarget);
+          success();
           return { status, localId: id, body: result };
         }
         const remote = nativeRes?.remote || prior?.remote || result.id || result.task_id;
         const state = String(nativeRes?.state || result.status || 'succeeded').toLowerCase();
-        const normalized = ['succeeded', 'completed', 'success'].includes(state)
+        const normalized = state === 'unknown' ? 'unknown' : ['succeeded', 'completed', 'success'].includes(state)
           ? 'succeeded'
           : ['failed', 'error'].includes(state)
             ? 'failed'
@@ -588,7 +630,7 @@ export function executor(home: string, host: PluginHost, read: (id: string) => a
         if (remote) db.prepare('UPDATE jobs SET remote=? WHERE id=?').run(String(remote), id);
         const response = { ...result, id, status: normalized, ...(result.task_id ? { task_id: id } : {}) };
         finish(id, normalized, response);
-        if (healthTarget && status >= 200 && status < 300) health?.recordSuccess(healthTarget);
+        if (status >= 200 && status < 300) success();
         const current: any = db.prepare('SELECT status,result FROM jobs WHERE id=?').get(id);
         return {
           status,
@@ -612,23 +654,24 @@ export function executor(home: string, host: PluginHost, read: (id: string) => a
       const ct = upstream.headers.get('content-type') || 'application/json';
       const status = upstream.status;
       if (!upstream.ok) {
-        if (!task) finish(id, status >= 500 && asynchronous ? 'unknown' : 'failed', {}, status);
-        if (healthTarget && (status === 429 || status >= 500)) {
-          const retryAfterMs =
-            status === 429
-              ? (parseRetryAfterMs(upstream.headers.get('retry-after')) ??
-                (Number(upstream.headers.get('retry-after-ms')) || undefined))
-              : undefined;
-          health?.recordFailure(healthTarget, { status, retryAfterMs });
-        }
-        await upstream.body?.cancel();
-        return { status, body: { error: '上游返回 HTTP ' + status } };
+        if (!task) finish(id, status >= 500 || status === 408 ? 'unknown' : 'failed', {}, status);
+        const retry = parseRetryAfterMs(upstream.headers.get('retry-after')) ??
+          Number(upstream.headers.get('retry-after-ms'));
+        let detail;
+        if (status === 403) {
+          const reader = upstream.body?.getReader();
+          const bytes = (await reader?.read().catch(() => undefined))?.value;
+          detail = { message: new TextDecoder().decode(bytes?.subarray(0, 8192)) };
+          await reader?.cancel().catch(() => {});
+        } else await upstream.body?.cancel().catch(() => {});
+        const retryAfterMs = failure(status, detail, Number.isFinite(retry) && retry > 0 ? retry : undefined);
+        return { status, body: { error: '上游返回 HTTP ' + status, retryAfterMs } };
       }
       if (ct.includes('text/event-stream') && upstream.body && chunk) {
         const history = streamHistory(chunk);
         for await (const part of upstream.body as any) history.push(Buffer.from(part));
         finish(id, 'succeeded', history.result());
-        if (healthTarget) health?.recordSuccess(healthTarget);
+        success();
         return { status };
       }
       if (kind === 'speech' && !ct.includes('json')) {
@@ -636,21 +679,21 @@ export function executor(home: string, host: PluginHost, read: (id: string) => a
         finish(id, 'succeeded', {
           audios: [persist(Buffer.from(audio, 'base64'), ct.split(';')[0], principal, a.port)],
         });
-        if (healthTarget) health?.recordSuccess(healthTarget);
+        success();
         return { status, localId: id, audio, content_type: ct };
       }
       const result: any = await upstream.json();
       if (asynchronous || kind === 'generate') materialize(result, principal, a.port);
       if (!asynchronous) {
         finish(id, 'succeeded', kind === 'generate' ? result : { text: resultText(result) });
-        if (healthTarget) health?.recordSuccess(healthTarget);
+        success();
         return { status, localId: id, body: result };
       }
       const remote = prior?.remote || result.id || result.task_id;
       if (typeof remote !== 'string' || !remote || remote === '.' || remote === '..')
         throw Error('上游未返回有效任务编号');
       const state = String(result.status || 'queued').toLowerCase();
-      const normalized = ['succeeded', 'completed', 'success'].includes(state)
+      const normalized = state === 'unknown' ? 'unknown' : ['succeeded', 'completed', 'success'].includes(state)
         ? 'succeeded'
         : ['failed', 'error'].includes(state)
           ? 'failed'
@@ -660,7 +703,7 @@ export function executor(home: string, host: PluginHost, read: (id: string) => a
       db.prepare('UPDATE jobs SET remote=? WHERE id=?').run(remote, id);
       const response = { ...result, id, status: normalized, ...(result.task_id ? { task_id: id } : {}) };
       finish(id, normalized, response);
-      if (healthTarget && status >= 200 && status < 300) health?.recordSuccess(healthTarget);
+      if (status >= 200 && status < 300) success();
       const current: any = db.prepare('SELECT status,result FROM jobs WHERE id=?').get(id);
       return {
         status,
@@ -669,8 +712,10 @@ export function executor(home: string, host: PluginHost, read: (id: string) => a
       };
     } catch (e) {
       if (!task) finish(id, 'unknown', {});
-      if (healthTarget) health?.recordFailure(healthTarget, { reason: e instanceof Error ? e.message : String(e) });
+      failure(502, e);
       throw e;
+    } finally {
+      if (lease) scheduler.releaseAccountLease(lease);
     }
   }
   async function run(action: string, a: any = {}, chunk?: (data: Buffer) => void): Promise<any> {
@@ -811,5 +856,5 @@ export function executor(home: string, host: PluginHost, read: (id: string) => a
         throw Error('未知操作');
     }
   }
-  return Object.assign(run, { close: () => db.close() });
+  return Object.assign(run, { scheduler, close: () => db.close() });
 }

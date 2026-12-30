@@ -184,7 +184,7 @@ test('HealthTracker 遇到 429 立即冷却并支持 retryAfterMs 与账号维�
   assert.equal(parseRetryAfterMs('0'), undefined);
 });
 
-test('路由 select() 在 auto/* 与 priority 组中跳过冷却候选，全部冷却时回退首项', async () => {
+test('路由 select() 在 auto/* 与 priority 组中跳过冷却候选，全部冷却时拒绝派发', async () => {
   const { HealthTracker } = await loadTsModule('desktop/src/health.ts');
   const { router } = await loadTsModule('desktop/src/routes.ts');
 
@@ -234,10 +234,13 @@ test('路由 select() 在 auto/* 与 priority 组中跳过冷却候选，全部�
     assert.equal(await r.edit('route', { model: 'auto/image-best' }), 'p2/img-b');
     assert.equal(await r.edit('route', { model: 'group/img-pri' }), 'p2/img-b');
 
-    // 全部冷却后回退到首个候选 p1/img-a
+    // 硬过滤适用于单模型、自动和分组路由，禁止回退首项。
     health.recordFailure({ modelId: 'p2/img-b', accountId: 'a2' }, { status: 429 });
-    assert.equal(await r.edit('route', { model: 'auto/image-best' }), 'p1/img-a');
-    assert.equal(await r.edit('route', { model: 'group/img-pri' }), 'p1/img-a');
+    for (const model of ['auto/image-best', 'group/img-pri', 'p1/img-a']) {
+      await assert.rejects(r.edit('route', { model }), {
+        status: 429, code: 'NO_ELIGIBLE_ACCOUNT', retryAfterMs: 60_000, unavailableReason: 'cooldown',
+      });
+    }
   } finally {
     globalThis.fetch = origFetch;
   }
@@ -306,7 +309,10 @@ test('executor 记录 2xx 成功与 429/5xx 失败，忽略 400 客户端错误'
     assert.equal(health.isCooling({ modelId: 'ext/gpt-4o', accountId: 'acc-1' }), true);
     assert.equal(health.snapshot()[0].cooldownRemainingMs, 15_000);
 
-    // 200 成功立即清零恢复
+    // 即使直接调用执行器也不得提前重试。
+    assert.equal((await run('execute', baseArgs)).body.retryAfterMs, 15_000);
+    now += 15_000;
+    // 冷却到期才能再派发，成功清零。
     nextResponse = () =>
       new Response(JSON.stringify({ choices: [{ message: { content: 'ok' } }] }), {
         status: 200,
@@ -323,6 +329,8 @@ test('executor 记录 2xx 成功与 429/5xx 失败，忽略 400 客户端错误'
     assert.equal(r502.status, 502);
     assert.equal(health.isCooling({ modelId: 'ext/gpt-4o', accountId: 'acc-1' }), false);
 
+    assert.equal((await run('execute', baseArgs)).body.retryAfterMs, 1000);
+    now += 1000;
     nextResponse = () => {
       throw new Error('ECONNRESET');
     };
