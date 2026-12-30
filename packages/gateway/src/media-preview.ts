@@ -1,4 +1,5 @@
 import path from 'node:path';
+import { execFileSync } from 'node:child_process';
 import { get as httpsGet, request as httpsRequest } from 'node:https';
 import { request as httpRequest, type IncomingMessage } from 'node:http';
 import { connect as tlsConnect } from 'node:tls';
@@ -91,13 +92,78 @@ function resolvePublic(name: string, lookup: typeof dnsLookup) {
   });
 }
 
-// CONNECT 使用已核验的 IP，避免代理再次解析目标域名。TLS 和 HTTP Host 仍绑定原始主机名。
+const fakeIpRange = new BlockList();
+fakeIpRange.addSubnet('198.18.0.0', 15);
+function isFakeIp(ip: string) {
+  return isIP(ip) === 4 && fakeIpRange.check(ip);
+}
+
+let cachedSystemProxy: { at: number; value: string } | null = null;
+function detectSystemProxy(): string {
+  if (process.env.NODE_ENV === 'test' || process.platform !== 'win32') return '';
+  const now = Date.now();
+  if (cachedSystemProxy && now - cachedSystemProxy.at < 60_000) return cachedSystemProxy.value;
+  let value = '';
+  try {
+    const out = execFileSync(
+      'reg',
+      ['query', 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings'],
+      { encoding: 'utf8', windowsHide: true, timeout: 1500 },
+    );
+    const enabled = /ProxyEnable\s+REG_DWORD\s+0x1\b/i.test(out);
+    const serverMatch = /ProxyServer\s+REG_SZ\s+([^\r\n]+)/i.exec(out);
+    if (enabled && serverMatch) {
+      let raw = serverMatch[1].trim();
+      if (raw.includes('=')) {
+        const parts = Object.fromEntries(
+          raw.split(';').map((seg) => {
+            const idx = seg.indexOf('=');
+            return idx > 0 ? [seg.slice(0, idx).trim().toLowerCase(), seg.slice(idx + 1).trim()] : ['', ''];
+          }),
+        );
+        raw = parts.https || parts.http || '';
+      }
+      if (raw && !raw.includes(' ')) {
+        const candidate = /^https?:\/\//i.test(raw) ? raw : 'http://' + raw;
+        const parsed = new URL(candidate);
+        if (['http:', 'https:'].includes(parsed.protocol) && parsed.hostname) {
+          value = parsed.href.replace(/\/$/, '');
+        }
+      }
+    }
+  } catch {
+    value = '';
+  }
+  cachedSystemProxy = { at: now, value };
+  return value;
+}
+
+function resolveForTunnel(name: string, lookup: typeof dnsLookup) {
+  return new Promise<{ authorityHost: string }>((resolve, reject) => {
+    lookup(name, { all: true }, (err, entries) => {
+      if (err || !entries?.length) return reject(Error('媒体地址不可访问'));
+      if (entries.every((x) => publicAddress(x.address))) {
+        const ip = entries.find((e) => e.family === 4) ?? entries[0];
+        return resolve({ authorityHost: ip.family === 6 ? '[' + ip.address + ']' : ip.address });
+      }
+      // 仅当系统 DNS 为公网域名返回 TUN fake-ip（198.18.0.0/15，如 Clash Verge TUN）时，
+      // 交由本地代理按原始域名解析，绝不放行真实内网/回环地址。
+      if (entries.every((x) => isFakeIp(x.address))) {
+        return resolve({ authorityHost: name });
+      }
+      reject(Error('媒体地址不可访问'));
+    });
+  });
+}
+
+// CONNECT 使用已核验的 IP，避免代理再次解析目标域名；TUN fake-ip 场景由本地代理按公网域名解析。
 async function tunnel(proxyUrl: string, host: string, port: string, lookup: typeof dnsLookup, signal: AbortSignal) {
   const proxy = new URL(proxyUrl);
   if (!['http:', 'https:'].includes(proxy.protocol)) throw Error('代理类型不支持');
-  const entries = isIP(host) ? [{ address: host, family: isIP(host) }] : await resolvePublic(host, lookup);
-  const ip = entries.find(e => e.family === 4) ?? entries[0];
-  const authority = (ip.family === 6 ? '[' + ip.address + ']' : ip.address) + ':' + (port || 443);
+  const authorityHost = isIP(host)
+    ? (isIP(host) === 6 ? '[' + host + ']' : host)
+    : (await resolveForTunnel(host, lookup)).authorityHost;
+  const authority = authorityHost + ':' + (port || 443);
   const headers: Record<string, string> = { Host: authority };
   if (proxy.username || proxy.password) {
     const login = decodeURIComponent(proxy.username) + ':' + decodeURIComponent(proxy.password);
@@ -125,7 +191,7 @@ async function requestPreview(url: URL, signal: AbortSignal, deps: PreviewDepend
     throw Error('媒体地址不可访问');
   const { lookup = dnsLookup, get = httpsGet } = deps;
   const proxy = deps.proxyUrl ?? (process.env.GM_PROXY_URL || process.env.HTTPS_PROXY ||
-    process.env.https_proxy || process.env.HTTP_PROXY || process.env.http_proxy);
+    process.env.https_proxy || process.env.HTTP_PROXY || process.env.http_proxy || detectSystemProxy());
   const socket = proxy ? await tunnel(proxy, host, url.port, lookup, signal) : undefined;
   return new Promise<IncomingMessage>((resolve, reject) => {
     get(url, {
@@ -146,12 +212,21 @@ async function requestPreview(url: URL, signal: AbortSignal, deps: PreviewDepend
 
 class MediaError extends Error {}
 
+function isTrustedGoogleMediaHost(hostname: string) {
+  return (
+    hostname === 'flow-content.google' ||
+    hostname === 'storage.googleapis.com' ||
+    hostname === 'contribution-rt.usercontent.google.com' ||
+    hostname.endsWith('.googleusercontent.com')
+  );
+}
+
 // 旧桥仅提供 JSON 响应。对已知的 Google 媒体端点分段读取，不向桥转交任意域名或重定向。
 async function isolatedMedia(target: URL, deps: PreviewDependencies, signal: AbortSignal, limit: number) {
-  if (target.port || !['contribution-rt.usercontent.google.com', 'storage.googleapis.com'].includes(target.hostname))
+  if (target.port || !isTrustedGoogleMediaHost(target.hostname))
     return;
   const session = deps.bridge?.();
-  if (!session || !/^https:\/\/(?:[\w-]+\.)*google\.com(?:\/|$)/i.test(session.origin)) return;
+  if (!session || !/^https:\/\/(?:(?:[\w-]+\.)*google\.com|(?:[\w-]+\.)*labs\.google)(?:\/|$)/i.test(session.origin)) return;
   const { port, token } = JSON.parse(await readFile(path.join(session.home, 'web-bridge.json'), 'utf8'));
   if (!Number.isInteger(port) || port < 1 || port > 65535 || !token) return;
   const page = async (start: number) => {
@@ -209,8 +284,14 @@ export async function downloadMedia<T>(
   try {
     let target = new URL(url);
     for (let hop = 0; hop <= 5; hop++) {
-      let res: Readable & Pick<IncomingMessage, 'headers' | 'statusCode'> =
-        await requestPreview(target, signal, dependencies);
+      let res: Readable & Pick<IncomingMessage, 'headers' | 'statusCode'>;
+      try {
+        res = await requestPreview(target, signal, dependencies);
+      } catch (err) {
+        const bridged = await isolatedMedia(target, dependencies, signal, limit).catch(() => undefined);
+        if (!bridged) throw err;
+        res = bridged;
+      }
       try {
         if (res.statusCode === 401 || res.statusCode === 403) {
           const cookie = dependencies.cookies?.(target);

@@ -171,6 +171,9 @@ test('代理 CONNECT 固定已校验公网 IP，内网 DNS 不接触代理，隧
   assert.deepEqual(seen, []);
   assert.deepEqual(await request(publicIP), denied);
   assert.deepEqual(seen, [publicIP.address + ':443', 22]);
+  // Clash / Mihomo TUN fake-ip（198.18.0.0/15）针对公网域名回退为代理域名解析，绝不放行真实内网。
+  assert.deepEqual(await request({ address: '198.18.0.130', family: 4 }), denied);
+  assert.deepEqual(seen, [publicIP.address + ':443', 22, 'media.example:443', 22]);
 });
 
 test('隔离会话桥仅请求受信媒体域，逐段核对偏移，对其他来源禁用', async t => {
