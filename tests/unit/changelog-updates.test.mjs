@@ -726,8 +726,11 @@ test('旧社区 colab 记录在升级为官方内置插件后平滑接管且保�
   const body = await res.json();
   assert.equal(body.error, undefined);
   const catalog = body.data;
+  const expectedColabVersion = JSON.parse(
+    readFileSync(resolve(import.meta.dirname, '../../plugins/colab/prism-plugin.json'), 'utf8'),
+  ).version;
   assert.equal(catalog.products.length, 8);
-  assert.ok(catalog.products.some((p) => p.id === 'colab' && p.version === '1.0.4'));
+  assert.ok(catalog.products.some((p) => p.id === 'colab' && p.version === expectedColabVersion));
   assert.equal(
     catalog.installed.some((item) => item?.current?.id === 'colab'),
     false,
