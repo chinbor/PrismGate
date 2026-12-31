@@ -955,7 +955,7 @@ export async function migrateLegacyOfficialPlugins({
   } catch { /* 没有可读的网页账号时仍迁移 SQLite 账号 */ }
 
   const readInstalled = () => JSON.parse(String(db.prepare("SELECT value FROM config WHERE id='plugins'").get()?.value || '{}'));
-  const readOverrides = () => JSON.parse(String(db.prepare("SELECT value FROM config WHERE id='official-overrides'").get()?.value || '{}'));
+  const readOverrides = () => JSON.parse(String(db.prepare("SELECT value FROM config WHERE id='overrides'").get()?.value || '{}'));
   const overrides = readOverrides();
   const missing = (id: string, installed: Record<string, unknown>) =>
     !Object.hasOwn(installed, id) && !pluginHost.has(id) &&
