@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Badge, Button, Panel, Spinner, Tag } from '../../desktop/src/components.js';
 import { MarkdownView } from '../../desktop/src/pages/MarkdownView.js';
 import { type FetchMediaPreview, MediaPreview } from '../../desktop/src/pages/MediaPreview.js';

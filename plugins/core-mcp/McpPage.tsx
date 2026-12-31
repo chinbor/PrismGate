@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { Badge, Button, CodeBar, Empty, Panel, Tag } from '../../desktop/src/components.js';
 
 export type McpPageProps = {
