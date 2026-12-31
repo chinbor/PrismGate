@@ -832,16 +832,13 @@ export function PluginsPage({
           </Button>
         </Toolbar>
 
-        <div className="px-gutter pb-2 text-[11px] text-muted flex items-center justify-between gap-2 flex-wrap">
-          <span>自动发现 GitHub 公开主题 <code className="font-mono text-[11px]">topic:prismgate-plugin</code> 社区插件仓库。</span>
+        <div className="px-gutter pb-2.5 text-[11px] text-muted flex items-center justify-between gap-2 flex-wrap">
+          <span>
+            自动发现 GitHub 公开主题 <code className="font-mono text-[11px]">topic:prismgate-plugin</code> 社区插件仓库，安装前可在预览中核对源码与权限。
+          </span>
           <span className="shrink-0 font-mono" title={syncTitle}>
             {syncText}
           </span>
-        </div>
-        <div className="mx-gutter mb-3 rounded-control border border-warning/35 bg-warning/10 px-3 py-2 text-[11.5px] leading-relaxed text-ink">
-          <b className="text-warning">安全风险提示：</b>
-          以下社区插件均来自 GitHub 公开主题 <code className="font-mono text-[11px]">topic:prismgate-plugin</code> 仓库，
-          <b>未经 PrismGate 官方代码审核</b>。安装与运行第三方开源代码可能存在账号凭据泄露、恶意行为或异常计费风险，使用前请务必在预览弹窗中核对仓库作者、源码链接与声明权限（网络 / 文件 / CLI）后再谨慎决定。
         </div>
 
         {items.length === 0 ? (
