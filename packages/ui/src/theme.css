@@ -1,4 +1,4 @@
-/* Carbon Obsidian · 曜石暗夜（默认） */
+/* Titanium Carbon + Signal Orange · 曜石暗夜（默认） */
 :root,
 :root[data-theme='dark'] {
   color-scheme: dark;
@@ -14,14 +14,14 @@
   --prism-text-soft: #a1a1aa;
   --prism-text-muted: #71717a;
   --prism-text-on-accent: #ffffff;
-  --prism-accent: #6366f1;
-  --prism-accent-bright: #818cf8;
-  --prism-accent-soft: rgba(99, 102, 241, 0.14);
+  --prism-accent: #f05110;
+  --prism-accent-bright: #ff7a3d;
+  --prism-accent-soft: rgba(255, 85, 0, 0.13);
   --prism-info: #38bdf8;
   --prism-success: #34d399;
-  --prism-warning: #fbbf24;
+  --prism-warning: #eab308;
   --prism-danger: #f87171;
-  --prism-chart: #818cf8;
+  --prism-chart: #f97316;
   --prism-tint-subtle: rgba(255, 255, 255, 0.025);
   --prism-tint: rgba(255, 255, 255, 0.05);
   --prism-tint-hover: rgba(255, 255, 255, 0.08);
@@ -29,11 +29,11 @@
   --prism-backdrop: rgba(0, 0, 0, 0.65);
   --prism-radius-control: 7px;
   --prism-radius-panel: 11px;
-  scrollbar-color: rgba(255, 255, 255, 0.16) transparent;
+  scrollbar-color: rgba(196, 196, 204, 0.28) transparent;
   scrollbar-width: thin;
 }
 
-/* Porcelain Studio · 极简瓷白 */
+/* Porcelain Aluminum + Burnt Signal Orange · 极简瓷白 */
 :root[data-theme='light'] {
   color-scheme: light;
   --prism-bg-base: #f6f7f9;
@@ -46,20 +46,20 @@
   --prism-text-soft: #525866;
   --prism-text-muted: #868c98;
   --prism-text-on-accent: #ffffff;
-  --prism-accent: #4f46e5;
-  --prism-accent-bright: #4338ca;
-  --prism-accent-soft: rgba(79, 70, 229, 0.09);
+  --prism-accent: #d9480f;
+  --prism-accent-bright: #c2410c;
+  --prism-accent-soft: rgba(217, 72, 15, 0.085);
   --prism-info: #0284c7;
   --prism-success: #15803d;
-  --prism-warning: #b45309;
+  --prism-warning: #a16207;
   --prism-danger: #dc2626;
-  --prism-chart: #4f46e5;
+  --prism-chart: #ea580c;
   --prism-tint-subtle: rgba(15, 23, 42, 0.028);
   --prism-tint: rgba(15, 23, 42, 0.052);
   --prism-tint-hover: rgba(15, 23, 42, 0.088);
   --prism-media-bg: rgba(15, 23, 42, 0.06);
   --prism-backdrop: rgba(15, 23, 42, 0.35);
-  scrollbar-color: rgba(15, 23, 42, 0.22) transparent;
+  scrollbar-color: rgba(82, 88, 102, 0.32) transparent;
   scrollbar-width: thin;
 }
 
@@ -106,7 +106,7 @@
   button:focus-visible,
   input:focus-visible,
   select:focus-visible {
-    @apply outline-2 outline-accent/80 -outline-offset-2;
+    @apply outline-2 outline-accent-bright -outline-offset-2;
   }
   svg,
   img {
@@ -189,7 +189,7 @@
   }
   .menu::before {
     content: '';
-    @apply absolute left-1 h-3.5 w-[2.5px] rounded-full bg-accent opacity-0 scale-y-50 transition duration-150;
+    @apply absolute left-1 h-3.5 w-[3px] rounded-full bg-accent-bright opacity-0 scale-y-50 transition duration-150;
   }
   .menu:is(.active, [aria-current='page']) {
     @apply bg-picked text-ink;
@@ -245,13 +245,19 @@
   }
   .btn.primary {
     @apply text-on-accent border-transparent bg-accent font-medium;
-    background-image: linear-gradient(transparent, rgba(0, 0, 0, 0.12));
+    background-image: linear-gradient(rgba(0, 0, 0, 0.15), rgba(0, 0, 0, 0.21));
     box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.22),
-      0 1px 3px color-mix(in srgb, var(--prism-accent) 35%, transparent);
+      0 1px 3px rgba(240, 81, 16, 0.34);
+  }
+  :root[data-theme='light'] .btn.primary {
+    background-image: linear-gradient(rgba(0, 0, 0, 0.11), rgba(0, 0, 0, 0.17));
+  }
+  .btn.primary:focus-visible {
+    @apply outline-offset-2;
   }
   .btn.primary:enabled:hover {
     @apply border-transparent;
-    background-color: color-mix(in srgb, var(--prism-accent), var(--prism-accent-bright) 25%);
+    background-color: color-mix(in srgb, var(--prism-accent), black 6%);
   }
   .btn.danger {
     @apply text-critical bg-critical/[0.08] border-critical/25 enabled:hover:bg-critical/[0.16] enabled:hover:border-critical/40;
@@ -303,7 +309,7 @@
   }
   .tabs button::after {
     content: '';
-    @apply absolute inset-x-1 bottom-0 h-0.5 rounded-full bg-accent opacity-0 scale-x-50 transition duration-150;
+    @apply absolute inset-x-1 bottom-0 h-0.5 rounded-full bg-accent-bright opacity-0 scale-x-50 transition duration-150;
   }
   .tabs button[aria-pressed='true'] {
     @apply text-ink;
@@ -322,7 +328,7 @@
     background-color: var(--prism-tint);
   }
   button.line:focus-visible {
-    @apply outline-2 outline-accent/80 -outline-offset-2;
+    @apply outline-2 outline-accent-bright -outline-offset-2;
   }
   .logo-box {
     @apply grid place-items-center size-9 rounded-lg border border-edge shrink-0;
@@ -430,7 +436,7 @@
   }
   .bar i {
     @apply block h-full rounded-full;
-    background: linear-gradient(90deg, var(--prism-chart), var(--prism-info));
+    background: linear-gradient(90deg, var(--prism-chart), var(--prism-accent-bright));
   }
   .blank {
     @apply text-center py-14 px-gutter text-soft text-[13px];
