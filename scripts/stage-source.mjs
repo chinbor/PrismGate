@@ -19,8 +19,7 @@ function include(dir, names) {
 include('', 'package.json README.md LICENSE THIRD_PARTY_NOTICES.md AGENTS.md CONTRIBUTING.md CHANGELOG.md biome.json');
 include('docs', 'architecture.md inventory.md plugin-development.md');
 include('assets', 'logo.png logo.svg logo.ico');
-include('scripts', 'stage-source.mjs plugin-dev.mjs generate-inventory.mjs daily-radar.mjs build-market.mjs sync-official-plugins.mjs fetch-official-plugins.mjs');
-include('notebooks', 'MiniMax_H3_A100.ipynb');
+include('scripts', 'stage-source.mjs plugin-dev.mjs generate-inventory.mjs build-market.mjs sync-official-plugins.mjs fetch-official-plugins.mjs');
 include('config', 'preinstalled.json plugin-market.json market-submissions.json');
 include('packages/gateway', 'package.json README.md');
 include(

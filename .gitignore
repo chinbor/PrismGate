@@ -10,7 +10,6 @@ __pycache__/
 /.app-profile/
 /profiles/
 /browser-profiles/
-/colab-accounts/
 /logs/
 /data/
 /v1-tasks.db-journal

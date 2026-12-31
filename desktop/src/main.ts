@@ -622,19 +622,61 @@ else {
             return { data: true };
           }
           if (action === 'revealFile') {
+            const pluginId = String(args?.pluginId || '').trim();
             const rel = String(args?.path || '')
               .trim()
-              .replace(/\\/g, '/');
-            if (!rel || rel.includes('..') || !rel.startsWith('notebooks/') || !rel.endsWith('.ipynb')) {
-              return { error: '仅允许定位 notebooks 目录下的 .ipynb 文件' };
+              .replace(/\\/g, '/')
+              .replace(/^\.\//, '');
+            if (!/^[a-z][a-z0-9-]{1,62}$/.test(pluginId)) {
+              return { error: '插件标识无效' };
             }
-            const full = path.resolve(portableRoot, rel);
-            if (!full.startsWith(path.resolve(portableRoot, 'notebooks')) || !fs.existsSync(full)) {
-              return { error: '未找到本地 Notebook 文件' };
+            if (
+              !rel ||
+              rel.length > 160 ||
+              rel.includes('\0') ||
+              rel.startsWith('/') ||
+              path.isAbsolute(rel) ||
+              /^[a-zA-Z]:/.test(rel) ||
+              rel.split('/').some((seg) => !seg || seg === '.' || seg === '..')
+            ) {
+              return { error: '文件路径无效' };
             }
-            shell.showItemInFolder(full);
-            clipboard.writeText(full);
-            return { data: full };
+            const candidateRoots = [
+              path.join(home, 'installed-plugins', pluginId),
+              path.join(portableRoot, 'plugins', pluginId),
+            ];
+            for (const rootDir of candidateRoots) {
+              if (!fs.existsSync(rootDir)) continue;
+              let realRoot: string;
+              try {
+                realRoot = fs.realpathSync(rootDir);
+              } catch {
+                continue;
+              }
+              const target = path.resolve(realRoot, rel);
+              if (!fs.existsSync(target)) continue;
+              let real: string;
+              try {
+                real = fs.realpathSync(target);
+                const stat = fs.lstatSync(real);
+                const relFromRoot = path.relative(realRoot, real);
+                if (
+                  !stat.isFile() ||
+                  !relFromRoot ||
+                  relFromRoot === '..' ||
+                  relFromRoot.startsWith('..' + path.sep) ||
+                  path.isAbsolute(relFromRoot)
+                ) {
+                  return { error: '目标文件超出插件目录范围' };
+                }
+              } catch {
+                continue;
+              }
+              shell.showItemInFolder(real);
+              clipboard.writeText(real);
+              return { data: real };
+            }
+            return { error: '未找到插件本地文件' };
           }
           if (action === 'folder') {
             const result = await dialog.showOpenDialog(win!, { properties: ['openDirectory'] });

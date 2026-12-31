@@ -602,9 +602,15 @@ export function router(run: Run, read: (id: string) => any, save: (id: string, v
           if (quote.digest !== requestDigest(kind, body)) return reject(reply, 409, 'QUOTE_MISMATCH');
         }
         let ref = body.model;
-        if (kind === 'transcribe' && ref === 'gemini-transcribe-1') {
+        if (kind === 'transcribe' && !ref.includes('/')) {
           const available = await models();
-          ref = available.find((m) => m.id.endsWith('/' + ref))?.id ?? ref;
+          const exact = available.find((m) => m.id.endsWith('/' + ref));
+          const fallback =
+            exact ??
+            available.find(
+              (m) => m.category === 'transcribe' || (m.category === 'audio' && /transcribe|whisper|asr|stt/i.test(m.id)),
+            );
+          ref = fallback?.id ?? ref;
         }
         let selectionError: unknown;
         const choice = await select(ref, req.headers['x-session-id'] || 'default').catch(error => {

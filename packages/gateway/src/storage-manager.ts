@@ -15,6 +15,7 @@ const accountPart = /^[a-z0-9_]+(?:-[a-z0-9_]+)*$/i;
 const partitionName = /^pg-(.+)-([a-z0-9_]+)$/i;
 const uuidPartitionName = /^pg-(.+)-([a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})$/i;
 const databaseName = /\.(sqlite3?|db)$/i;
+const managedChromeRootName = /^[a-z][a-z0-9-]{1,62}-profiles$/;
 
 type ExternalProfile = { path: string; name?: string };
 
@@ -215,7 +216,6 @@ export function createStorageManager(opts: StorageManagerOptions) {
   const partitionsDir = path.join(userData, 'Partitions');
   const assetsDir = path.join(service, 'assets');
   const registryFile = path.join(service, 'web-profiles.json');
-  const managedChromeRoot = path.join(service, 'aistudio-profiles');
   const now = opts.now ?? Date.now;
   const vacuumMinBytes = boundedNumber(opts.vacuumMinBytes, 32 * MiB);
   const vacuumMinRatio = boundedNumber(opts.vacuumMinRatio, 0.25);
@@ -264,20 +264,23 @@ export function createStorageManager(opts: StorageManagerOptions) {
     });
   }
 
-  function chromeConfig(result: Notes): ChromeConfig | undefined {
+  function chromeConfigs(result: Notes): ChromeConfig[] | undefined {
     const file = path.join(service, 'gate.sqlite');
     const unresolved = result.errors.length + result.skipped.length;
     if (!safeEntry(file, service, result)?.isFile()) {
-      return result.errors.length + result.skipped.length === unresolved ? {} : undefined;
+      return result.errors.length + result.skipped.length === unresolved ? [] : undefined;
     }
     try {
       return withDatabase(file, true, (db) => {
-        if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='config'").get()) return {};
-        const row = db.prepare("SELECT value FROM config WHERE id='plugin/aistudio/chrome-config'").get();
-        if (!row) return {};
-        const parsed: unknown = JSON.parse(String(row.value));
-        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw Error('Chrome 配置格式异常');
-        return parsed;
+        if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='config'").get()) return [];
+        const rows = db.prepare("SELECT value FROM config WHERE id GLOB 'plugin/*/chrome-config'").all();
+        const configs: ChromeConfig[] = [];
+        for (const row of rows) {
+          const parsed: unknown = JSON.parse(String(row.value));
+          if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw Error('Chrome 配置格式异常');
+          configs.push(parsed);
+        }
+        return configs;
       });
     } catch (error) {
       result.errors.push({ path: file, reason: message(error) });
@@ -285,9 +288,17 @@ export function createStorageManager(opts: StorageManagerOptions) {
     }
   }
 
+  function managedChromeRoots(result: Notes): string[] {
+    const root = directoryRoot(service, result);
+    if (!root) return [];
+    return directories(root, result)
+      .filter((item) => managedChromeRootName.test(item.name))
+      .map((item) => item.path);
+  }
+
   function chromeProfiles(result: Notes) {
-    const config = chromeConfig(result);
-    const configuredRoot = process.env.AISTUDIO_PROFILES_DIR?.trim() || config?.profilesDir;
+    const configs = chromeConfigs(result);
+    const managedRoots = managedChromeRoots(result);
     const profiles = new Map<string, ExternalProfile & { path: string; managed: boolean }>();
     function add(dir: string, managed: boolean, name?: string) {
       const resolved = path.resolve(dir);
@@ -304,22 +315,28 @@ export function createStorageManager(opts: StorageManagerOptions) {
         if (!missing(error)) result.errors.push({ path: resolved, reason: message(error) });
       }
     }
-    const defaultRoot = directoryRoot(managedChromeRoot, result);
-    if (defaultRoot) for (const item of directories(defaultRoot, result)) add(item.path, config !== undefined, item.name);
-    if (typeof configuredRoot === 'string' && configuredRoot.trim() &&
-        path.relative(managedChromeRoot, path.resolve(configuredRoot)) !== '') {
-      const customRoot = directoryRoot(path.resolve(configuredRoot), result);
-      if (customRoot) {
-        if (inside(managedChromeRoot, customRoot)) add(customRoot, false);
-        else for (const item of directories(customRoot, result)) add(item.path, false, item.name);
+    for (const defaultRoot of managedRoots) {
+      for (const item of directories(defaultRoot, result)) add(item.path, configs !== undefined, item.name);
+    }
+    for (const config of configs ?? []) {
+      const configuredRoot = config.profilesDir;
+      if (typeof configuredRoot === 'string' && configuredRoot.trim()) {
+        const resolvedRoot = path.resolve(configuredRoot);
+        if (!managedRoots.some((root) => path.relative(root, resolvedRoot) === '')) {
+          const customRoot = directoryRoot(resolvedRoot, result);
+          if (customRoot) {
+            if (managedRoots.some((root) => inside(root, customRoot))) add(customRoot, false);
+            else for (const item of directories(customRoot, result)) add(item.path, false, item.name);
+          }
+        }
       }
-    }
-    const bindings = config?.profiles;
-    for (const dir of Object.values(bindings && typeof bindings === 'object' ? bindings : {})) {
-      if (typeof dir === 'string' && dir.trim() && !profiles.has(nameKey(path.resolve(dir)))) add(dir, false);
-    }
-    for (const dir of [process.env.AISTUDIO_CHROME_PROFILE, config?.defaultProfileDir]) {
-      if (typeof dir === 'string' && dir.trim()) add(dir, false);
+      const bindings = config.profiles;
+      for (const dir of Object.values(bindings && typeof bindings === 'object' ? bindings : {})) {
+        if (typeof dir === 'string' && dir.trim() && !profiles.has(nameKey(path.resolve(dir)))) add(dir, false);
+      }
+      if (typeof config.defaultProfileDir === 'string' && config.defaultProfileDir.trim()) {
+        add(config.defaultProfileDir, false);
+      }
     }
     for (const profile of opts.externalProfiles ?? []) add(profile.path, false, profile.name);
     // 外部引用可以指向托管根、托管用户数据目录或其下某个 Chrome Profile。

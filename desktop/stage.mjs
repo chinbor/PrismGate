@@ -88,8 +88,3 @@ for (const id of JSON.parse(readFileSync(resolve(desktop, '../config/preinstalle
     copyFileSync(srcFile, dstFile);
   }
 }
-mkdirSync(join(dest, 'notebooks'), { recursive: true });
-copyFileSync(
-  resolve(desktop, '../notebooks/MiniMax_H3_A100.ipynb'),
-  join(dest, 'notebooks/MiniMax_H3_A100.ipynb'),
-);
