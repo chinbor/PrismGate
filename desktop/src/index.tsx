@@ -1064,6 +1064,7 @@ function App() {
             tr={tr}
             renderLogo={(item, boxed = true) => logo(item, boxed)}
             onOpenPlugin={(id) => setPage(1, id, true)}
+            onOpenInstall={() => install()}
             onPowerAll={(op) =>
               confirm(
                 op === 'start' ? '启动所有未运行的内置产品网关' : '停止所有运行中的产品网关（可能中断进行中任务）',
@@ -1247,7 +1248,14 @@ function App() {
                 ext?.previous && confirm('回滚到 ' + ext.previous.version, 'rollback', { id: product }),
               restoreBuiltin: () =>
                 confirm('回滚至随包基线版本（保留当前账号与登录态）', 'restoreBuiltin', { id: product }),
-              uninstall: () => confirm('卸载扩展并清除回滚记录', 'uninstall', { id: product }),
+              uninstall: () =>
+                ext
+                  ? confirm('卸载扩展并清除回滚记录', 'uninstall', { id: product })
+                  : confirm(
+                      '卸载该官方插件？后续可随时在「官方插件」标签页重新安装，已登录账号与会话数据将保留。',
+                      'uninstall',
+                      { id: product },
+                    ),
               manageAuth: () => T(0),
               power: () =>
                 confirm(state(p)?.running ? '停止服务可能中断任务' : '启动服务', 'power', {

@@ -19,6 +19,7 @@ import {
   fetchPluginRemoteVersions,
   verifyGitHubRepoTransfer,
 } from './packages.js';
+import { getAppVersion } from './app-updater.js';
 import { diffPermissions, extractChangelogRange, fetchGitHubCompareSummary } from './changelog.js';
 import { createStorageManager } from './storage-manager.js';
 import { executor, resultText, parseBackupPayload, resolveBackupPath } from './executor.js';
@@ -139,6 +140,15 @@ const {
   home, pluginHost, products, saveCodeVersion, saveOverrideVersion,
 });
 const builtinIds = products.map((p) => p.id);
+function getRemovedBuiltins(): string[] {
+  const raw = read('removed-builtins');
+  return Array.isArray(raw)
+    ? raw.filter((x): x is string => typeof x === 'string' && builtinIds.includes(x))
+    : [];
+}
+function saveRemovedBuiltins(idsList: string[]) {
+  save('removed-builtins', Array.from(new Set(idsList.filter((x) => builtinIds.includes(x)))));
+}
 const persistedPlugins = read('plugins') || {};
 const persistedOverrides = read('overrides') || {};
 let cleanedLegacyPlugins = false;
@@ -160,7 +170,9 @@ for (const [id, record] of Object.entries<any>(persistedPlugins)) {
   } catch { console.error('社区插件目录不可用', id); }
 }
 async function restorePersistedOverrides() {
+  const removedSet = new Set(getRemovedBuiltins());
   for (const [id, record] of Object.entries<any>(read('overrides') || {})) {
+    if (removedSet.has(id)) continue;
     if (record?.enabled === false || !record?.current?.codePlugin || record.current.id !== id) continue;
     if (!isOfficialOverridePackage(record.current.packageName, id, builtinIds)) continue;
     try {
@@ -418,6 +430,7 @@ async function dispatch(action: string, a: any): Promise<any> {
     case 'ping':
       return 'prismgate-service-ipc-v4';
     case 'catalog': {
+      const removedBuiltins = getRemovedBuiltins();
       const view = resolveCatalogView({
         builtins: products.map((p) =>
           p.adapter === 'node-stdio' ? { ...p, trusted: !!read('trust/' + p.id) } : p,
@@ -425,12 +438,15 @@ async function dispatch(action: string, a: any): Promise<any> {
         installed,
         overrides,
         devMounts: devMountRecords(),
+        removedBuiltins,
       });
       const officialUpdatedAt = read('officialUpdatedAt');
       const communityUpdatedAt = read('communityUpdatedAt');
       const topicUpdatedAt = read('topicUpdatedAt');
       return {
         products: view.products,
+        hostVersion: getAppVersion(),
+        removedBuiltins,
         hasArchive: !!read('archivePath'),
         groups: routes.groups(),
         apiPort,
@@ -737,6 +753,7 @@ async function dispatch(action: string, a: any): Promise<any> {
         installed,
         overrides,
         devMounts: devMountRecords(),
+        removedBuiltins: getRemovedBuiltins(),
       });
       const current = (id: string) => registry.resolve(id)?.manifest || null;
       const hinted = a.beforeId ? current(a.beforeId) : null;
@@ -805,6 +822,18 @@ async function dispatch(action: string, a: any): Promise<any> {
       pending.delete(a.ticket);
       if (!t || t.until < Date.now()) throw Error('请重新预览');
       const { item: { bundleFiles, ...item }, before } = t;
+      if (item.hostCompatible === false) {
+        throw Error(item.hostCompatReason || '当前 PrismGate 版本过低，请先升级客户端');
+      }
+      if (item.securityReport?.level === 'block') {
+        const highFinding = Array.isArray(item.securityReport.findings)
+          ? item.securityReport.findings.find((f: any) => f?.severity === 'high')
+          : null;
+        throw Error(
+          '插件静态安全扫描未通过（高危拦截）：' +
+            (highFinding?.message || highFinding?.code || '检测到禁止的高危代码模式'),
+        );
+      }
       const isOverride = Boolean(
         item.officialOverride && isOfficialOverridePackage(item.packageName, item.id, builtinIds),
       );
@@ -821,12 +850,28 @@ async function dispatch(action: string, a: any): Promise<any> {
         throw Error('安装冲突，请重新核对');
       if (before?.runtime?.baseUrl !== item.runtime?.baseUrl && httpAccounts(item.id).length)
         throw Error('请先移除旧地址的账号');
+      const isActualUpgrade = Boolean(
+        before &&
+          (before.version !== item.version ||
+            (item.commit && before.commit && before.commit !== item.commit) ||
+            (item.bundleSha256 && before.bundleSha256 && before.bundleSha256 !== item.bundleSha256)),
+      );
+      const canaryVerify = isActualUpgrade
+        ? async (pluginId: string) => {
+            if (!pluginHost.has(pluginId)) return;
+            await pluginHost.loadOne(pluginId, true);
+          }
+        : undefined;
       if (products.some((p) => p.id === item.id)) {
         if (!isOverride) throw Error('插件标识冲突');
-        await installOfficialOverride(item, bundleFiles, overrides);
+        await installOfficialOverride(item, bundleFiles, overrides, { canaryVerify });
+        const removed = getRemovedBuiltins();
+        if (removed.includes(item.id)) {
+          saveRemovedBuiltins(removed.filter((x) => x !== item.id));
+        }
         return true;
       }
-      if (item.codePlugin) return installCode(item, bundleFiles, installed);
+      if (item.codePlugin) return installCode(item, bundleFiles, installed, { canaryVerify });
       installed[item.id] = { current: item, previous: before, enabled: old?.enabled ?? true };
       saveCodeVersion(item.id, installed);
       return true;
@@ -985,6 +1030,20 @@ async function dispatch(action: string, a: any): Promise<any> {
       if (devMounts.has(targetId)) {
         throw Error('该插件正通过本地开发模式挂载，请移除 PRISMGATE_DEV_PLUGINS 配置后管理');
       }
+      if (action === 'uninstall' && !Object.hasOwn(installed, a.id) && builtinIds.includes(targetId)) {
+        await pluginHost.unregisterExternal(targetId);
+        const dir = codeDir(targetId);
+        fs.rmSync(dir, { recursive: true, force: true });
+        fs.rmSync(prevCodeDir(targetId), { recursive: true, force: true });
+        fs.rmSync(historyDir(targetId), { recursive: true, force: true });
+        if (Object.hasOwn(overrides, targetId)) {
+          delete overrides[targetId];
+          save('overrides', overrides);
+        }
+        saveRemovedBuiltins([...getRemovedBuiltins(), targetId]);
+        clearAccountModelCache(targetId);
+        return true;
+      }
       if (!Object.hasOwn(installed, a.id)) throw Error('插件不存在');
       const old = installed[a.id];
       if (old.current.codePlugin && action !== 'rollback') {
@@ -1026,6 +1085,7 @@ async function dispatch(action: string, a: any): Promise<any> {
         installed,
         overrides,
         devMounts: devMountRecords(),
+        removedBuiltins: getRemovedBuiltins(),
       });
       const target = registry.resolve(a.product)?.manifest ?? null;
       const list = Array.isArray(a.prerequisites) ? a.prerequisites : target?.prerequisites || [];
@@ -1042,6 +1102,7 @@ async function dispatch(action: string, a: any): Promise<any> {
         installed,
         overrides,
         devMounts: devMountRecords(),
+        removedBuiltins: getRemovedBuiltins(),
       });
       const target = registry.resolve(product)?.manifest ?? null;
       if (!target) throw Error('找不到该插件');

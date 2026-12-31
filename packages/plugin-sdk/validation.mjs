@@ -8,8 +8,282 @@ const CLI_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,47}$/;
 const ENV_PATTERN = /^[A-Z][A-Z0-9_]{1,63}$/;
 const VERSION_ARG_PATTERN = /^[A-Za-z0-9._:/-]{1,40}$/;
 const PACKAGE_NAME_PATTERN = /^(?:@[a-z0-9][a-z0-9._-]{0,63}\/)?[A-Za-z0-9][A-Za-z0-9._-]{0,100}$/;
+const SEMVER_PATTERN = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
 const INSTALL_MANAGERS = new Set(['pip', 'npm', 'uv']);
 const REGISTRY_TYPES = new Set(['pypi', 'npm']);
+const SAFE_DOC_HOSTS = new Set([
+  'localhost',
+  '127.0.0.1',
+  'github.com',
+  'w3.org',
+  'example.com',
+  'example.org',
+  'schema.org',
+]);
+
+export function validateMinHostVersion(value) {
+  if (value === undefined || value === null) return undefined;
+  if (typeof value !== 'string' || !SEMVER_PATTERN.test(value.trim())) {
+    throw Error('插件 minHostVersion 格式无效，须为规范 semver（如 1.0.0）');
+  }
+  return value.trim();
+}
+
+function parseSemverParts(raw) {
+  const cleaned = String(raw || '').trim().replace(/^v/i, '');
+  if (!SEMVER_PATTERN.test(cleaned)) return null;
+  const dashIdx = cleaned.indexOf('-');
+  const coreStr = dashIdx >= 0 ? cleaned.slice(0, dashIdx) : cleaned;
+  const preStr = dashIdx >= 0 ? cleaned.slice(dashIdx + 1) : '';
+  const core = coreStr.split('.').map((n) => Number.parseInt(n, 10));
+  const pre = preStr ? preStr.split('.') : [];
+  return { core, pre };
+}
+
+function compareSemverParts(a, b) {
+  for (let i = 0; i < 3; i++) {
+    if (a.core[i] !== b.core[i]) return a.core[i] > b.core[i] ? 1 : -1;
+  }
+  if (a.pre.length === 0 && b.pre.length === 0) return 0;
+  if (a.pre.length === 0) return 1;
+  if (b.pre.length === 0) return -1;
+  const len = Math.max(a.pre.length, b.pre.length);
+  for (let i = 0; i < len; i++) {
+    const pa = a.pre[i];
+    const pb = b.pre[i];
+    if (pa === undefined) return -1;
+    if (pb === undefined) return 1;
+    if (pa === pb) continue;
+    const na = /^\d+$/.test(pa);
+    const nb = /^\d+$/.test(pb);
+    if (na && nb) return Number(pa) > Number(pb) ? 1 : -1;
+    if (na) return -1;
+    if (nb) return 1;
+    return pa > pb ? 1 : -1;
+  }
+  return 0;
+}
+
+export function checkHostCompatibility(minHostVersion, currentHostVersion) {
+  const min = typeof minHostVersion === 'string' ? minHostVersion.trim().replace(/^v/i, '') : '';
+  const cur = typeof currentHostVersion === 'string' ? currentHostVersion.trim().replace(/^v/i, '') : '';
+  if (!min || !cur) {
+    return {
+      compatible: true,
+      ...(min ? { minHostVersion: min } : {}),
+      ...(cur ? { currentHostVersion: cur } : {}),
+    };
+  }
+  const minParsed = parseSemverParts(min);
+  if (!minParsed) {
+    return {
+      compatible: false,
+      minHostVersion: min,
+      currentHostVersion: cur,
+      reason: `插件 minHostVersion 格式无效：${min}`,
+    };
+  }
+  const curParsed = parseSemverParts(cur);
+  if (!curParsed) {
+    return { compatible: true, minHostVersion: min, currentHostVersion: cur };
+  }
+  if (compareSemverParts(curParsed, minParsed) < 0) {
+    return {
+      compatible: false,
+      minHostVersion: min,
+      currentHostVersion: cur,
+      reason: `当前 PrismGate 版本（${cur}）低于插件最低要求版本（${min}），请先升级客户端`,
+    };
+  }
+  return { compatible: true, minHostVersion: min, currentHostVersion: cur };
+}
+
+function stripJsComments(source) {
+  let out = '';
+  let i = 0;
+  const n = source.length;
+  let quote = '';
+  while (i < n) {
+    const ch = source[i];
+    const next = source[i + 1];
+    if (quote) {
+      out += ch;
+      if (ch === '\\' && i + 1 < n) {
+        out += next;
+        i += 2;
+        continue;
+      }
+      if (ch === quote) quote = '';
+      i++;
+      continue;
+    }
+    if (ch === "'" || ch === '"' || ch === '`') {
+      quote = ch;
+      out += ch;
+      i++;
+      continue;
+    }
+    if (ch === '/' && next === '/') {
+      out += ' ';
+      i += 2;
+      while (i < n && source[i] !== '\n') i++;
+      continue;
+    }
+    if (ch === '/' && next === '*') {
+      out += ' ';
+      i += 2;
+      while (i < n && !(source[i] === '*' && source[i + 1] === '/')) i++;
+      i += 2;
+      continue;
+    }
+    out += ch;
+    i++;
+  }
+  return out;
+}
+
+function isAllowedHost(host, allowedList) {
+  const h = host.toLowerCase().replace(/\.+$/, '');
+  for (const docHost of SAFE_DOC_HOSTS) {
+    if (h === docHost || h.endsWith('.' + docHost)) return true;
+  }
+  for (const pattern of allowedList) {
+    const p = String(pattern || '').trim().toLowerCase();
+    if (!p) continue;
+    if (p.startsWith('*.')) {
+      const base = p.slice(2);
+      if (h === base || h.endsWith('.' + base)) return true;
+    } else if (h === p) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function scanPluginSecurity(files, manifest = {}) {
+  const findings = [];
+  const perms = manifest && typeof manifest === 'object' ? manifest.permissions || {} : {};
+  const hasCliPerm = Array.isArray(perms.cli) && perms.cli.length > 0;
+  const fsPermNone = perms.filesystem === 'none';
+  const networkWhitelist = Array.isArray(perms.network) && perms.network.length > 0 ? perms.network : null;
+
+  const entries = files && typeof files === 'object' ? Object.entries(files) : [];
+  for (const [file, rawContent] of entries) {
+    if (typeof rawContent !== 'string' || !/\.(?:mjs|js|cjs)$/i.test(file)) continue;
+    const cleaned = stripJsComments(rawContent);
+
+    if (/(?<![.$\w])eval\s*\(/.test(cleaned) || /(?<![.$\w])new\s+Function\s*\(/.test(cleaned)) {
+      findings.push({
+        severity: 'high',
+        code: 'UNSAFE_EVAL',
+        file,
+        message: '检测到动态代码执行（eval 或 new Function），存在任意代码注入风险',
+      });
+    }
+
+    if (/(?:import\s+(?:[\s\S]*?\s+from\s+)?|require\s*\(\s*|import\s*\(\s*)['"](?:node:)?vm['"]/.test(cleaned)) {
+      findings.push({
+        severity: 'high',
+        code: 'UNSAFE_VM',
+        file,
+        message: '检测到导入 node:vm 模块，禁止绕过宿主隔离上下文执行代码',
+      });
+    }
+
+    if (
+      !hasCliPerm &&
+      /(?:import\s+(?:[\s\S]*?\s+from\s+)?|require\s*\(\s*|import\s*\(\s*)['"](?:node:)?child_process['"]/.test(
+        cleaned,
+      )
+    ) {
+      findings.push({
+        severity: 'high',
+        code: 'UNDECLARED_CHILD_PROCESS',
+        file,
+        message: '未在 permissions.cli 中声明命令权限却导入了 child_process 模块',
+      });
+    }
+
+    if (
+      /(?:import\s+(?:[\s\S]*?\s+from\s+)?|require\s*\(\s*|import\s*\(\s*)['"](?:node:)?worker_threads['"]/.test(
+        cleaned,
+      )
+    ) {
+      findings.push({
+        severity: 'high',
+        code: 'UNSAFE_WORKER_THREADS',
+        file,
+        message: '检测到导入 node:worker_threads 模块，禁止在插件内脱离沙箱启动工作线程',
+      });
+    }
+
+    if (
+      fsPermNone &&
+      /(?:import\s+(?:[\s\S]*?\s+from\s+)?|require\s*\(\s*|import\s*\(\s*)['"](?:node:)?fs(?:\/promises)?['"]/.test(
+        cleaned,
+      )
+    ) {
+      findings.push({
+        severity: 'medium',
+        code: 'UNDECLARED_FS',
+        file,
+        message: '清单声明 filesystem 为 none，但源码导入了文件系统模块（fs）',
+      });
+    }
+
+    const envMatch = cleaned.match(
+      /\bprocess\.env(?:\.(GITHUB_TOKEN|AWS_SECRET(?:_ACCESS_KEY)?|OPENAI_API_KEY|ANTHROPIC_API_KEY|NPM_TOKEN)\b|\s*\[\s*['"](GITHUB_TOKEN|AWS_SECRET(?:_ACCESS_KEY)?|OPENAI_API_KEY|ANTHROPIC_API_KEY|NPM_TOKEN)['"]\s*\])/,
+    );
+    if (envMatch) {
+      const varName = envMatch[1] || envMatch[2];
+      findings.push({
+        severity: 'medium',
+        code: 'SENSITIVE_ENV_ACCESS',
+        file,
+        message: `检测到直接读取敏感环境变量 ${varName}`,
+      });
+    }
+
+    if (networkWhitelist) {
+      const undeclaredHosts = new Set();
+      const urlRe = /https:\/\/([a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)+)/g;
+      for (const match of cleaned.matchAll(urlRe)) {
+        const host = match[1].toLowerCase();
+        if (!isAllowedHost(host, networkWhitelist)) {
+          undeclaredHosts.add(host);
+        }
+      }
+      if (undeclaredHosts.size > 0) {
+        const list = Array.from(undeclaredHosts).slice(0, 5).join(', ');
+        findings.push({
+          severity: 'medium',
+          code: 'UNDECLARED_NETWORK_HOST',
+          file,
+          message: `源码包含未在 permissions.network 白名单中声明的外连域名：${list}`,
+        });
+      }
+    }
+
+    const hasLongEncoded = /['"`][A-Za-z0-9+/=_-]{2001,}['"`]/.test(cleaned);
+    const hasDecodeCall =
+      /\batob\s*\(/.test(cleaned) ||
+      /Buffer\.from\s*\([\s\S]{0,160}['"](?:base64|hex)['"]/.test(cleaned);
+    if (hasLongEncoded && hasDecodeCall) {
+      findings.push({
+        severity: 'medium',
+        code: 'OBFUSCATED_PAYLOAD',
+        file,
+        message: '检测到超长编码字符串与解码调用组合，疑似混淆或隐藏载荷',
+      });
+    }
+  }
+
+  let level = 'pass';
+  if (findings.some((f) => f.severity === 'high')) level = 'block';
+  else if (findings.some((f) => f.severity === 'medium')) level = 'warn';
+
+  return { level, findings };
+}
 
 export const UNSAFE_SVG_RE =
   /<script\b|<foreignObject\b|<iframe\b|<object\b|<embed\b|\bon[a-z]+\s*=|javascript:|data:|(?:xlink:)?href\s*=\s*["']?\s*(?:https?:|\/\/|javascript:)/i;
@@ -230,6 +504,7 @@ export function codeFiles(pkg, m) {
     throw Error('代码插件声明或文件列表无效');
   validatePermissions(m.permissions);
   validatePrerequisites(m.prerequisites);
+  validateMinHostVersion(m.minHostVersion);
   const names = [...pkg.files];
   if (!names.includes('package.json')) names.push('package.json');
   if (new Set(names.map((n) => n.toLowerCase())).size !== names.length) throw Error('代码插件文件名重复');

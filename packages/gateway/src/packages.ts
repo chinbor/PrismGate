@@ -1,8 +1,12 @@
 import fs from 'node:fs';
 import { capabilities as allowedCapabilities, codeFiles, isCodeManifest, safeFile, readBundle, safeSvgDataUrl, safeIconDataUrl, validatePermissions, validatePrerequisites } from './code-bundle.js';
+// @ts-expect-error ESM single-source validation module without a sibling .d.mts declaration
+import * as sdkValidation from '../../plugin-sdk/validation.mjs';
 import { diffPermissions, extractChangelogRange, fetchGitHubCompareSummary } from './changelog.js';
 import { extractGitHubRepo, samePluginSource, SOURCE_CONFLICT_REPO_ERROR } from './code-install.js';
 import { isOfficialOverridePackage } from './plugin-registry.js';
+import { fetchSignedRegistry } from './registry-client.js';
+import { getAppVersion } from './app-updater.js';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { list } from 'tar';
@@ -174,10 +178,12 @@ function parse(p: any, builtin = false) {
     '版本不匹配',
   );
   const officialOverride = !builtin && isOfficialOverridePackage(meta.name, m.id, ids);
+  const isNewOfficialPackage = !builtin && !ids.includes(m.id) && meta.name === `@prismgate/plugin-${m.id}`;
   const isCodePlugin = !builtin && isCodeManifest(m);
   const allowedKeys = new Set([
     'id',
     'version',
+    'minHostVersion',
     'protocolVersion',
     'name',
     'adapter',
@@ -203,6 +209,7 @@ function parse(p: any, builtin = false) {
       m.name.length <= 48,
   );
   checkDocsMeta(m);
+  const minHostVersion = sdkValidation.validateMinHostVersion(m.minHostVersion);
   const permissions = validatePermissions(m.permissions);
   const prerequisites = validatePrerequisites(m.prerequisites);
   const isHttpRuntime = !builtin && m.adapter === 'openai-http';
@@ -233,10 +240,12 @@ function parse(p: any, builtin = false) {
   const builtinTarget = officialOverride ? products.find((x) => x.id === m.id) : undefined;
   return {
     ...m,
+    ...(minHostVersion ? { minHostVersion } : {}),
     ...(permissions ? { permissions } : {}),
     ...(prerequisites ? { prerequisites } : {}),
     ...(isCodePlugin && { codePlugin: true, fileList: codeFiles(meta, m) }),
     ...(officialOverride && { officialOverride: true }),
+    ...(isNewOfficialPackage && { tier: 'official' as const, officialOverride: false }),
     ...extractDocsFields(meta, m, p),
     family:
       typeof m.family === 'string' && m.family.trim()
@@ -736,8 +745,127 @@ async function discoverOfficialFromGitHub() {
   return resolved.filter((item): item is NonNullable<typeof item> => item !== null).sort((a, b) => a.id.localeCompare(b.id));
 }
 
+function normalizeSecuritySummary(raw: any) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  if (!['pass', 'warn', 'block'].includes(raw.level)) return undefined;
+  const findings = Array.isArray(raw.findings)
+    ? raw.findings
+        .filter((f: any) => f && typeof f === 'object' && typeof f.code === 'string' && typeof f.message === 'string')
+        .slice(0, 30)
+        .map((f: any) => ({
+          severity: ['high', 'medium', 'low'].includes(f.severity) ? f.severity : 'low',
+          code: String(f.code).slice(0, 64),
+          file: typeof f.file === 'string' ? f.file.slice(0, 160) : '',
+          message: String(f.message).slice(0, 240),
+        }))
+    : [];
+  return { level: raw.level as 'pass' | 'warn' | 'block', findings };
+}
+
+function normalizeSignedOfficialEntry(x: any, verified: boolean) {
+  if (!x || typeof x !== 'object') return null;
+  const id = typeof x.id === 'string' ? x.id.trim() : '';
+  const version = typeof x.version === 'string' ? x.version.trim() : '';
+  const spec = typeof x.spec === 'string' ? x.spec.trim() : '';
+  if (!id || !/^[a-z][a-z0-9-]{1,62}$/.test(id) || !spec || spec.includes('..')) return null;
+  const capabilities = Array.isArray(x.capabilities)
+    ? x.capabilities.filter((c: unknown) => typeof c === 'string' && allowedCapabilities.includes(c))
+    : undefined;
+  const icon = safeIconDataUrl(x.icon) || safeSvgDataUrl(x.icon);
+  const security = normalizeSecuritySummary(x.security);
+  let minHostVersion: string | undefined;
+  let permissions: any;
+  let prerequisites: any;
+  try { minHostVersion = sdkValidation.validateMinHostVersion(x.minHostVersion); } catch {}
+  try { permissions = validatePermissions(x.permissions); } catch {}
+  try { prerequisites = validatePrerequisites(x.prerequisites); } catch {}
+  const recentChangelog =
+    typeof x.recentChangelog === 'string' && x.recentChangelog.trim() && Buffer.byteLength(x.recentChangelog, 'utf8') <= 16384
+      ? x.recentChangelog
+      : undefined;
+  return {
+    id,
+    name: typeof x.name === 'string' && x.name.trim() ? x.name.trim().slice(0, 48) : id,
+    ...(version ? { version } : {}),
+    packageName: typeof x.packageName === 'string' ? x.packageName.slice(0, 128) : `@prismgate/plugin-${id}`,
+    family: typeof x.family === 'string' ? x.family.trim().slice(0, 64) : '',
+    summary: typeof x.summary === 'string' ? x.summary.slice(0, 400) : '',
+    ...(capabilities?.length ? { capabilities } : {}),
+    ...(typeof x.accountDriver === 'string' ? { accountDriver: x.accountDriver.slice(0, 32) } : {}),
+    ...(typeof x.license === 'string' ? { license: x.license.slice(0, 64) } : {}),
+    ...(typeof x.riskNote === 'string' ? { riskNote: x.riskNote.slice(0, 48) } : {}),
+    ...(minHostVersion ? { minHostVersion } : {}),
+    ...(permissions ? { permissions } : {}),
+    ...(prerequisites ? { prerequisites } : {}),
+    tier: 'official' as const,
+    kind: x.kind === 'npm' ? 'npm' : 'git',
+    spec: spec.slice(0, 300),
+    ...(typeof x.repository === 'string' ? { repository: x.repository.slice(0, 300) } : {}),
+    ...(typeof x.commit === 'string' ? { commit: x.commit.slice(0, 64) } : {}),
+    ...(x.codePlugin === true ? { codePlugin: true } : {}),
+    ...(icon ? { icon } : {}),
+    ...(recentChangelog ? { recentChangelog } : {}),
+    ...(security ? { security } : {}),
+    verifiedSignature: verified,
+    updatedAt: typeof x.updatedAt === 'string' ? x.updatedAt : '',
+  };
+}
+
+function normalizeSignedCommunityEntry(x: any) {
+  if (!x || typeof x !== 'object') return null;
+  if (x.tier === 'official') return null;
+  const id = typeof x.id === 'string' && /^[a-z][a-z0-9-]{1,62}$/.test(x.id.trim()) ? x.id.trim() : undefined;
+  if (id && ids.includes(id)) return null;
+  const fullName = typeof x.fullName === 'string' ? x.fullName.trim() : '';
+  const officialRepoMatch = fullName ? OFFICIAL_REPO_RE.exec(fullName) : null;
+  if (officialRepoMatch && ids.includes(officialRepoMatch[1].toLowerCase())) return null;
+  const spec = typeof x.spec === 'string' ? x.spec.trim() : fullName ? `https://github.com/${fullName}` : '';
+  if (!spec || spec.includes('..')) return null;
+  const capabilities = Array.isArray(x.capabilities)
+    ? x.capabilities.filter((c: unknown) => typeof c === 'string' && allowedCapabilities.includes(c))
+    : undefined;
+  const icon = safeIconDataUrl(x.icon) || safeSvgDataUrl(x.icon);
+  const avatar =
+    typeof x.avatarUrl === 'string' && x.avatarUrl.startsWith('https://avatars.githubusercontent.com/')
+      ? x.avatarUrl
+      : undefined;
+  const security = normalizeSecuritySummary(x.security);
+  let minHostVersion: string | undefined;
+  try { minHostVersion = sdkValidation.validateMinHostVersion(x.minHostVersion); } catch {}
+  return {
+    kind: x.kind === 'npm' ? 'npm' : 'git',
+    spec: spec.slice(0, 300),
+    ...(id ? { id } : {}),
+    name: typeof x.name === 'string' && x.name.trim() ? x.name.trim().slice(0, 48) : id || fullName || spec,
+    ...(fullName ? { fullName } : {}),
+    ...(typeof x.version === 'string' && /^\d+\.\d+\.\d+$/.test(x.version.trim()) ? { version: x.version.trim() } : {}),
+    ...(capabilities?.length ? { capabilities } : {}),
+    summary: typeof x.summary === 'string' ? x.summary.slice(0, 240) : '',
+    author: typeof x.author === 'string' ? x.author.slice(0, 64) : '',
+    ...(icon ? { icon } : {}),
+    ...(avatar ? { avatarUrl: avatar } : {}),
+    ...(typeof x.commit === 'string' ? { commit: x.commit.slice(0, 64) } : {}),
+    ...(typeof x.repository === 'string' ? { repository: x.repository.slice(0, 300) } : {}),
+    ...(minHostVersion ? { minHostVersion } : {}),
+    ...(security ? { security } : {}),
+    stars: Number(x.stars || 0),
+    updatedAt: typeof x.updatedAt === 'string' ? x.updatedAt : '',
+    tier: x.tier === 'verified' ? 'verified' : 'unverified',
+  };
+}
+
 export async function discover(kind: string) {
   if (kind === 'official') {
+    if (!process.env.PRISMGATE_MARKET_URL) {
+      const reg = await fetchSignedRegistry();
+      if (reg && reg.official.length > 0) {
+        const normalized = reg.official
+          .map((x) => normalizeSignedOfficialEntry(x, reg.verified))
+          .filter((item): item is NonNullable<typeof item> => item !== null)
+          .sort((a, b) => a.id.localeCompare(b.id));
+        if (normalized.length > 0) return normalized;
+      }
+    }
     try {
       const live = await discoverOfficialFromGitHub();
       if (live.length > 0) return live;
@@ -753,6 +881,15 @@ export async function discover(kind: string) {
     return readLocalOfficialMarketEntries();
   }
   if (kind === 'topic') {
+    if (!process.env.PRISMGATE_MARKET_URL) {
+      const reg = await fetchSignedRegistry();
+      if (reg && reg.community.length > 0) {
+        const normalized = reg.community
+          .map((x) => normalizeSignedCommunityEntry(x))
+          .filter((item): item is NonNullable<typeof item> => item !== null);
+        if (normalized.length > 0) return normalized;
+      }
+    }
     const d = await json(
       'https://api.github.com/search/repositories?q=topic:prismgate-plugin+archived:false&per_page=30',
       { noCache: true },
@@ -947,12 +1084,12 @@ async function previewCore(a: any) {
         changelog: changelogBuf?.toString(),
         icon: iconBuf?.toString('utf8'),
       }, async name => (await get(base + name, 262144, { noCache: true })).toString());
-    if (parsed.officialOverride) {
+    if (parsed.officialOverride || parsed.tier === 'official') {
       const normalizedRepo = canonicalRepo.replace(/\.git$/i, '').toLowerCase();
       const isOfficialRepo =
         normalizedRepo === `prismgate-dev/prismgate-plugin-${parsed.id}` ||
         (normalizedRepo === 'prismgate-dev/prismgate' && subdir === `plugins/${parsed.id}`);
-      check(isOfficialRepo, '内置产品不可覆盖');
+      check(isOfficialRepo, parsed.officialOverride ? '内置产品不可覆盖' : '非官方仓库不得使用 @prismgate/ 官方包名');
     }
     return {
       ...parsed,
@@ -991,8 +1128,26 @@ async function previewCore(a: any) {
   return { ...parsed, source: spec, kind, integrity: meta.dist.integrity };
 }
 
-export async function preview(a: any, before?: any) {
-  const item: any = await previewCore(a);
+function attachPreviewChecks(item: any, currentHostVersion?: string) {
+  const securityReport =
+    item?.codePlugin && item?.bundleFiles
+      ? sdkValidation.scanPluginSecurity(item.bundleFiles, item)
+      : { level: 'pass' as const, findings: [] };
+  const hostCompat = sdkValidation.checkHostCompatibility(
+    item?.minHostVersion,
+    currentHostVersion || getAppVersion(),
+  );
+  return {
+    ...item,
+    securityReport,
+    ...(item?.minHostVersion ? { minHostVersion: item.minHostVersion } : {}),
+    hostCompatible: hostCompat.compatible,
+    ...(hostCompat.reason ? { hostCompatReason: hostCompat.reason } : {}),
+  };
+}
+
+export async function preview(a: any, before?: any, options?: { currentHostVersion?: string }) {
+  const item: any = attachPreviewChecks(await previewCore(a), options?.currentHostVersion);
   if (!before || typeof before !== 'object') return item;
 
   const hasSourceIdentity =

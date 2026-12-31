@@ -179,8 +179,10 @@ export function ConfirmInstallModal({
   preview,
 }: ConfirmInstallModalProps) {
   const [showFullDocs, setShowFullDocs] = useState(false);
+  const [showSecurityFindings, setShowSecurityFindings] = useState(false);
   useEffect(() => {
     setShowFullDocs(false);
+    setShowSecurityFindings(false);
   }, [info?.ticket]);
 
   if (info?.loading) {
@@ -244,6 +246,82 @@ export function ConfirmInstallModal({
 
   const item = info.item;
   const sourceConflict = info?.sourceConflict || info?.item?.sourceConflict;
+  const hostIncompatible = item.hostCompatible === false;
+  const hostCompatMessage =
+    item.hostCompatReason ||
+    (item.minHostVersion
+      ? `此插件需要 PrismGate v${item.minHostVersion} 或更高版本，请先升级客户端`
+      : '当前客户端版本不满足此插件的最低宿主版本要求，请先升级客户端');
+  const securityReport = item.securityReport;
+  const securityLevel: 'pass' | 'warn' | 'block' | undefined = securityReport?.level;
+  const securityFindings: Array<{
+    severity: 'high' | 'medium' | 'low';
+    code: string;
+    file: string;
+    message: string;
+  }> = Array.isArray(securityReport?.findings) ? securityReport.findings : [];
+  const securityBlocked = securityLevel === 'block';
+  const highFindings = securityFindings.filter((f) => f.severity === 'high');
+  const blockFindings = highFindings.length > 0 ? highFindings : securityFindings;
+  const installBlocked = hostIncompatible || securityBlocked;
+  const hostCompatCard = hostIncompatible && (
+    <div className="my-2.5 rounded-panel border border-warning/55 bg-warning/10 p-3.5 space-y-1.5 text-xs">
+      <div className="font-semibold text-warning">宿主版本过低 · 无法安装</div>
+      <p className="m-0 text-ink leading-relaxed">{hostCompatMessage}</p>
+    </div>
+  );
+  const securityReportCard =
+    securityLevel === 'block' ? (
+      <div className="my-2.5 rounded-panel border border-critical/50 bg-critical/10 p-3.5 space-y-2 text-xs">
+        <div className="font-semibold text-critical">安全扫描拦截 · 发现高危代码特征</div>
+        <p className="m-0 text-ink/90 leading-relaxed">
+          静态安全扫描检测到高危代码特征，已禁止安装、更新或覆盖重装此插件。
+        </p>
+        {blockFindings.length > 0 && (
+          <ul className="pl-4 list-disc space-y-1.5 text-ink/90 leading-relaxed">
+            {blockFindings.map((f, idx) => (
+              <li key={`${f.code || 'finding'}-${f.file || idx}-${idx}`}>
+                {f.file && <span className="font-mono text-[11px] text-critical mr-1.5">{f.file}</span>}
+                <span>{f.message}</span>
+                {f.code && <span className="font-mono text-[10.5px] text-muted ml-1.5">({f.code})</span>}
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+    ) : securityLevel === 'warn' ? (
+      <div className="my-2.5 rounded-panel border border-warning/35 bg-warning/[0.08] px-3.5 py-2.5 text-xs">
+        <button
+          type="button"
+          className="w-full flex items-center justify-between gap-2 text-left"
+          aria-expanded={showSecurityFindings}
+          onClick={() => setShowSecurityFindings((v) => !v)}
+        >
+          <span className="font-medium text-warning">
+            安全扫描发现 {securityFindings.length} 项提醒
+          </span>
+          <span className="text-[11px] text-soft shrink-0">
+            {showSecurityFindings ? '收起明细 ▲' : '展开核对 ▼'}
+          </span>
+        </button>
+        {showSecurityFindings && (
+          <div className="mt-2 pt-2 border-t border-warning/20 space-y-1.5">
+            {securityFindings.length > 0 ? (
+              <ul className="pl-4 list-disc space-y-1 text-ink/90 leading-relaxed">
+                {securityFindings.map((f, idx) => (
+                  <li key={`${f.code || 'warn'}-${f.file || idx}-${idx}`}>
+                    {f.file && <span className="font-mono text-[11px] text-soft mr-1.5">{f.file}</span>}
+                    <span>{f.message}</span>
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <p className="m-0 text-soft">存在需留意的静态代码特征，请在确认信任来源后继续安装。</p>
+            )}
+          </div>
+        )}
+      </div>
+    ) : null;
   const transferred = info?.item?.repoTransferred || info?.repoTransferred;
   const transferredNotice = transferred?.from && transferred?.to && (
     <div className="my-2.5 rounded-panel border border-cyan/35 bg-cyan/10 px-3.5 py-2.5 text-xs text-ink leading-relaxed">
@@ -330,6 +408,11 @@ export function ConfirmInstallModal({
             </small>
           </div>
           <div className="r wrap gap-1 shrink-0">
+            {securityLevel === 'pass' && (
+              <span className="inline-flex items-center h-5 px-1.5 rounded-md border border-positive/30 bg-positive/10 text-[10.5px] font-medium text-positive whitespace-nowrap">
+                安全扫描通过
+              </span>
+            )}
             {(item.capabilities || []).map((c: string) => (
               <Tag key={c}>{tr(c)}</Tag>
             ))}
@@ -363,12 +446,31 @@ export function ConfirmInstallModal({
     );
   }
 
+  // 状态 0.5：SAST 静态安全扫描高危拦截（禁止安装 / 更新 / 重装）
+  if (securityBlocked) {
+    return (
+      <>
+        {pluginHeader(true)}
+        {transferredNotice}
+        {hostCompatCard}
+        {securityReportCard}
+        <div className="dialog-footer">
+          <Button variant="primary" onClick={close}>
+            关闭
+          </Button>
+        </div>
+      </>
+    );
+  }
+
   // 状态 A：同版本
   if (isSameVersion) {
     return (
       <>
         {pluginHeader(true)}
         {transferredNotice}
+        {hostCompatCard}
+        {securityReportCard}
         <Notice>
           <strong className="text-ink">当前已是最新版本 v{item.version}，无需升级。</strong>
           {item.commit && (
@@ -386,7 +488,7 @@ export function ConfirmInstallModal({
           <span className="fill" />
           <Button
             variant="ghost"
-            disabled={loading}
+            disabled={loading || installBlocked}
             onClick={() => mutate('install', { ticket: info.ticket })}
           >
             强制覆盖重装
@@ -421,6 +523,8 @@ export function ConfirmInstallModal({
       <>
         {pluginHeader(true)}
         {transferredNotice}
+        {hostCompatCard}
+        {securityReportCard}
         {unverifiedGitWarning}
         <div
           className={
@@ -574,7 +678,7 @@ export function ConfirmInstallModal({
           </Button>
           <Button
             variant="primary"
-            disabled={loading}
+            disabled={loading || installBlocked}
             onClick={() => mutate('install', { ticket: info.ticket })}
           >
             {isDowngrade ? '立即回滚' : '立即更新'}
@@ -589,6 +693,8 @@ export function ConfirmInstallModal({
     <>
       {pluginHeader(false)}
       {transferredNotice}
+      {hostCompatCard}
+      {securityReportCard}
       {unverifiedGitWarning}
       {item.codePlugin && (
         <Notice>
@@ -684,7 +790,7 @@ export function ConfirmInstallModal({
         </Button>
         <Button
           variant="primary"
-          disabled={loading}
+          disabled={loading || installBlocked}
           onClick={() => mutate('install', { ticket: info.ticket })}
         >
           立即安装

@@ -11,6 +11,7 @@ export type CatalogViewInput = {
   installed?: Record<string, PluginRecord> | readonly PluginRecord[];
   overrides?: Record<string, PluginRecord> | readonly PluginRecord[];
   devMounts?: Record<string, PluginRecord> | readonly PluginRecord[];
+  removedBuiltins?: ReadonlySet<string> | readonly string[];
 };
 
 export type ResolvedPluginEntry = {
@@ -80,7 +81,13 @@ function normalizeRecordMap(
  * - `overrides`：当前生效的官方热覆盖记录列表；
  * - `entries` / `byId`：四层优先级栈的统一只读寻址索引。
  */
-export function resolveCatalogView({ builtins, installed, overrides, devMounts }: CatalogViewInput): ResolvedCatalogView {
+export function resolveCatalogView({
+  builtins,
+  installed,
+  overrides,
+  devMounts,
+  removedBuiltins,
+}: CatalogViewInput): ResolvedCatalogView {
   const builtinMap = new Map<string, Record<string, any>>();
   for (const item of builtins) {
     if (item && typeof item.id === 'string' && item.id) {
@@ -88,6 +95,7 @@ export function resolveCatalogView({ builtins, installed, overrides, devMounts }
     }
   }
   const builtinIds = new Set(builtinMap.keys());
+  const removedSet = new Set<string>(removedBuiltins ? Array.from(removedBuiltins) : []);
 
   const rawInstalled = normalizeRecordMap(installed);
   const rawOverrides = normalizeRecordMap(overrides);
@@ -142,6 +150,8 @@ export function resolveCatalogView({ builtins, installed, overrides, devMounts }
         builtinVersion: builtin.version,
         enabled: true,
       });
+    } else if (removedSet.has(id)) {
+      continue;
     } else if (overrideRec && overrideActive) {
       const merged = {
         ...builtin,

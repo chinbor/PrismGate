@@ -38,11 +38,31 @@ export interface PluginUsage {
   note?: string;
 }
 
+export interface PluginSecurityFinding {
+  severity: 'high' | 'medium' | 'low';
+  code: string;
+  file: string;
+  message: string;
+}
+
+export interface PluginSecurityReport {
+  level: 'pass' | 'warn' | 'block';
+  findings: PluginSecurityFinding[];
+}
+
+export interface HostCompatibilityResult {
+  compatible: boolean;
+  minHostVersion?: string;
+  currentHostVersion?: string;
+  reason?: string;
+}
+
 export interface PluginManifest {
   id: string;
   name: string;
   family?: string;
   version: string;
+  minHostVersion?: string;
   protocolVersion: 1;
   adapter: string;
   entry?: string;

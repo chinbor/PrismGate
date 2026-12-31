@@ -426,7 +426,8 @@ export function PluginAboutView({
               availableUpdate ||
               canOpenVersions ||
               pack.officialOverride ||
-              pack.accountDriver === 'none'
+              pack.accountDriver === 'none' ||
+              (!isDevMount && Boolean(onAction.uninstall))
             )
           ) {
             return null;
@@ -511,35 +512,42 @@ export function PluginAboutView({
                       管理授权
                     </Button>
                   )}
+                  <span className="fill" />
                   {isDevMount ? (
-                    <>
-                      <span className="fill" />
-                      <span className="text-[11px] text-muted">
-                        通过本地开发模式挂载，移除配置后自动恢复
-                      </span>
-                    </>
-                  ) : canOpenVersions ? (
-                    <>
-                      <span className="fill" />
-                      <Button size="sm" disabled={loading} onClick={onAction.versions}>
-                        版本回滚
-                      </Button>
-                    </>
+                    <span className="text-[11px] text-muted">
+                      通过本地开发模式挂载，移除配置后自动恢复
+                    </span>
                   ) : (
-                    pack.officialOverride && (
-                      <>
-                        <span className="fill" />
+                    <>
+                      {canOpenVersions ? (
+                        <Button size="sm" disabled={loading} onClick={onAction.versions}>
+                          版本回滚
+                        </Button>
+                      ) : (
+                        pack.officialOverride && (
+                          <Button
+                            size="sm"
+                            variant="danger"
+                            loading={restoringBuiltin}
+                            disabled={loading}
+                            onClick={handleRestoreBuiltin}
+                          >
+                            {pack.builtinVersion ? `回滚至 v${pack.builtinVersion}` : '版本回滚'}
+                          </Button>
+                        )
+                      )}
+                      {onAction.uninstall && (
                         <Button
                           size="sm"
-                          variant="danger"
-                          loading={restoringBuiltin}
+                          variant="ghost"
+                          className="text-critical/85 hover:text-critical hover:bg-critical/10"
                           disabled={loading}
-                          onClick={handleRestoreBuiltin}
+                          onClick={onAction.uninstall}
                         >
-                          {pack.builtinVersion ? `回滚至 v${pack.builtinVersion}` : '版本回滚'}
+                          卸载
                         </Button>
-                      </>
-                    )
+                      )}
+                    </>
                   )}
                 </>
               )}
