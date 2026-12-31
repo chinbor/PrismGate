@@ -693,6 +693,7 @@ function App() {
     rollback: '插件已回滚',
     rollbackToVersion: '已回滚至目标版本，账号与登录态已保留',
     restoreBuiltin: '已回滚至随包基线版本，账号与登录态已保留',
+    reloadDevPlugin: '本地开发插件已重新加载，最新代码与模型列表已生效',
     toggle: '插件状态已更新',
     power: '服务指令已发送',
     powerAll: '批量服务指令已发送',
@@ -712,6 +713,7 @@ function App() {
     'rollbackToVersion',
     'uninstall',
     'restoreBuiltin',
+    'reloadDevPlugin',
     'toggle',
     'removeProvider',
     'importProvider',
@@ -1186,6 +1188,7 @@ function App() {
                   : pack.kind === 'tgz'
                     ? preview('tgz')
                     : install(pack.kind === 'npm' ? 1 : 0, pack.source),
+              reloadDev: () => mutate('reloadDevPlugin', { id: product }),
               versions: () => openVersionHistory(product),
               rollback: () =>
                 ext?.previous && confirm('回滚到 ' + ext.previous.version, 'rollback', { id: product }),

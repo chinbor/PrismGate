@@ -53,6 +53,7 @@ export function PluginAboutView({
   onAction: {
     toggle?: () => void;
     reload?: () => void;
+    reloadDev?: () => void;
     upgrade?: () => void;
     versions?: () => void;
     rollback?: () => void;
@@ -74,6 +75,8 @@ export function PluginAboutView({
   const [openLogKeys, setOpenLogKeys] = useState<Record<string, boolean>>({});
   const [restoringBuiltin, setRestoringBuiltin] = useState(false);
   const [restoreError, setRestoreError] = useState('');
+  const isDevMount = Boolean(pack.devMount || target?.devMount);
+  const devDir = String(pack.devDir || target?.devDir || '');
 
   const formatVersion = (raw?: string | null) => {
     if (!raw) return '';
@@ -236,18 +239,27 @@ export function PluginAboutView({
                 {pack.version && (
                   <span className="text-[11px] font-mono text-muted">v{pack.version}</span>
                 )}
-                {pack.officialOverride && (
+                {isDevMount ? (
                   <span
-                    title={
-                      pack.builtinVersion
-                        ? `已更新至 v${pack.version}（随包基线 v${pack.builtinVersion}）`
-                        : `已更新至 v${pack.version}`
-                    }
+                    className="inline-flex items-center h-5 px-1.5 rounded border border-accent/40 bg-accent/10 text-[10.5px] font-medium text-accent leading-none"
+                    title={devDir ? `本地开发热挂载：${devDir}` : '本地开发热挂载'}
                   >
-                    <Tag accent className="h-5 px-1.5 text-[10.5px] leading-none">
-                      已更新
-                    </Tag>
+                    本地开发
                   </span>
+                ) : (
+                  pack.officialOverride && (
+                    <span
+                      title={
+                        pack.builtinVersion
+                          ? `已更新至 v${pack.version}（随包基线 v${pack.builtinVersion}）`
+                          : `已更新至 v${pack.version}`
+                      }
+                    >
+                      <Tag accent className="h-5 px-1.5 text-[10.5px] leading-none">
+                        已更新
+                      </Tag>
+                    </span>
+                  )
                 )}
                 {pack.riskNote && (
                   <span className="inline-flex items-center gap-1.5 h-5 rounded-full px-2 text-[11px] font-medium text-warning bg-warning/10 border border-warning/25">
@@ -307,14 +319,31 @@ export function PluginAboutView({
           </div>
           <div className="min-w-0">
             <small className="block text-[11px] text-muted">安装来源</small>
-            <span className="text-xs text-ink mt-1 block truncate" title={pack.source || undefined}>
-              {pack.local ? '本地压缩包' : pack.source || (pack.officialOverride ? '官方仓库' : '内置核心插件')}
+            <span className="text-xs text-ink mt-1 block truncate" title={devDir || pack.source || undefined}>
+              {isDevMount
+                ? '本地开发热挂载'
+                : pack.local
+                  ? '本地压缩包'
+                  : pack.source || (pack.officialOverride ? '官方仓库' : '内置核心插件')}
             </span>
           </div>
           <div className="min-w-0">
             <small className="block text-[11px] text-muted">登录方式</small>
             <span className="text-xs text-ink mt-1 block">{driverLabel(pack.accountDriver)}</span>
           </div>
+          {isDevMount && devDir && (
+            <div className="col-span-2 sm:col-span-4 pt-2.5 border-t border-edge/70">
+              <small className="block text-[11px] text-muted">挂载目录</small>
+              <div className="code-bar mt-1">
+                <code className="fill truncate" title={devDir}>
+                  {devDir}
+                </code>
+                <Button size="sm" variant="ghost" onClick={() => onCopy(devDir, '挂载目录已复制')}>
+                  复制路径
+                </Button>
+              </div>
+            </div>
+          )}
           <div className="col-span-2 sm:col-span-4 pt-2.5 border-t border-edge/70 flex items-center justify-between flex-wrap gap-2">
             <div className="flex items-center flex-wrap gap-1.5">
               <small className="text-[11px] text-muted mr-1">支持能力</small>
@@ -393,6 +422,7 @@ export function PluginAboutView({
               npmUrl ||
               sourceUrl ||
               ext ||
+              isDevMount ||
               availableUpdate ||
               canOpenVersions ||
               pack.officialOverride ||
@@ -423,9 +453,20 @@ export function PluginAboutView({
                   <Button size="sm" disabled={loading} onClick={onAction.toggle}>
                     {ext.enabled ? '停用' : '启用'}
                   </Button>
-                  <Button size="sm" disabled={loading} onClick={onAction.reload}>
-                    重新加载
-                  </Button>
+                  {isDevMount && onAction.reloadDev ? (
+                    <Button
+                      size="sm"
+                      variant={availableUpdate ? 'default' : 'primary'}
+                      disabled={loading}
+                      onClick={onAction.reloadDev}
+                    >
+                      重载代码
+                    </Button>
+                  ) : (
+                    <Button size="sm" disabled={loading} onClick={onAction.reload}>
+                      重新加载
+                    </Button>
+                  )}
                   {canOpenVersions ? (
                     <Button size="sm" disabled={loading} onClick={onAction.versions}>
                       版本回滚
@@ -438,9 +479,15 @@ export function PluginAboutView({
                     )
                   )}
                   <span className="fill" />
-                  <Button size="sm" variant="danger" disabled={loading} onClick={onAction.uninstall}>
-                    卸载
-                  </Button>
+                  {isDevMount ? (
+                    <span className="text-[11px] text-muted">
+                      通过本地开发模式挂载，移除配置后自动恢复
+                    </span>
+                  ) : (
+                    <Button size="sm" variant="danger" disabled={loading} onClick={onAction.uninstall}>
+                      卸载
+                    </Button>
+                  )}
                 </>
               ) : (
                 <>
@@ -449,12 +496,29 @@ export function PluginAboutView({
                       {availableUpdate.version ? `更新至 v${availableUpdate.version}` : '有新版本 · 更新'}
                     </Button>
                   )}
+                  {isDevMount && onAction.reloadDev && (
+                    <Button
+                      size="sm"
+                      variant={availableUpdate ? 'default' : 'primary'}
+                      disabled={loading}
+                      onClick={onAction.reloadDev}
+                    >
+                      重载代码
+                    </Button>
+                  )}
                   {pack.accountDriver === 'none' && (
                     <Button size="sm" disabled={loading} onClick={onAction.manageAuth}>
                       管理授权
                     </Button>
                   )}
-                  {canOpenVersions ? (
+                  {isDevMount ? (
+                    <>
+                      <span className="fill" />
+                      <span className="text-[11px] text-muted">
+                        通过本地开发模式挂载，移除配置后自动恢复
+                      </span>
+                    </>
+                  ) : canOpenVersions ? (
                     <>
                       <span className="fill" />
                       <Button size="sm" disabled={loading} onClick={onAction.versions}>

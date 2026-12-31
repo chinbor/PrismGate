@@ -1,4 +1,4 @@
-export type PluginLayer = 'override' | 'installed' | 'builtin';
+export type PluginLayer = 'dev' | 'override' | 'installed' | 'builtin';
 
 export type PluginRecord = {
   current: Record<string, any>;
@@ -10,6 +10,7 @@ export type CatalogViewInput = {
   builtins: readonly Record<string, any>[];
   installed?: Record<string, PluginRecord> | readonly PluginRecord[];
   overrides?: Record<string, PluginRecord> | readonly PluginRecord[];
+  devMounts?: Record<string, PluginRecord> | readonly PluginRecord[];
 };
 
 export type ResolvedPluginEntry = {
@@ -73,13 +74,13 @@ function normalizeRecordMap(
 }
 
 /**
- * 按 `override > installed > builtin` 优先级栈解析统一目录视图。
- * - `products`：随包内置插件与合法官方热覆盖合并后的视图（热覆盖时带 `officialOverride: true` 与 `builtinVersion`）；
- * - `installed`：社区/扩展插件列表（绝不包含内置插件 ID）；
+ * 按 `dev > override > installed > builtin` 四层优先级栈解析统一目录视图。
+ * - `products`：随包内置插件与官方本地开发挂载 / 合法官方热覆盖合并后的视图；
+ * - `installed`：社区/扩展插件列表（包含社区本地开发挂载，同 ID 时 dev 覆盖 installed 且不重复，绝不包含内置插件 ID）；
  * - `overrides`：当前生效的官方热覆盖记录列表；
- * - `entries` / `byId`：三层优先级栈的统一只读寻址索引。
+ * - `entries` / `byId`：四层优先级栈的统一只读寻址索引。
  */
-export function resolveCatalogView({ builtins, installed, overrides }: CatalogViewInput): ResolvedCatalogView {
+export function resolveCatalogView({ builtins, installed, overrides, devMounts }: CatalogViewInput): ResolvedCatalogView {
   const builtinMap = new Map<string, Record<string, any>>();
   for (const item of builtins) {
     if (item && typeof item.id === 'string' && item.id) {
@@ -90,6 +91,7 @@ export function resolveCatalogView({ builtins, installed, overrides }: CatalogVi
 
   const rawInstalled = normalizeRecordMap(installed);
   const rawOverrides = normalizeRecordMap(overrides);
+  const rawDevMounts = normalizeRecordMap(devMounts);
 
   // 兼容将 officialOverride 存在 installed 表中的情况，统一归入 override 层。
   const effectiveOverrides = new Map<string, PluginRecord>();
@@ -113,9 +115,34 @@ export function resolveCatalogView({ builtins, installed, overrides }: CatalogVi
 
   for (const builtin of builtins) {
     const id = String(builtin.id);
+    const devRec = rawDevMounts.get(id);
+    const devActive = Boolean(devRec && devRec.enabled !== false);
     const overrideRec = effectiveOverrides.get(id);
     const overrideActive = Boolean(overrideRec && overrideRec.enabled !== false);
-    if (overrideRec && overrideActive) {
+    if (devRec && devActive) {
+      const merged = {
+        ...builtin,
+        ...devRec.current,
+        id: builtin.id,
+        service: builtin.service,
+        officialOverride: false,
+        devMount: true,
+        devDir: devRec.current.devDir ?? devRec.current.source,
+        builtinVersion: builtin.version,
+        layer: 'dev' as const,
+      };
+      products.push(merged);
+      byId.set(id, {
+        id,
+        layer: 'dev',
+        manifest: merged,
+        record: devRec,
+        builtin,
+        officialOverride: false,
+        builtinVersion: builtin.version,
+        enabled: true,
+      });
+    } else if (overrideRec && overrideActive) {
       const merged = {
         ...builtin,
         ...overrideRec.current,
@@ -158,9 +185,35 @@ export function resolveCatalogView({ builtins, installed, overrides }: CatalogVi
   }
 
   const installedList: PluginRecord[] = [];
+  const seenCommunityIds = new Set<string>();
+  for (const [id, rec] of rawDevMounts.entries()) {
+    if (builtinIds.has(id) || rec.enabled === false) continue;
+    const devManifest = {
+      ...rec.current,
+      devMount: true,
+      devDir: rec.current.devDir ?? rec.current.source,
+      layer: 'dev' as const,
+    };
+    const devRecord: PluginRecord = {
+      ...rec,
+      current: devManifest,
+      enabled: true,
+    };
+    installedList.push(devRecord);
+    seenCommunityIds.add(id);
+    byId.set(id, {
+      id,
+      layer: 'dev',
+      manifest: devManifest,
+      record: devRecord,
+      builtin: null,
+      officialOverride: false,
+      enabled: true,
+    });
+  }
   for (const [id, rec] of rawInstalled.entries()) {
-    // 社区插件不得占用内置插件 ID。
-    if (builtinIds.has(id)) continue;
+    // 社区插件不得占用内置插件 ID；同 ID 已被 dev 挂载时以 dev 为准，避免重复条目。
+    if (builtinIds.has(id) || seenCommunityIds.has(id)) continue;
     installedList.push(rec);
     byId.set(id, {
       id,
@@ -183,7 +236,7 @@ export function resolveCatalogView({ builtins, installed, overrides }: CatalogVi
 }
 
 /**
- * 只读统一插件寻址注册表（优先级栈：`override > installed > builtin`）。
+ * 只读统一插件寻址注册表（优先级栈：`dev > override > installed > builtin`）。
  */
 export class PluginRegistry {
   private readonly view: ResolvedCatalogView;

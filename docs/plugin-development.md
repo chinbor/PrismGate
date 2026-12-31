@@ -178,7 +178,54 @@ npm run plugin:check -- ./demo-web --watch
 
 ---
 
-## 五、发布社区插件（GitHub Topic 自动发现）
+## 五、独立插件仓库本地开发与热挂载调试（方案 A）
+
+### 1. 两层架构与唯一真相源定位
+- **独立插件仓库是唯一开发真相源**：8 个官方插件独立维护在 `prismgate-dev/prismgate-plugin-*`，个人与社区插件维护在各自的公开/私有仓库（公开仓库打上 `topic:prismgate-plugin` 即可被客户端自动发现）。
+- **主仓 `plugins/` 仅作随包离线基线**：`PrismGate/plugins/` 用于主程序发版时提供开箱即用的离线快照，**日常插件开发不要直接修改主仓 `plugins/`**，避免出现双份代码分叉。
+
+### 2. 本地热挂载配置（二选一）
+
+通过以下任意方式挂载本地独立插件仓库后，PrismGate 会以 `layer: 'dev'` 覆盖同名官方/社区插件，并在插件列表与详情页显示 **`本地开发`** 标签和挂载目录：
+
+**方式一：环境变量 `PRISMGATE_DEV_PLUGINS`**（支持多个路径，也支持直接传一个包含多个插件仓库的父目录）
+
+Windows PowerShell：
+```powershell
+$env:PRISMGATE_DEV_PLUGINS = "D:\path\to\prismgate-plugin-muse;D:\path\to\prismgate-plugin-autodl"
+npm run dev --prefix desktop
+```
+
+macOS / Linux：
+```bash
+export PRISMGATE_DEV_PLUGINS="/path/to/prismgate-plugin-muse:/path/to/prismgate-plugin-autodl"
+npm run dev --prefix desktop
+```
+
+**方式二：根目录 `.prismgate-dev.json`**（已在 `.gitignore` 中忽略，不会误提交入库）
+
+在 `PrismGate` 仓库根目录新建 `.prismgate-dev.json`：
+```json
+{
+  "plugins": [
+    "../prismgate-plugin-muse",
+    "../prismgate-plugin-autodl"
+  ]
+}
+```
+
+### 3. 完整开发与同步闭环
+1. **改代码**：在独立插件仓库中修改源码（`index.mjs`、`prism-plugin.json`、`README.md`、`icon.svg` 等）；
+2. **零打包即时验证**：打开 PrismGate 插件详情页，点击 **`重载代码`** 即可热重载最新代码与模型列表（无需重启或重新安装）；
+3. **静态核验**：运行 `npm run plugin:check -- <插件目录> --strict` 确认协议、文件白名单、无 BOM UTF-8 与 `icon.svg` 全部合规；
+4. **独立仓提交发版**：在独立插件仓库提交、推送并打标签发版；
+5. **同步随包离线基线**（仅主程序发版前执行）：在主仓运行 `node scripts/sync-official-plugins.mjs [pluginId]`，或在 GitHub Actions 手动触发 **`Sync Official Plugins`** 工作流（可选填单个 `plugin_id`，留空同步全部 8 个官方插件），自动校验并创建/更新 PR 合入 `main`。
+
+> 移除 `.prismgate-dev.json` 中的对应条目或取消设置 `PRISMGATE_DEV_PLUGINS` 并重启后，插件会自动恢复为随包基线或已安装版本；处于本地开发挂载模式时，详情页会隐藏「卸载」按钮以防误删。
+
+---
+
+## 六、发布社区插件（GitHub Topic 自动发现）
 
 PrismGate 社区插件统一采用 **无服务端 GitHub Topic 自动发现机制**，无需向主仓提 PR 人工登记：
 
@@ -211,7 +258,7 @@ PRISMGATE_MARKET_URL=https://plugins.example.org/plugin-market.json
 
 ---
 
-## 六、安全边界与常见 CI 驳回排查
+## 七、安全边界与常见 CI 驳回排查
 
 ### 安全边界说明
 - **声明式 `openai-http` 插件**：零本地代码执行，仅按声明的 HTTPS 地址发起请求，账号隔离存储。
