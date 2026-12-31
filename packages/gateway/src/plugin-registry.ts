@@ -288,3 +288,32 @@ export class PluginRegistry {
 export function createPluginRegistry(input: CatalogViewInput): PluginRegistry {
   return new PluginRegistry(input);
 }
+
+/**
+ * 单一有效注册表寻址：仅返回当前启用且可路由的插件条目。
+ */
+export function resolveEffectivePlugin(
+  registry: PluginRegistry,
+  id: string,
+): ResolvedPluginEntry | null {
+  const entry = registry.resolve(id);
+  if (!entry || entry.enabled === false) return null;
+  return entry;
+}
+
+export function isPluginEffectivelyAvailable(registry: PluginRegistry, id: string): boolean {
+  return resolveEffectivePlugin(registry, id) !== null;
+}
+
+/**
+ * Canary 自检计划：握手后只调用无副作用的 status。
+ */
+export function canaryStatusPlan(registry: PluginRegistry, id: string): {
+  id: string;
+  handshake: true;
+  method: 'status';
+} | null {
+  const entry = resolveEffectivePlugin(registry, id);
+  if (!entry) return null;
+  return { id: entry.id, handshake: true, method: 'status' };
+}

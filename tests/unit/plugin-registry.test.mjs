@@ -12,6 +12,7 @@ import { once } from 'node:events';
 import { setTimeout as wait } from 'node:timers/promises';
 import { bundleDigest } from '../../packages/plugin-sdk/validation.mjs';
 
+process.env.PRISMGATE_ALLOW_LOCAL_OFFICIAL_OVERRIDE = '1';
 useProviders({ gemini: {}, muse: {}, colab: {} });
 
 const root = resolve(import.meta.dirname, '../..');

@@ -9,7 +9,8 @@ import { pipeline } from 'node:stream/promises';
 import { assetPattern, detectMime, downloadMedia, mediaLimit, mediaMime, sessionCookies,
   type MediaKind, type PreviewDependencies } from './media-preview.js';
 import type { PluginHost } from './plugin-host.js';
-import { verificationRequired, quotaState, meetsTier } from './account-scheduler.js';
+import { verificationRequired } from './account-scheduler.js';
+import { executionDenial, formatUnavailableReason } from './entitlements.js';
 import { parseRetryAfterMs, HealthTracker } from './health.js';
 
 export type RestorableBackupData = {
@@ -214,6 +215,52 @@ function streamHistory(send: (data: Buffer) => void) {
     },
     result: () => ({ text: resultText({ text }) }),
   };
+}
+
+// 只在上游明确拒绝本次提交时换号。任意受理、输出或不确定信号优先于 HTTP 状态。
+function uncertainSubmission(result: any) {
+  return [result, result?.body, result?.error, result?.body?.error].some(value => value && (
+    value.accepted || value.submitted || value.remote || value.remoteId || value.task_id || value.taskId || value.id ||
+    value.chunks?.length || value.streamStarted || value.unknown || value.uncertain ||
+    [value.state, value.status, value.submissionState, value.submission, value.code, value.message,
+      typeof value === 'string' ? value : ''].some(state =>
+      /unknown|uncertain|accepted|submitted|pending|queued|running|processing|completed|succeeded|已受理|结果未知/i.test(state))));
+}
+
+function safeRejection(status: number, result: any, retry: number) {
+  const body = result?.body ?? result;
+  if (result?.retryable === false || body?.retryable === false || body?.error?.retryable === false ||
+      result?.markSessionFailure || verificationRequired(result) || verificationRequired(body)) return false;
+  const reason = [result?.code, body?.code, body?.error?.code, body?.error?.type, body?.error?.message,
+    body?.message, typeof body?.error === 'string' ? body.error : '', typeof body === 'string' ? body : ''].join(' ').trim();
+  if (/insufficient_quota|quota_exhausted|quota_exceeded|billing|余额不足|额度已用尽/i.test(reason)) return false;
+  if (status === 429) return !reason || result?.retryable === true || body?.retryable === true || retry > 0 ||
+    /rate[ _-]?limit|too.many.requests|throttl|限流|请求过于频繁/i.test(reason);
+  return status === 403 && /unauthorized|forbidden|access.denied|permission|account.(?:restricted|blocked)|model.(?:denied|not.allowed)|无权|权限|账号受限/i.test(reason);
+}
+
+// 错误体也可能含已受理的任务号。读不全、格式损坏或超限时保守地禁止重发。
+async function rejectionDetail(response: Response) {
+  const reader = response.body?.getReader();
+  if (!reader) return {};
+  try {
+    const chunks: Uint8Array[] = [];
+    let bytes = 0;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if ((bytes += value.length) > 16_384) return { uncertain: true };
+      chunks.push(value);
+    }
+    const text = Buffer.concat(chunks).toString('utf8').trim();
+    if (!text) return {};
+    if (text.startsWith('{') || response.headers.get('content-type')?.includes('json')) return JSON.parse(text);
+    return { message: text, uncertain: /unknown|accepted|task[_ ]?id|data:|已受理|结果未知/i.test(text) };
+  } catch {
+    return { uncertain: true };
+  } finally {
+    await reader.cancel().catch(() => {});
+  }
 }
 
 export function executor(home: string, host: PluginHost, read: (id: string) => any, health = new HealthTracker()) {
@@ -563,17 +610,54 @@ export function executor(home: string, host: PluginHost, read: (id: string) => a
     const product = prior?.product || a.product;
     const asynchronous = ['image', 'video', 'audio'].includes(kind);
     const request = asynchronous && a.requestId ? String(a.requestId) : null;
-    const digest = request ? requestDigest(kind, a.originalBody ?? body) : null;
     const previous = request && replay(a, hash(JSON.stringify([kind, product, body])));
     if (previous) return previous;
-    const ep = await endpoint(product, prior?.account ?? a.accountId);
+    const ids: string[] = Array.isArray(a.accountIds)
+      ? [...new Set<string>(a.accountIds.filter((id: unknown) => typeof id === 'string' && id))]
+      : a.accountId ? [a.accountId] : [];
+    if (!task && a.quote && (a.quote.accountId !== a.accountId || ids[0] !== a.accountId))
+      return { status: 409, body: { code: 'QUOTE_STALE', error: '报价或账号已变化' } };
+    if (!task && a.accountId && ids[0] !== a.accountId)
+      return { status: 403, body: { code: 'ACCOUNT_MISMATCH', error: '候选账号与已选账号不一致' } };
+    const candidates = task ? [prior.account] : ids.length ? ids.slice(0, a.quote ? 1 : 3) : [undefined];
+    const attempt = { id: task || randomUUID(), inserted: false, retry: false };
+    let result;
+    for (const selected of candidates) {
+      attempt.retry = false;
+      try {
+        result = await dispatch(a, selected, prior, attempt, chunk);
+      } catch (error) {
+        // 切换账号时若端点已失效，结束前一次明确拒绝的建单。提交异常已由 dispatch 标为未知。
+        if (attempt.inserted) db.prepare("UPDATE jobs SET status='failed' WHERE id=? AND status='submitting'").run(attempt.id);
+        throw error;
+      }
+      if (!attempt.retry) break;
+    }
+    if (attempt.inserted && result.status >= 400)
+      db.prepare("UPDATE jobs SET status='failed',failure=?,updated=? WHERE id=? AND status='submitting'")
+        .run('HTTP ' + result.status, Date.now() / 1000, attempt.id);
+    return result;
+  }
+
+  async function dispatch(a: any, selected: string | undefined, prior: any,
+    attempt: { id: string; inserted: boolean; retry: boolean }, chunk?: (data: Buffer) => void): Promise<any> {
+    const { principal, kind, body, task } = a;
+    const { id } = attempt;
+    const path = paths[kind];
+    const product = prior?.product || a.product;
+    const asynchronous = ['image', 'video', 'audio'].includes(kind);
+    const request = asynchronous && a.requestId ? String(a.requestId) : null;
+    const digest = request ? requestDigest(kind, a.originalBody ?? body) : null;
+    const ep = await endpoint(product, selected);
     // endpoint 可能经过异步 RPC。复查后到获取租约、建单之间不能再等待。
-    const concurrent = request && replay(a);
+    const concurrent = request && !attempt.inserted && replay(a);
     if (concurrent) return concurrent;
     if (a.quote && (a.quote.expiresAt <= Date.now() || ep.baseUrl !== a.quote.baseUrl ||
         ep.accountId !== a.quote.accountId || ep.revision !== a.quote.revision ||
         !ep.apiKey || hash(ep.apiKey) !== a.quote.keyHash))
       return { status: 409, body: { code: 'QUOTE_STALE', error: '报价或账号已变化' } };
+    if (selected ? ep.accountId !== selected : ep.mode !== 'stdio' || ep.accountId !== 'local')
+      return { status: 403, body: { code: 'ACCOUNT_MISMATCH', error: '实际执行账号与已选账号不一致' } };
     if (prior && (prior.origin !== ep.baseUrl || !prior.remote)) return missing;
     const rawModel = a.model || prior?.model;
     const modelId =
@@ -591,7 +675,6 @@ export function executor(home: string, host: PluginHost, read: (id: string) => a
     const healthTarget = modelId
       ? { modelId, accountId: ep.accountId }
       : null;
-    const id = task || randomUUID();
     const accountId = ep.accountId;
     const job = { owner: principal, product, account: accountId, kind, origin: ep.baseUrl };
     async function complete(result: any) {
@@ -608,23 +691,26 @@ export function executor(home: string, host: PluginHost, read: (id: string) => a
     }
     // 轮询已有远端任务不会再次提交生成，不与新请求争用生成租约。
     if (!task && accountId) {
-      const account = read('ext-accounts/' + product)?.find((x: any) => x.id === accountId);
       const state = scheduler.snapshot(product, accountId);
-      const blocked = [state.state, account?.status].find(s => s === 'verification' || s === 'expired');
-      if (blocked) return { status: 403, body: { code: 'ACCOUNT_BLOCKED', unavailableReason: blocked,
-        error: '账号需要人工验证或重新登录' } };
-      const cached = account?.cachedModels?.find((m: any) => m.id === a.model);
-      if (quotaState(cached, account) === 'exhausted')
-        return { status: 429, body: { code: 'QUOTA_EXHAUSTED', unavailableReason: 'exhausted', error: '账号额度已用尽' } };
-      if (cached && !meetsTier(account.tier ?? account.accountInfo?.tier, cached.requiredTier ?? cached.tier))
-        return { status: 403, body: { code: 'ACCOUNT_MODEL_UNAUTHORIZED', error: '账号订阅档位不足' } };
+      const reason = state.state === 'verification' || state.state === 'expired' ? state.state
+        : ep.mode === 'stdio' ? null
+        : executionDenial(product, a.model, accountId, read('ext-accounts/' + product), a.accountOptions);
+      if (reason) {
+        const exhausted = reason === 'exhausted';
+        const code = exhausted ? 'QUOTA_EXHAUSTED' : ['expired', 'verification'].includes(reason)
+          ? 'ACCOUNT_BLOCKED' : 'ACCOUNT_MODEL_UNAUTHORIZED';
+        return { status: exhausted ? 429 : 403, body: { code, unavailableReason: reason,
+          error: formatUnavailableReason(reason) } };
+      }
       const retryAfterMs = Math.max(state.retryAfterMs, healthTarget ? health.remainingMs(healthTarget) : 0,
         modelId ? health.remainingMs(modelId) : 0);
       if (retryAfterMs) return { status: 429, body: { code: 'ACCOUNT_COOLDOWN', retryAfterMs, error: '账号正在冷却' } };
     }
     const lease = !task && accountId ? scheduler.acquireAccountLease(product, accountId) : null;
-    if (!task && accountId && !lease)
+    if (!task && accountId && !lease) {
+      attempt.retry = !a.quote;
       return { status: 429, body: { code: 'ACCOUNT_BUSY', retryAfterMs: 1000, error: '账号正在执行其他任务' } };
+    }
 
     function failure(status: number, detail: any = {}, retry?: number) {
       const verification = detail?.markSessionFailure === 'verification' ||
@@ -633,7 +719,6 @@ export function executor(home: string, host: PluginHost, read: (id: string) => a
       const denied = status === 403 && !verification && !expired;
       if (accountId) {
         if (verification || expired) scheduler.block(product, accountId, verification ? 'verification' : 'expired');
-        else if (status === 429) scheduler.block(product, accountId, 'cooldown', retry);
         else if (status >= 500) scheduler.block(product, accountId, 'backoff');
       }
       const retryAfterMs = denied ? 300_000 : status === 429 ? retry : undefined;
@@ -643,12 +728,23 @@ export function executor(home: string, host: PluginHost, read: (id: string) => a
       return Math.max(retryAfterMs ?? 0, accountId ? scheduler.snapshot(product, accountId).retryAfterMs : 0,
         healthTarget ? health.remainingMs(healthTarget) : 0) || undefined;
     }
+    function rejected(status: number, detail: any, retry: number) {
+      const uncertain = status >= 500 || status === 408 || uncertainSubmission(detail);
+      attempt.retry = !task && !a.quote && !uncertain && safeRejection(status, detail, retry);
+      if (!task && !attempt.retry) finish(id, uncertain ? 'unknown' : 'failed', {}, status);
+      return failure(status, detail, Number.isFinite(retry) && retry > 0 ? retry : undefined);
+    }
     function success() {
       if (!task && healthTarget) health.recordSuccess(healthTarget);
       if (!task && accountId) scheduler.recordSuccess(product, accountId);
     }
     try {
-      if (!task) {
+      if (attempt.inserted) {
+        // 沿用同一任务与幂等占用，只有前一次明确未受理且任务仍在提交中才允许切换。
+        const updated = db.prepare("UPDATE jobs SET account=?,origin=? WHERE id=? AND status='submitting' AND remote IS NULL")
+          .run(accountId, ep.baseUrl, id);
+        if (!updated.changes) return { status: 409, body: { error: '任务状态已变化' } };
+      } else if (!task) {
         const changes = db
           .prepare(
             "INSERT OR IGNORE INTO jobs(id,owner,kind,product,model,account,origin,status,created,request,digest,prompt) VALUES(?,?,?,?,?,?,?,'submitting',?,?,?,?)",
@@ -667,6 +763,7 @@ export function executor(home: string, host: PluginHost, read: (id: string) => a
             String(body.prompt || '').slice(0, 16000),
           ).changes;
         if (!changes) return (request && replay(a)) || { status: 409, body: { error: '任务已提交' } };
+        attempt.inserted = true;
       }
       if (ep.mode === 'web' || ep.mode === 'stdio') {
         if (ep.mode === 'stdio') db.prepare("UPDATE jobs SET status='running' WHERE id=?").run(id);
@@ -684,11 +781,10 @@ export function executor(home: string, host: PluginHost, read: (id: string) => a
         });
         const status = Number(nativeRes?.status || 200);
         if (status >= 400) {
-          if (!task) finish(id, status >= 500 || status === 408 ? 'unknown' : 'failed', {}, status);
           const headers = nativeRes?.headers;
           const retry = parseRetryAfterMs(headers?.['retry-after'] ?? headers?.['Retry-After']) ??
             Number(nativeRes?.retryAfterMs ?? nativeRes?.body?.retryAfterMs ?? headers?.['retry-after-ms']);
-          const retryAfterMs = failure(status, nativeRes, Number.isFinite(retry) && retry > 0 ? retry : undefined);
+          const retryAfterMs = rejected(status, nativeRes, retry);
           const errorBody = nativeRes?.body || { error: '上游返回 HTTP ' + status };
           return { status, body: retryAfterMs ? { ...errorBody, retryAfterMs } : errorBody };
         }
@@ -760,17 +856,11 @@ export function executor(home: string, host: PluginHost, read: (id: string) => a
       const ct = upstream.headers.get('content-type') || 'application/json';
       const status = upstream.status;
       if (!upstream.ok) {
-        if (!task) finish(id, status >= 500 || status === 408 ? 'unknown' : 'failed', {}, status);
         const retry = parseRetryAfterMs(upstream.headers.get('retry-after')) ??
           Number(upstream.headers.get('retry-after-ms'));
-        let detail;
-        if (status === 403) {
-          const reader = upstream.body?.getReader();
-          const bytes = (await reader?.read().catch(() => undefined))?.value;
-          detail = { message: new TextDecoder().decode(bytes?.subarray(0, 8192)) };
-          await reader?.cancel().catch(() => {});
-        } else await upstream.body?.cancel().catch(() => {});
-        const retryAfterMs = failure(status, detail, Number.isFinite(retry) && retry > 0 ? retry : undefined);
+        const detail = status === 403 || status === 429 ? await rejectionDetail(upstream) : undefined;
+        if (detail === undefined) await upstream.body?.cancel().catch(() => {});
+        const retryAfterMs = rejected(status, detail, retry);
         return { status, body: { error: '上游返回 HTTP ' + status, retryAfterMs } };
       }
       if (ct.includes('text/event-stream') && upstream.body && chunk) {

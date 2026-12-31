@@ -6,6 +6,7 @@
  * 2. 脱离明文凭据外泄的账号列表与健康状态汇总；
  * 3. Google SAPISIDHASH 签名、Cookie 序列化、本机代理与 Electron 真浏览器栈桥接调用。
  */
+import { evaluateEntitlement, formatUnavailableReason, mergeAccountModels } from './entitlement.mjs';
 import { createHash, randomUUID } from 'node:crypto';
 import { createOpenAIHttpPlugin, summarizeAccounts } from './index.mjs';
 
@@ -229,7 +230,7 @@ export function webProvider(spec) {
     ctx.store.save(storeKey, [...items, ...preserved]);
   };
   // 仅在插件与执行器之间传递版本，旧账号在首次同步前也要能检测会话变更。
-  const revision = a => a.sessionRevision || createHash('sha256')
+  const revision = a => a.sessionRevision || a.revision || createHash('sha256')
     .update(JSON.stringify([id, a.id, a.profileId, a.updatedAt, a.session])).digest('hex');
 
   const usable = a => a.enabled !== false && !['expired', 'verification', 'error'].includes(a.status);
@@ -269,27 +270,6 @@ export function webProvider(spec) {
       ...ctx,
       store: { ...ctx.store, read: (key) => (key === storeKey ? [account] : ctx.store.read(key)) },
     };
-  }
-
-  const tiers = ['free', 'basic', 'plus', 'pro', 'max', 'ultra', 'enterprise'];
-  const cleanTier = value => typeof value === 'string' && /^[\p{L}\d +_-]{1,40}$/u.test(value.trim()) ? value.trim() : null;
-  const rank = value => tiers.indexOf(value?.toLowerCase().split(/[ _-]+/).at(-1));
-  function eligibility(model, account) {
-    const info = account.accountInfo;
-    const tier = cleanTier(account.tier ?? info?.tier);
-    const requiredTier = cleanTier(model.requiredTier ?? model.tier);
-    const quota = model.quotaState ?? account.quotaState ?? info?.quotaState;
-    const remaining = model.quota?.remaining ?? model.remaining ?? account.quota?.remaining ?? info?.credits;
-    const exhausted = [quota, account.quotaState, info?.quotaState].includes('exhausted') ||
-      [remaining, account.quota?.remaining, info?.credits].some(n => Number.isFinite(n) && n <= 0);
-    const quotaState = exhausted ? 'exhausted'
-      : quota === 'ok' || quota === 'low' ? quota : !Number.isFinite(remaining) ? 'unknown'
-      : remaining <= 1 || remaining <= model.quota?.total * 0.1 ? 'low' : 'ok';
-    const allowed = !requiredTier || rank(requiredTier) === 0 || tier?.toLowerCase() === requiredTier.toLowerCase() ||
-      (rank(requiredTier) > 0 && rank(tier) >= rank(requiredTier));
-    const unavailableReason = model.offline ? 'offline' : !allowed ? 'tier'
-      : quotaState === 'exhausted' ? 'exhausted' : null;
-    return { accountId: account.id, tier, requiredTier, quotaState, unavailableReason };
   }
 
   return {
@@ -601,7 +581,7 @@ export function webProvider(spec) {
         try {
           const live = await discoverModels.call(spec, ctx, acc);
           if (Array.isArray(live)) {
-            rows = live.filter(m => m?.id && m.allowed !== false && m.enabled !== false);
+            rows = live.filter(m => m?.id);
             discoveredOk = true;
           }
         } catch {}
@@ -616,34 +596,12 @@ export function webProvider(spec) {
         saveRaw(ctx, latest);
         return rows.map(m => ({ ...m, source: m.source || 'live' }));
       })));
-      const merged = new Map();
       const latest = listRaw(ctx);
-      lists.forEach((list, i) => {
-        const acc = latest.find(a => a.id === active[i].id && usable(a) && revision(a) === revision(active[i]));
-        if (!acc) return;
-        for (const model of list) {
-          const option = eligibility(model, acc);
-          if (args.pausedAccountIds?.includes(acc.id)) option.unavailableReason = 'busy';
-          const previous = merged.get(model.id);
-          if (!previous || (previous.offline && !model.offline)) {
-            merged.set(model.id, { ...model, requiredTier: option.requiredTier, tier: option.requiredTier,
-              accountOptions: [option] });
-          } else if (!model.offline && !previous.accountOptions.some(o => o.accountId === acc.id)) {
-            previous.accountOptions.push(option);
-          }
-        }
-      });
-      const order = ['ok', 'unknown', 'low', 'exhausted'];
-      return [...merged.values()].map(model => {
-        const eligible = model.accountOptions.filter(o => !o.unavailableReason);
-        eligible.sort((a, b) => order.indexOf(a.quotaState) - order.indexOf(b.quotaState) ||
-          (rank(a.tier) < 0 ? Infinity : rank(a.tier)) - (rank(b.tier) < 0 ? Infinity : rank(b.tier)));
-        const best = eligible[0];
-        return { ...model, accountId: best?.accountId, accountIds: eligible.map(o => o.accountId),
-          quotaState: (best ?? model.accountOptions[0]).quotaState,
-          eligibleAccountCount: eligible.length, totalAccountCount: active.length,
-          unavailableReason: best ? null : model.accountOptions[0].unavailableReason };
-      });
+      const accounts = active.map(previous => latest.find(a => a.id === previous.id && usable(a) &&
+        revision(a) === revision(previous)));
+      return mergeAccountModels(lists, accounts, { pausedAccountIds: args.pausedAccountIds,
+        // 无清单的旧 SDK 调用保留机器码，宿主目录直接展示中文。
+        localized: !!ctx.manifest });
     },
     async refreshModels(ctx, args = {}) {
       return this.models(ctx, { ...args, force: true });
@@ -656,37 +614,27 @@ export function webProvider(spec) {
         return { status: 409, body: { code: 'WEB_SESSION_CHANGED', error: '网页账号或会话已变化，请重新核对' } };
       }
       if ((acc.mode || (acc.apiKey ? 'api-key' : 'web')) === 'api-key') {
+        if (!req.task) {
+          const models = await this.models(ctx, { accountId: acc.id });
+          const candidate = models.find(m => m.id === req.model);
+          if (!candidate?.accountId) return { status: candidate?.unavailableReasonCode === 'exhausted' ? 429 : 403,
+            body: { error: candidate?.unavailableMessage || formatUnavailableReason('unknown') } };
+        }
         return { delegateHttp: true };
       }
-      if (typeof executeNative !== 'function') {
-        throw Error('该插件暂未实现网页协议原生执行');
-      }
-      // 账号-模型资格二次校验：仅当该账号已发现并缓存了模型目录时拦截越权调用，防止无权限订阅继续发请求。
-      if (
-        discoverModels &&
-        !req.task &&
-        typeof req.model === 'string' &&
-        req.model &&
-        acc.discoveryRevision === revision(acc) &&
-        Array.isArray(acc.cachedModels) &&
-        acc.cachedModels.length > 0 &&
-        !acc.cachedModels.some((m) => m?.id === req.model && !m.offline)
-      ) {
-        return {
-          status: 403,
-          body: {
-            code: 'ACCOUNT_MODEL_UNAUTHORIZED',
-            error: '当前账号无权访问该模型，请刷新模型目录或切换具备权限的订阅账号',
-          },
-        };
-      }
       if (!req.task) {
-        const cached = acc.discoveryRevision === revision(acc) && acc.cachedModels?.find(m => m.id === req.model);
-        const option = eligibility(cached || {}, acc);
-        if (option.unavailableReason) return option.quotaState === 'exhausted'
-          ? { status: 429, body: { code: 'QUOTA_EXHAUSTED', error: '账号额度已用尽' } }
-          : { status: 403, body: { code: 'ACCOUNT_MODEL_UNAUTHORIZED', error: '当前账号无权访问该模型' } };
+        const cached = discoverModels && acc.discoveryRevision === revision(acc) && Array.isArray(acc.cachedModels)
+          ? acc.cachedModels.find(m => m?.id && m.id === req.model) : undefined;
+        const option = evaluateEntitlement({ account: acc, model: cached, evidence: !!cached });
+        if (option.state !== 'authorized') {
+          const exhausted = option.unavailableReason === 'exhausted';
+          return { status: exhausted ? 429 : 403, body: {
+            code: exhausted ? 'QUOTA_EXHAUSTED' : 'ACCOUNT_MODEL_UNAUTHORIZED',
+            error: formatUnavailableReason(option.unavailableReason, option),
+          } };
+        }
       }
+      if (typeof executeNative !== 'function') throw Error('该插件暂未实现网页协议原生执行');
       const saveSession = (nextSession) => {
         const all = listRaw(ctx);
         const found = all.find((x) => x.id === acc.id);
@@ -718,7 +666,7 @@ export function webProvider(spec) {
     },
     async testModel(ctx, args) {
       const candidate = (await this.models(ctx)).find((m) => m.id === args.model && !m.offline);
-      if (!candidate?.accountId) throw Error('模型当前不可用');
+      if (!candidate?.accountId) throw Error(candidate?.unavailableMessage || '模型当前不可用');
       const acc = pickAccount(ctx, candidate.accountId);
       if ((acc.mode || (acc.apiKey ? 'api-key' : 'web')) === 'api-key') {
         return sdkFor(ctx, normalizeBaseUrl(acc.baseUrl)).testModel(accountContext(ctx, acc), args);

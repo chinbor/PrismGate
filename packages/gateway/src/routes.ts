@@ -5,7 +5,8 @@ import { randomBytes, createHash } from 'node:crypto';
 import { products } from './packages.js';
 import { requestDigest, type executor } from './executor.js';
 import { type HealthTracker, parseRetryAfterMs } from './health.js';
-import { AccountScheduler, meetsTier, quotaState, tierName, tierRank, verificationRequired, type QuotaState } from './account-scheduler.js';
+import { AccountScheduler, verificationRequired } from './account-scheduler.js';
+import { evaluateEntitlement, formatUnavailableReason, rankAccounts, tierName, type AccountOption, type CatalogModel } from './entitlements.js';
 
 // 网关子密钥与桌面短时预览分别鉴权，仅共享已授权文件的响应实现。
 export async function sendAsset(req: FastifyRequest, reply: FastifyReply, file: string, mime: string) {
@@ -76,79 +77,14 @@ function localEvidence(plugin: any, account: any, model: any) {
 }
 
 type Evidence = ReturnType<typeof localEvidence>;
-type Option = {
-  accountId: string;
-  tier?: string | null;
-  requiredTier?: string | null;
-  quotaState: QuotaState;
-  unavailableReason?: string | null;
-  evidence?: Evidence;
-};
-type Model = {
-  id: string;
-  category: string;
-  accountId?: string;
-  accountIds?: string[];
-  accountOptions?: Option[];
-  requiredTier?: string | null;
-  tier?: string | null;
-  quotaState?: QuotaState;
-  eligibleAccountCount?: number;
-  totalAccountCount?: number;
-  unavailableReason?: string | null;
-  retryAfterMs?: number;
-  evidence?: Evidence;
-};
+type Model = CatalogModel<Evidence>;
 function summary(m: Model) {
   return {
     requiredTier: tierName(m.requiredTier ?? m.tier),
     eligibleAccountCount: m.eligibleAccountCount ?? 0,
     totalAccountCount: m.totalAccountCount ?? 0,
     quotaState: m.quotaState ?? 'unknown',
-    unavailableReason: m.unavailableReason ?? null,
-  };
-}
-
-function rankAccounts(product: string, model: Model, accounts: any[], scheduler: AccountScheduler, health?: HealthTracker) {
-  const modelId = product + '/' + model.id;
-  const requiredTier = tierName(model.requiredTier ?? model.tier);
-  const ids = model.accountIds?.length ? model.accountIds : model.accountId ? [model.accountId] : [];
-  const options: Option[] = model.accountOptions?.length ? model.accountOptions : ids.map(accountId =>
-    ({ accountId, quotaState: quotaState(model) }));
-  const modelWait = health?.remainingMs(modelId) ?? 0;
-  const candidates = options.map(option => {
-    const { accountId } = option;
-    const account = accounts.find(a => a.id === accountId);
-    const state = scheduler.snapshot(product, accountId);
-    const tier = option.tier ?? account?.tier ?? account?.accountInfo?.tier;
-    const required = option.requiredTier ?? requiredTier;
-    const quota = quotaState(option, account);
-    const retry = Math.max(modelWait, health?.remainingMs({ modelId, accountId }) ?? 0, state.retryAfterMs);
-    const reason = account?.enabled === false ? 'disabled'
-      : ['verification', 'expired', 'error', 'disabled'].includes(account?.status) ? account.status
-      : state.state !== 'active' ? state.state
-      : retry ? 'cooldown'
-      : !model.accountOptions?.length && model.eligibleAccountCount === 0 ? model.unavailableReason || 'unavailable'
-      : option.unavailableReason || (!meetsTier(tier, required) ? 'tier' : quota === 'exhausted' ? 'exhausted'
-        : state.busy ? 'busy' : null);
-    return { ...option, quotaState: quota, reason, retry, lastUsed: state.lastUsed,
-      rank: tierRank(tier) < 0 ? Number.MAX_SAFE_INTEGER : tierRank(tier) };
-  });
-  const eligible = candidates.filter(x => !x.reason);
-  const order = ['ok', 'unknown', 'low', 'exhausted'];
-  eligible.sort((a,b) => order.indexOf(a.quotaState) - order.indexOf(b.quotaState) ||
-    a.rank - b.rank || a.lastUsed - b.lastUsed);
-  const best = eligible[0];
-  const wait = candidates.filter(x => x.retry > 0).sort((a,b) => a.retry - b.retry)[0];
-  const retryAfterMs = wait?.retry || modelWait || undefined;
-  // 无账号的共享协议插件仍可路由。显式报告零可用账号的模型不可退回默认账号。
-  const unavailableReason = best ? null : wait?.reason || candidates[0]?.reason || model.unavailableReason ||
-    (retryAfterMs ? 'cooldown' : quotaState(model) === 'exhausted' ? 'exhausted' : model.eligibleAccountCount === 0 ? 'unavailable' : null);
-  return {
-    ...model, requiredTier, accountId: best?.accountId, evidence: best?.evidence,
-    accountIds: eligible.map(x => x.accountId), totalAccountCount: model.totalAccountCount ?? (accounts.length || options.length),
-    eligibleAccountCount: eligible.length, quotaState: best?.quotaState ?? candidates[0]?.quotaState ?? quotaState(model),
-    unavailableReason, retryAfterMs: best ? undefined : retryAfterMs,
+    unavailableReason: formatUnavailableReason(m.unavailableReason, m),
   };
 }
 
@@ -182,10 +118,10 @@ export async function fetchHttpModels(plugin: any, accountsList: any[], internal
     if (!Array.isArray(body?.data)) throw Error('模型列表无效');
     const rows: Model[] = [];
     for (const m of body.data) {
-      if (typeof m?.id !== 'string' || !m.id || m.allowed === false || m.enabled === false) continue;
-      const requiredTier = tierName(m.requiredTier ?? m.tier);
+      if (typeof m?.id !== 'string' || !m.id) continue;
+      const { requiredTier, quotaState, unavailableReason } = evaluateEntitlement({ account, model: m, evidence: true });
       rows.push({
-        id: m.id, requiredTier, quotaState: quotaState(m, account),
+        id: m.id, requiredTier, quotaState, unavailableReason,
         category: typeof m.category === 'string' ? m.category : plugin.capabilities?.[0] || 'text',
         ...(internal ? { evidence: localEvidence(plugin, account, m) } : {}),
       });
@@ -211,14 +147,16 @@ export async function fetchHttpModels(plugin: any, accountsList: any[], internal
       const model = merged.get(m.id) ?? { ...m, accountOptions: [] };
       const accountId = active[i].id;
       if (!model.accountOptions!.some(o => o.accountId === accountId))
-        model.accountOptions!.push({ accountId, requiredTier: m.requiredTier, quotaState: m.quotaState!, evidence: m.evidence });
+        model.accountOptions!.push({ accountId, requiredTier: m.requiredTier, quotaState: m.quotaState, unavailableReason: m.unavailableReason, evidence: m.evidence });
       merged.set(m.id, model);
     }
   });
   return [...merged.values()].map(m => {
     const result = rankAccounts(plugin.id, m, active, scheduler, health);
     // 桌面试运行只识别 offline，不能让未选中账号的模型落入默认端点。
-    return !internal && result.unavailableReason ? { ...result, offline: true } : result;
+    if (internal) return result;
+    return { ...result, accountOptions: result.accountOptions.map(({ revision, ...option }) => option),
+      ...(result.unavailableReason && { offline: true, unavailableReason: formatUnavailableReason(result.unavailableReason, result) }) };
   });
 }
 
@@ -278,8 +216,13 @@ export function router(run: Run, read: (id: string) => any, save: (id: string, v
   const disabledError = '路由策略内置插件已停用，请改用直连模型或重新开启路由策略';
   const groups = (): Group[] => read('groups') || [];
   function providers() {
+    const removed = new Set(Array.isArray(read('removed-builtins')) ? read('removed-builtins') : []);
+    const activeBuiltins = products.filter((p) => !removed.has(p.id) && (!hosted || hosted(p.id)));
     const installed: any[] = Object.values(read('plugins') || {});
-    return [...products, ...installed.filter(x => x.enabled && x.current?.codePlugin).map(x => x.current)];
+    const extras = installed
+      .filter((x) => x.enabled && x.current?.codePlugin && !activeBuiltins.some((p) => p.id === x.current.id))
+      .map((x) => x.current);
+    return [...activeBuiltins, ...extras];
   }
   function httpPlugins() {
     const installed = read('plugins') || {};
@@ -292,11 +235,12 @@ export function router(run: Run, read: (id: string) => any, save: (id: string, v
     const status = await run('status');
     const requested = (id: string) => !targets || targets.some(t => t.startsWith(id + '/'));
     const lists = await Promise.all(providers().filter(p => requested(p.id)).map(async p => {
-      const accounts: any[] = read('ext-accounts/' + p.id) || [];
       const running = status.some((x: any) => x.id === p.service && x.running);
       const list: Model[] = running ? await run('models', { product: p.id }).catch(() => []) : [];
+      // 模型发现可能更新会话和目录，按 RPC 完成后的账号状态筛选。
+      const accounts: any[] = read('ext-accounts/' + p.id) || [];
       return list.filter((m: any) => !m.offline).map(m => ({
-        ...rankAccounts(p.id, m, accounts, scheduler, health),
+        ...rankAccounts(p.id, m, accounts, scheduler, health, p.accountDriver !== 'none' && p.adapter !== 'node-stdio'),
         id: p.id + '/' + m.id, model: p.service + '/' + m.id, runtime: false,
       }));
     }));
@@ -308,8 +252,8 @@ export function router(run: Run, read: (id: string) => any, save: (id: string, v
     return [...lists.flat(), ...httpLists.flat()];
   }
   function unavailable(reason: string, retryAfterMs?: number) {
-    const status = ['verification', 'expired', 'tier', 'disabled', 'unauthorized'].includes(reason) ? 403 : 429;
-    const error = '没有可用账号，' + (status === 403 ? '请核对登录状态和模型权限' : '请稍后重试或核对额度');
+    const status = ['verification', 'expired', 'tier', 'disabled', 'unauthorized', 'unknown', 'error'].includes(reason) ? 403 : 429;
+    const error = '没有可用账号，' + formatUnavailableReason(reason);
     return Object.assign(Error(error), { status, statusCode: status, code: 'NO_ELIGIBLE_ACCOUNT',
       unavailableReason: reason, retryAfterMs });
   }
@@ -322,7 +266,7 @@ export function router(run: Run, read: (id: string) => any, save: (id: string, v
     if (!eligible.length) {
       const blocked = available.filter(m => m.retryAfterMs).sort((a,b) => a.retryAfterMs! - b.retryAfterMs!)[0] ?? available[0];
       if (!blocked) throw Error('没有在线的候选模型');
-      throw unavailable(blocked.unavailableReason, blocked.retryAfterMs);
+      throw unavailable(blocked.unavailableReason || 'unknown', blocked.retryAfterMs);
     }
     const index = session === undefined ? 0 : createHash('sha256').update(session).digest().readUInt32BE() % eligible.length;
     return eligible[index];
@@ -646,6 +590,9 @@ export function router(run: Run, read: (id: string) => any, save: (id: string, v
               product: choice.id.split('/')[0],
               external: !!choice.runtime,
               accountId: choice.accountId,
+              accountIds: choice.accountIds,
+              accountOptions: choice.accountOptions.map(({ accountId, modelId, revision, requiredTier, quotaState }: AccountOption) =>
+                ({ accountId, modelId, revision, requiredTier, quotaState })),
               model: choice.id.slice(choice.id.indexOf('/') + 1),
               body: { ...body, model: choice.model },
             },

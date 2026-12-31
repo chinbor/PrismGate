@@ -5,6 +5,23 @@ import { bundleDigest, safeFile } from './code-bundle.js';
 import { isOfficialOverridePackage } from './plugin-registry.js';
 import type { PluginHost } from './plugin-host.js';
 
+const RENAME_WAIT_BUF = new Int32Array(new SharedArrayBuffer(4));
+
+function renameDirSync(from: string, to: string, maxRetries = 6): void {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      fs.renameSync(from, to);
+      return;
+    } catch (err: any) {
+      const code = err?.code;
+      if (attempt >= maxRetries || (code !== 'EPERM' && code !== 'EBUSY' && code !== 'EACCES')) {
+        throw err;
+      }
+      Atomics.wait(RENAME_WAIT_BUF, 0, 0, 25 * (attempt + 1));
+    }
+  }
+}
+
 type CodeInstallDependencies = {
   home: string;
   pluginHost: Pick<PluginHost, 'registerExternal' | 'unregisterExternal' | 'has'> & {
@@ -48,6 +65,212 @@ export type PluginVersionSnapshot = {
 };
 
 const MAX_HISTORY_SNAPSHOTS = 5;
+const PLUGIN_ID_RE = /^[a-z][a-z0-9-]{1,62}$/;
+const STAGE_ORPHAN_RE =
+  /^\.(?:stage-[A-Za-z0-9._-]+(?:-old|-prev)?|rollback(?:-stage)?-[A-Za-z0-9._-]+(?:-old|-prev)?|restore-[A-Za-z0-9._-]+(?:-prev)?)$/;
+
+function isInsideRoot(root: string, target: string): boolean {
+  const resolvedRoot = path.resolve(root);
+  const resolvedTarget = path.resolve(target);
+  const prefix = resolvedRoot.endsWith(path.sep) ? resolvedRoot : resolvedRoot + path.sep;
+  if (process.platform === 'win32') {
+    const rootNorm = resolvedRoot.toLowerCase();
+    const targetNorm = resolvedTarget.toLowerCase();
+    const prefixNorm = prefix.toLowerCase();
+    return targetNorm === rootNorm || targetNorm.startsWith(prefixNorm);
+  }
+  return resolvedTarget === resolvedRoot || resolvedTarget.startsWith(prefix);
+}
+
+function isPlainDirectory(dir: string): boolean {
+  try {
+    const stat = fs.lstatSync(dir);
+    return stat.isDirectory() && !stat.isSymbolicLink();
+  } catch {
+    return false;
+  }
+}
+
+function readManifestId(dir: string): string | null {
+  try {
+    if (!isPlainDirectory(dir)) return null;
+    const manifestPath = path.join(dir, 'prism-plugin.json');
+    const stat = fs.lstatSync(manifestPath);
+    if (!stat.isFile() || stat.isSymbolicLink() || stat.size > 262144) return null;
+    const parsed = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+    return typeof parsed?.id === 'string' && PLUGIN_ID_RE.test(parsed.id) ? parsed.id : null;
+  } catch {
+    return null;
+  }
+}
+
+function snapshotDigestMatches(dir: string, item: any): boolean {
+  try {
+    if (!item?.codePlugin || !Array.isArray(item.fileList) || typeof item.bundleSha256 !== 'string') return false;
+    if (!isPlainDirectory(dir)) return false;
+    const realRoot = fs.realpathSync(dir);
+    const files: Record<string, string> = {};
+    for (const name of item.fileList) {
+      if (!safeFile(name)) return false;
+      const full = path.join(realRoot, name);
+      const stat = fs.lstatSync(full);
+      if (!stat.isFile() || stat.isSymbolicLink() || stat.size > 262144) return false;
+      const real = fs.realpathSync(full);
+      if (!isInsideRoot(realRoot, real)) return false;
+      files[name] = fs.readFileSync(real, 'utf8');
+    }
+    return bundleDigest(item.fileList, files) === item.bundleSha256;
+  } catch {
+    return false;
+  }
+}
+
+function resolveInstalledRoot(baseDir: string): string {
+  const resolved = path.resolve(baseDir);
+  if (path.basename(resolved) === 'installed-plugins') return resolved;
+  return path.join(resolved, 'installed-plugins');
+}
+
+function normalizeInstalledRecords(installedRecords: unknown): Record<string, any> {
+  if (!installedRecords || typeof installedRecords !== 'object') return {};
+  if (Array.isArray(installedRecords)) {
+    const out: Record<string, any> = {};
+    for (const rec of installedRecords) {
+      const id = rec?.current?.id;
+      if (typeof id === 'string' && id) out[id] = rec;
+    }
+    return out;
+  }
+  return installedRecords as Record<string, any>;
+}
+
+function safeRemoveInsideRoot(root: string, target: string) {
+  if (!isInsideRoot(root, target)) return;
+  try {
+    const stat = fs.lstatSync(target);
+    if (stat.isSymbolicLink()) return;
+    fs.rmSync(target, { recursive: true, force: true });
+  } catch {
+    console.warn('插件临时快照清理失败');
+  }
+}
+
+/**
+ * 启动时保守对账 installed-plugins 中的 `.stage-*-old` 等临时目录。
+ * 主目录健康存在时清理多余临时副本；主目录缺失时保留唯一可恢复副本，绝不跟随符号链接越界。
+ */
+export function reconcileStagedOrphans(baseDir: string, installedRecords: unknown = {}) {
+  const installedRoot = resolveInstalledRoot(baseDir);
+  const result = { cleaned: [] as string[], restored: [] as string[], preserved: [] as string[] };
+  if (!fs.existsSync(installedRoot) || !isPlainDirectory(installedRoot)) return result;
+  const records = normalizeInstalledRecords(installedRecords);
+  let realRoot: string;
+  try {
+    realRoot = fs.realpathSync(installedRoot);
+  } catch {
+    return result;
+  }
+
+  const orphans: { name: string; full: string; id: string | null }[] = [];
+  for (const name of fs.readdirSync(installedRoot)) {
+    if (!STAGE_ORPHAN_RE.test(name)) continue;
+    const full = path.join(installedRoot, name);
+    let stat: fs.Stats;
+    try {
+      stat = fs.lstatSync(full);
+    } catch {
+      continue;
+    }
+    if (stat.isSymbolicLink() || !stat.isDirectory()) continue;
+    let realFull: string;
+    try {
+      realFull = fs.realpathSync(full);
+      if (!isInsideRoot(realRoot, realFull)) continue;
+    } catch {
+      continue;
+    }
+    orphans.push({ name, full: realFull, id: readManifestId(realFull) });
+  }
+
+  const byId = new Map<string, typeof orphans>();
+  const unidentified: typeof orphans = [];
+  for (const orphan of orphans) {
+    if (!orphan.id) {
+      unidentified.push(orphan);
+      continue;
+    }
+    const list = byId.get(orphan.id) ?? [];
+    list.push(orphan);
+    byId.set(orphan.id, list);
+  }
+
+  const mainHealthy = (id: string) => {
+    const dir = path.join(installedRoot, id);
+    if (!isPlainDirectory(dir)) return false;
+    try {
+      if (!isInsideRoot(realRoot, fs.realpathSync(dir))) return false;
+    } catch {
+      return false;
+    }
+    return fs.existsSync(path.join(dir, 'prism-plugin.json'));
+  };
+
+  for (const orphan of unidentified) {
+    result.preserved.push(orphan.name);
+  }
+
+  for (const [id, list] of byId.entries()) {
+    const record = records[id];
+    const item = record?.current;
+    if (mainHealthy(id)) {
+      for (const orphan of list) {
+        safeRemoveInsideRoot(realRoot, orphan.full);
+        result.cleaned.push(orphan.name);
+      }
+      continue;
+    }
+
+    const matching = item ? list.filter((orphan) => snapshotDigestMatches(orphan.full, item)) : [];
+    const unique = matching.length === 1 ? matching[0] : list.length === 1 ? list[0] : null;
+    if (unique && (!item || snapshotDigestMatches(unique.full, item) || matching.length === 1)) {
+      const dest = path.join(realRoot, id);
+      if (!fs.existsSync(dest) && isInsideRoot(realRoot, unique.full)) {
+        try {
+          renameDirSync(unique.full, dest);
+          result.restored.push(id);
+        } catch {
+          result.preserved.push(unique.name);
+        }
+      } else {
+        result.preserved.push(unique.name);
+      }
+      for (const orphan of list) {
+        if (orphan.full === unique.full) continue;
+        if (matching.length === 1 || (item && !snapshotDigestMatches(orphan.full, item))) {
+          safeRemoveInsideRoot(realRoot, orphan.full);
+          result.cleaned.push(orphan.name);
+        } else {
+          result.preserved.push(orphan.name);
+        }
+      }
+      continue;
+    }
+
+    if (matching.length > 1) {
+      result.preserved.push(...matching.map((x) => x.name));
+      for (const orphan of list) {
+        if (matching.includes(orphan)) continue;
+        safeRemoveInsideRoot(realRoot, orphan.full);
+        result.cleaned.push(orphan.name);
+      }
+      continue;
+    }
+
+    result.preserved.push(...list.map((x) => x.name));
+  }
+
+  return result;
+}
 
 export function samePluginSource(
   before: any,
@@ -124,7 +347,9 @@ export function createCodeInstaller({
     srcDir: string,
     item: any,
     existingHistory?: unknown,
+    options?: { prune?: boolean },
   ): PluginVersionSnapshot[] {
+    const prune = options?.prune !== false;
     const baseList: PluginVersionSnapshot[] = Array.isArray(existingHistory)
       ? existingHistory.filter(
           (x): x is PluginVersionSnapshot =>
@@ -132,7 +357,7 @@ export function createCodeInstaller({
         )
       : [];
     if (!item?.codePlugin || typeof item.bundleSha256 !== 'string' || !fs.existsSync(srcDir) || !fs.lstatSync(srcDir).isDirectory()) {
-      return baseList.slice(0, MAX_HISTORY_SNAPSHOTS);
+      return prune ? pruneHistorySnapshots(id, baseList) : baseList;
     }
     const histRoot = historyDir(id);
     fs.mkdirSync(histRoot, { recursive: true, mode: 0o700 });
@@ -166,9 +391,38 @@ export function createCodeInstaller({
       item: { ...item },
     };
     const nextList = [entry, ...baseList.filter((s) => matchKey(s) !== itemKey)];
-    const kept = nextList.slice(0, MAX_HISTORY_SNAPSHOTS);
-    const dropped = nextList.slice(MAX_HISTORY_SNAPSHOTS);
+    return prune ? pruneHistorySnapshots(id, nextList) : nextList;
+  }
+  function pruneHistorySnapshots(
+    id: string,
+    history: PluginVersionSnapshot[],
+    protect: { snapshotIds?: Array<string | undefined>; versions?: Array<string | undefined>; bundleSha256s?: Array<string | undefined> } = {},
+  ): PluginVersionSnapshot[] {
+    const snapshotIds = new Set((protect.snapshotIds ?? []).filter((x): x is string => typeof x === 'string' && x.length > 0));
+    const versions = new Set((protect.versions ?? []).filter((x): x is string => typeof x === 'string' && x.length > 0));
+    const digests = new Set((protect.bundleSha256s ?? []).filter((x): x is string => typeof x === 'string' && x.length > 0));
+    const isProtected = (s: PluginVersionSnapshot) =>
+      snapshotIds.has(s.snapshotId) || versions.has(s.version) || digests.has(s.bundleSha256);
+    const kept: PluginVersionSnapshot[] = [];
+    const dropped: PluginVersionSnapshot[] = [];
+    for (const snap of history) {
+      if (kept.length < MAX_HISTORY_SNAPSHOTS || isProtected(snap)) kept.push(snap);
+      else dropped.push(snap);
+    }
+    if (kept.length > MAX_HISTORY_SNAPSHOTS) {
+      const overflow: PluginVersionSnapshot[] = [];
+      const trimmed: PluginVersionSnapshot[] = [];
+      for (const snap of kept) {
+        if (isProtected(snap) || trimmed.length < MAX_HISTORY_SNAPSHOTS) trimmed.push(snap);
+        else overflow.push(snap);
+      }
+      dropped.push(...overflow);
+      kept.length = 0;
+      kept.push(...trimmed);
+    }
+    const histRoot = historyDir(id);
     for (const d of dropped) {
+      if (isProtected(d)) continue;
       const target = path.join(histRoot, d.snapshotId);
       if (path.dirname(path.resolve(target)) === path.resolve(histRoot)) {
         cleanupSnapshot(target);
@@ -179,18 +433,20 @@ export function createCodeInstaller({
   function verifyCodeSnapshot(dir: string, item: any) {
     if (!item?.codePlugin || !Array.isArray(item.fileList) || !fs.existsSync(dir) || !fs.lstatSync(dir).isDirectory())
       throw Error('上一版本快照目录不可用');
+    if (fs.lstatSync(dir).isSymbolicLink()) throw Error('上一版本快照目录不可用');
     const realDir = fs.realpathSync(dir);
     const files: Record<string, string> = {};
     for (const name of item.fileList) {
       if (!safeFile(name)) throw Error('快照文件名无效');
       const full = path.join(realDir, name);
       const stat = fs.lstatSync(full);
-      if (!stat.isFile() || stat.size > 262144) throw Error('快照文件无效');
+      if (!stat.isFile() || stat.isSymbolicLink() || stat.size > 262144) throw Error('快照文件无效');
       const real = fs.realpathSync(full);
-      if (!real.startsWith(realDir + path.sep)) throw Error('快照文件路径越界');
+      if (!isInsideRoot(realDir, real)) throw Error('快照文件路径越界');
       files[name] = fs.readFileSync(real, 'utf8');
     }
-    if (bundleDigest(item.fileList, files) !== item.bundleSha256) throw Error('上一版本快照完整性校验失败');
+    if (bundleDigest(item.fileList, files) !== item.bundleSha256)
+      throw Error('上一版本快照 SHA-256 完整性校验失败');
   }
 
   type CanaryOptions = {
@@ -230,10 +486,10 @@ export function createCodeInstaller({
       if (fs.existsSync(dir)) {
         const isDir = fs.lstatSync(dir).isDirectory();
         if (!isDir || (old && !old.current?.codePlugin)) throw Error('插件目录冲突');
-        fs.renameSync(dir, backup);
+        renameDirSync(dir, backup);
         moved = true;
       }
-      fs.renameSync(stage, dir);
+      renameDirSync(stage, dir);
       replaced = true;
       const enabled = old?.enabled ?? true;
       if (enabled) pluginHost.registerExternal(item, dir);
@@ -241,10 +497,10 @@ export function createCodeInstaller({
       let history: PluginVersionSnapshot[] = Array.isArray(old?.history) ? [...old.history] : [];
       if (moved && old?.current?.codePlugin) {
         if (fs.existsSync(prevDir)) {
-          fs.renameSync(prevDir, retired);
+          renameDirSync(prevDir, retired);
           retiredPrev = true;
         }
-        fs.renameSync(backup, prevDir);
+        renameDirSync(backup, prevDir);
         previous = old.current;
         snapshotSaved = true;
         history = archiveDirToHistory(id, prevDir, old.current, history);
@@ -263,10 +519,10 @@ export function createCodeInstaller({
     } catch (error) {
       if (replaced) {
         await pluginHost.unregisterExternal(id);
-        fs.renameSync(dir, stage);
+        renameDirSync(dir, stage);
       }
-      if (moved) fs.renameSync(snapshotSaved ? prevDir : backup, dir);
-      if (retiredPrev) fs.renameSync(retired, prevDir);
+      if (moved) renameDirSync(snapshotSaved ? prevDir : backup, dir);
+      if (retiredPrev) renameDirSync(retired, prevDir);
       if (persisted) {
         if (old) installed[id] = old;
         else delete installed[id];
@@ -283,6 +539,7 @@ export function createCodeInstaller({
       fs.rmSync(stage, { recursive: true, force: true });
     }
     if (retiredPrev) cleanupSnapshot(retired);
+    if (moved && !snapshotSaved) cleanupSnapshot(backup);
     return true;
   }
 
@@ -300,25 +557,34 @@ export function createCodeInstaller({
         Object.values(installed).some((x: any) => x.current.id !== id && x.current.service === old.previous.service))
       throw Error('旧版本插件标识或服务冲突');
     verifyCodeSnapshot(prevDir, old.previous);
+    const historyList: PluginVersionSnapshot[] = Array.isArray(old.history) ? [...old.history] : [];
     const temp = path.join(installedRoot, '.rollback-' + randomUUID().slice(0, 8));
     let movedCur = false, restoredPrev = false;
     try {
       await pluginHost.unregisterExternal(id);
       if (fs.existsSync(dir)) {
-        fs.renameSync(dir, temp);
+        renameDirSync(dir, temp);
         movedCur = true;
       }
-      fs.renameSync(prevDir, dir);
+      renameDirSync(prevDir, dir);
       restoredPrev = true;
       if (old.enabled) pluginHost.registerExternal(old.previous, dir);
-      installed[id] = { current: old.previous, previous: null, enabled: old.enabled };
+      const archived =
+        movedCur && old.current?.codePlugin
+          ? archiveDirToHistory(id, temp, old.current, historyList, { prune: false })
+          : historyList;
+      const history = pruneHistorySnapshots(id, archived, {
+        versions: [old.previous?.version, old.current?.version],
+        bundleSha256s: [old.previous?.bundleSha256, old.current?.bundleSha256],
+      });
+      installed[id] = { current: old.previous, previous: null, history, enabled: old.enabled };
       saveCodeVersion(id, installed);
     } catch (error) {
       if (restoredPrev) {
         await pluginHost.unregisterExternal(id);
-        fs.renameSync(dir, prevDir);
+        renameDirSync(dir, prevDir);
       }
-      if (movedCur) fs.renameSync(temp, dir);
+      if (movedCur) renameDirSync(temp, dir);
       if (old.enabled && !pluginHost.has(id) && fs.existsSync(dir)) pluginHost.registerExternal(old.current, dir);
       throw error;
     }
@@ -381,20 +647,20 @@ export function createCodeInstaller({
       await pluginHost.unregisterExternal(id);
       if (fs.existsSync(dir)) {
         if (!fs.lstatSync(dir).isDirectory()) throw Error('插件目录冲突');
-        fs.renameSync(dir, backup);
+        renameDirSync(dir, backup);
         moved = true;
       }
-      fs.renameSync(stage, dir);
+      renameDirSync(stage, dir);
       replaced = true;
       hostRegistered = await tryRegisterOfficialOverride(item, dir);
       let previous = null;
       let history: PluginVersionSnapshot[] = Array.isArray(old?.history) ? [...old.history] : [];
       if (moved && old?.current?.codePlugin) {
         if (fs.existsSync(prevDir)) {
-          fs.renameSync(prevDir, retired);
+          renameDirSync(prevDir, retired);
           retiredPrev = true;
         }
-        fs.renameSync(backup, prevDir);
+        renameDirSync(backup, prevDir);
         previous = old.current;
         snapshotSaved = true;
         history = archiveDirToHistory(id, prevDir, old.current, history);
@@ -415,10 +681,10 @@ export function createCodeInstaller({
     } catch (error) {
       if (replaced) {
         await pluginHost.unregisterExternal(id);
-        fs.renameSync(dir, stage);
+        renameDirSync(dir, stage);
       }
-      if (moved) fs.renameSync(snapshotSaved ? prevDir : backup, dir);
-      if (retiredPrev) fs.renameSync(retired, prevDir);
+      if (moved) renameDirSync(snapshotSaved ? prevDir : backup, dir);
+      if (retiredPrev) renameDirSync(retired, prevDir);
       if (persisted) {
         if (old) overrides[id] = old;
         else delete overrides[id];
@@ -454,19 +720,19 @@ export function createCodeInstaller({
     try {
       await pluginHost.unregisterExternal(id);
       if (fs.existsSync(dir)) {
-        fs.renameSync(dir, tempDir);
+        renameDirSync(dir, tempDir);
         movedCur = true;
       }
       if (fs.existsSync(prevDir)) {
-        fs.renameSync(prevDir, tempPrev);
+        renameDirSync(prevDir, tempPrev);
         movedPrev = true;
       }
       delete overrides[id];
       persist(id, overrides);
     } catch (error) {
       overrides[id] = old;
-      if (movedCur && fs.existsSync(tempDir)) fs.renameSync(tempDir, dir);
-      if (movedPrev && fs.existsSync(tempPrev)) fs.renameSync(tempPrev, prevDir);
+      if (movedCur && fs.existsSync(tempDir)) renameDirSync(tempDir, dir);
+      if (movedPrev && fs.existsSync(tempPrev)) renameDirSync(tempPrev, prevDir);
       if (old?.current && fs.existsSync(dir)) {
         await tryRegisterOfficialOverride(old.current, dir);
       }
@@ -500,33 +766,38 @@ export function createCodeInstaller({
         return { ok: true, id, version: builtinTarget.version, isBuiltin: true };
       }
       const nextHistory = fs.existsSync(dir)
-        ? archiveDirToHistory(id, dir, old.current, old.history)
+        ? archiveDirToHistory(id, dir, old.current, old.history, { prune: false })
         : Array.isArray(old.history)
           ? [...old.history]
           : [];
+      const prunedHistory = pruneHistorySnapshots(id, nextHistory, {
+        versions: [old.current?.version],
+        bundleSha256s: [old.current?.bundleSha256],
+        snapshotIds: [nextHistory[0]?.snapshotId],
+      });
       const tempDir = path.join(installedRoot, '.restore-' + randomUUID().slice(0, 8));
       const tempPrev = tempDir + '-prev';
       let movedCur = false, movedPrev = false;
       try {
         await pluginHost.unregisterExternal(id);
         if (fs.existsSync(dir)) {
-          fs.renameSync(dir, tempDir);
+          renameDirSync(dir, tempDir);
           movedCur = true;
         }
         if (fs.existsSync(prevDir)) {
-          fs.renameSync(prevDir, tempPrev);
+          renameDirSync(prevDir, tempPrev);
           movedPrev = true;
         }
-        if (nextHistory.length > 0) {
-          storeMap[id] = { current: null, previous: null, history: nextHistory, enabled: true };
+        if (prunedHistory.length > 0) {
+          storeMap[id] = { current: null, previous: null, history: prunedHistory, enabled: true };
         } else {
           delete storeMap[id];
         }
         persist(id, storeMap);
       } catch (error) {
         storeMap[id] = old;
-        if (movedCur && fs.existsSync(tempDir)) fs.renameSync(tempDir, dir);
-        if (movedPrev && fs.existsSync(tempPrev)) fs.renameSync(tempPrev, prevDir);
+        if (movedCur && fs.existsSync(tempDir)) renameDirSync(tempDir, dir);
+        if (movedPrev && fs.existsSync(tempPrev)) renameDirSync(tempPrev, prevDir);
         if (old?.current && fs.existsSync(dir)) {
           await tryRegisterOfficialOverride(old.current, dir);
         }
@@ -584,24 +855,32 @@ export function createCodeInstaller({
 
     verifyCodeSnapshot(snapDir, targetItem);
 
-    // 先将当前活跃版本归档到 history，保证回滚无损可逆
-    const nextHistory =
-      old?.current?.codePlugin && fs.existsSync(dir)
-        ? archiveDirToHistory(id, dir, old.current, historyList)
-        : [...historyList];
-
+    // 先把目标快照复制到临时 staging 固定下来，避免后续归档裁剪误删最旧目标。
     const stage = fs.mkdtempSync(path.join(installedRoot, '.rollback-stage-'));
     const backup = stage + '-old';
     const retiredPrevDir = stage + '-prev';
-    let movedCur = false, replaced = false, savedPrev = false, retiredPrev = false, hostRegistered = false;
+    let nextHistory: PluginVersionSnapshot[] = [...historyList];
     try {
       fs.cpSync(snapDir, stage, { recursive: true });
+      verifyCodeSnapshot(stage, targetItem);
+      // 再归档当前活跃版本；此时不裁剪，待目录切换成功后再保护性裁剪。
+      nextHistory =
+        old?.current?.codePlugin && fs.existsSync(dir)
+          ? archiveDirToHistory(id, dir, old.current, historyList, { prune: false })
+          : [...historyList];
+    } catch (error) {
+      cleanupSnapshot(stage);
+      throw error;
+    }
+
+    let movedCur = false, replaced = false, savedPrev = false, retiredPrev = false, hostRegistered = false;
+    try {
       await pluginHost.unregisterExternal(id);
       if (fs.existsSync(dir)) {
-        fs.renameSync(dir, backup);
+        renameDirSync(dir, backup);
         movedCur = true;
       }
-      fs.renameSync(stage, dir);
+      renameDirSync(stage, dir);
       replaced = true;
 
       if (isOfficial) {
@@ -614,26 +893,31 @@ export function createCodeInstaller({
       let previous = null;
       if (movedCur && old?.current?.codePlugin) {
         if (fs.existsSync(prevDir)) {
-          fs.renameSync(prevDir, retiredPrevDir);
+          renameDirSync(prevDir, retiredPrevDir);
           retiredPrev = true;
         }
-        fs.renameSync(backup, prevDir);
+        renameDirSync(backup, prevDir);
         previous = old.current;
         savedPrev = true;
       }
 
+      const prunedHistory = pruneHistorySnapshots(id, nextHistory, {
+        snapshotIds: [matched?.snapshotId, nextHistory[0]?.snapshotId],
+        versions: [targetItem?.version, old?.current?.version, previous?.version],
+        bundleSha256s: [targetItem?.bundleSha256, old?.current?.bundleSha256, previous?.bundleSha256],
+      });
       if (isOfficial) {
         storeMap[id] = {
           current: { ...targetItem, officialOverride: true },
           previous,
-          history: nextHistory,
+          history: prunedHistory,
           enabled: true,
         };
       } else {
         storeMap[id] = {
           current: targetItem,
           previous,
-          history: nextHistory,
+          history: prunedHistory,
           enabled: old?.enabled ?? true,
         };
       }
@@ -644,10 +928,10 @@ export function createCodeInstaller({
     } catch (error) {
       if (replaced) {
         await pluginHost.unregisterExternal(id);
-        fs.renameSync(dir, stage);
+        renameDirSync(dir, stage);
       }
-      if (movedCur) fs.renameSync(savedPrev ? prevDir : backup, dir);
-      if (retiredPrev) fs.renameSync(retiredPrevDir, prevDir);
+      if (movedCur) renameDirSync(savedPrev ? prevDir : backup, dir);
+      if (retiredPrev) renameDirSync(retiredPrevDir, prevDir);
       if (isOfficial) {
         if (old?.current && fs.existsSync(dir)) {
           await tryRegisterOfficialOverride(old.current, dir);

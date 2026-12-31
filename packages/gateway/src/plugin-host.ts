@@ -5,6 +5,11 @@ import { createInterface } from 'node:readline';
 import { createHash, createHmac, randomUUID } from 'node:crypto';
 import { bundleDigest, safeFile, isCodeManifest } from './code-bundle.js';
 import { products, providerDirs, inspectProvider } from './packages.js';
+import {
+  canaryStatusPlan,
+  createPluginRegistry,
+  isPluginEffectivelyAvailable,
+} from './plugin-registry.js';
 import type { AccountScheduler } from './account-scheduler.js';
 
 export type PluginLogEntry = {
@@ -541,14 +546,38 @@ export class PluginHost {
     this.pluginLogs.delete(String(id || '').trim());
   }
   private external = new Map<string, { manifest: any; dir: string; override?: boolean; dev?: boolean }>();
+  private readRemovedBuiltins(): string[] {
+    const raw = this.opts.read('removed-builtins');
+    return Array.isArray(raw) ? raw.filter((x): x is string => typeof x === 'string' && x.length > 0) : [];
+  }
+  private effectiveRegistry() {
+    return createPluginRegistry({
+      builtins: products,
+      installed: this.opts.read('plugins') || {},
+      overrides: this.opts.read('overrides') || {},
+      removedBuiltins: this.readRemovedBuiltins(),
+    });
+  }
   private providers() {
     const map = new Map<string, any>();
-    for (const p of products) map.set(p.id, p);
+    const registry = this.effectiveRegistry();
+    for (const p of products) {
+      if (isPluginEffectivelyAvailable(registry, p.id) || this.external.has(p.id)) {
+        map.set(p.id, this.external.get(p.id)?.manifest ?? p);
+      }
+    }
     for (const [id, x] of this.external) map.set(id, x.manifest);
     return [...map.values()];
   }
   has(id: string) {
-    return products.some(p => p.id === id) || this.external.has(id);
+    if (this.external.has(id)) return true;
+    if (this.readRemovedBuiltins().includes(id)) return false;
+    const installed = this.opts.read('plugins');
+    if (installed && typeof installed === 'object' && installed[id]?.enabled === false) return false;
+    if (products.some((p) => p.id === id)) {
+      return isPluginEffectivelyAvailable(this.effectiveRegistry(), id);
+    }
+    return false;
   }
   registerExternal(manifest: any, dir: string) {
     const { id } = manifest || {};
@@ -568,7 +597,8 @@ export class PluginHost {
       return;
     }
     if (!manifest.codePlugin || !isCodeManifest(manifest) || !/^[a-z][a-z0-9-]{1,62}$/.test(id) ||
-        this.has(id) || !this.opts.home || path.resolve(dir) !== path.resolve(this.opts.home, 'installed-plugins', id))
+        products.some((p) => p.id === id) || this.has(id) || !this.opts.home ||
+        path.resolve(dir) !== path.resolve(this.opts.home, 'installed-plugins', id))
       throw Error('社区插件标识或目录无效');
     this.external.set(id, { manifest, dir });
     providerDirs.set(id, dir);
@@ -597,10 +627,11 @@ export class PluginHost {
     await this.loading.get(id)?.catch(() => {});
   }
   async unregisterExternal(id: string) {
-    if (!this.external.delete(id)) return;
-    providerDirs.delete(id);
+    const wasExternal = this.external.delete(id);
+    if (wasExternal) providerDirs.delete(id);
     this.loaded.delete(id);
     const threads = [...this.processes].filter(t => t.id === id);
+    if (!wasExternal && threads.length === 0) return;
     for (const t of threads) t.close();
     await Promise.all(threads.map(t => t.exited));
     await this.loading.get(id)?.catch(() => {});
@@ -645,7 +676,7 @@ export class PluginHost {
   }
   private async start(id: string) {
     const external = this.external.get(id);
-    const product = external?.manifest ?? products.find((p) => p.id === id);
+    const product = external?.manifest ?? (this.has(id) ? products.find((p) => p.id === id) : undefined);
     if (this.closed || !product) throw Error('未知或已停用的插件');
     let dir: string;
     if (external?.dev) {
@@ -805,8 +836,16 @@ export class PluginHost {
       }),
     );
   }
+  async probeLoadedPlugin(id: string) {
+    if (!this.has(id)) throw Error('未知或已停用的插件');
+    const plan = canaryStatusPlan(this.effectiveRegistry(), id) ?? { id, handshake: true as const, method: 'status' as const };
+    const proc = await this.loadOne(plan.id, true);
+    const status = await proc.invoke(plan.method);
+    return { ok: true, id: plan.id, handshake: true, status };
+  }
   async callPlugin(id: string, action: string, args: Record<string, unknown> = {}) {
     if (!allowed.has(action)) throw Error('无效插件操作');
+    if (!this.has(id)) throw Error('未知或已停用的插件');
     const invoke = async () => (await this.loadOne(id)).invoke(action, args);
     if (this.scheduler && ['accounts', 'models', 'refreshModels'].includes(action)) {
       const scheduler = this.scheduler;
@@ -849,6 +888,7 @@ export class PluginHost {
     onEnd?: (status?: string, error?: string) => void,
   ) {
     if (!allowed.has(action)) throw Error('无效插件操作');
+    if (!this.has(id)) throw Error('未知或已停用的插件');
     const proc = await this.loadOne(id);
     if (proc.streaming && onChunk) {
       return proc.invokeStream(action, args, onChunk, onEnd);
@@ -874,4 +914,8 @@ export class PluginHost {
     }
     return true;
   }
+}
+
+export async function probeLoadedPlugin(host: PluginHost, id: string) {
+  return host.probeLoadedPlugin(id);
 }

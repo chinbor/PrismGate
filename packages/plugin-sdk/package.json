@@ -6,6 +6,7 @@
   "types": "./index.d.ts",
   "exports": {
     "./instantiate": "./instantiate.mjs",
+    "./entitlement": "./entitlement.mjs",
     "./validation": "./validation.mjs",
     "./testing": "./testing.mjs",
     ".": {
@@ -16,6 +17,7 @@
   "files": [
     "index.mjs",
     "instantiate.mjs",
+    "entitlement.mjs",
     "index.d.ts",
     "validation.mjs",
     "testing.mjs",
