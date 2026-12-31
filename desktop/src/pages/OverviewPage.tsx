@@ -51,7 +51,7 @@ export function OverviewPage({
   onCopyEndpoint,
 }: OverviewPageProps) {
   return (
-    <>
+    <div className="min-w-0">
       <div className="pad">
         <StatGrid
           stats={[
@@ -60,25 +60,41 @@ export function OverviewPage({
               online ? runningCount : '—',
               online
                 ? installedCount
-                  ? `共 ${totalActivePlugins} 个活跃插件（${productsCount} 官方 · ${enabledExtensionsCount} 扩展）`
+                  ? enabledExtensionsCount > 0
+                    ? `共 ${totalActivePlugins} 个活跃插件（${productsCount} 官方 · ${enabledExtensionsCount} 扩展）`
+                    : `共 ${totalActivePlugins} 个活跃插件（${installedCount} 个扩展已停用）`
                   : `共 ${productsCount} 个官方插件`
                 : '等待后台连接',
             ],
             [
               '可用账号',
               online ? `${totalReadyAccounts}/${totalAccounts}` : '—',
-              warnProductsCount ? `${warnProductsCount} 个插件待处理` : '全部插件状态正常',
+              !online
+                ? '等待后台连接'
+                : warnProductsCount
+                  ? `${warnProductsCount} 个插件待处理`
+                  : totalAccounts === 0
+                    ? '暂无已配置账号'
+                    : '全部插件状态正常',
             ],
-            ['最近任务', recentTasksCount ?? '—', '点击任意任务可查看作品与详情'],
+            [
+              '最近任务',
+              recentTasksCount ?? '—',
+              recentTasksCount === undefined
+                ? '等待数据加载'
+                : recentTasksCount === 0
+                  ? '暂无近期任务记录'
+                  : '点击任意任务可查看作品与详情',
+            ],
           ]}
         />
         <Panel>
-          <div className="r split wrap">
-            <div>
+          <div className="r split wrap gap-2">
+            <div className="min-w-0">
               <div className="panel-title">本机统一网关</div>
               <small>OpenAI 兼容接口 · 仅监听 127.0.0.1 · 子密钥鉴权</small>
             </div>
-            <div className="r">
+            <div className="r wrap shrink-0">
               <Button size="sm" onClick={onManageKeys}>
                 管理子密钥
               </Button>
@@ -87,10 +103,10 @@ export function OverviewPage({
               </Button>
             </div>
           </div>
-          <div className="code-bar">
+          <div className="code-bar min-w-0">
             <code className="fill">{endpointUrl || '接口未启动，请检查端口占用'}</code>
             {endpointUrl && (
-              <Button size="sm" variant="ghost" onClick={onCopyEndpoint}>
+              <Button size="sm" variant="ghost" className="shrink-0" onClick={onCopyEndpoint}>
                 复制
               </Button>
             )}
@@ -98,7 +114,9 @@ export function OverviewPage({
         </Panel>
       </div>
       <Group>最近任务</Group>
-      {jobs.length ? jobs : <Empty>暂无近期任务记录</Empty>}
-    </>
+      <div className="min-w-0 [&_.line]:flex-wrap sm:[&_.line]:flex-nowrap [&_.line>.fill]:min-w-0 [&_.line>.fill]:break-all [&_.status]:shrink-0 [&_.btn]:shrink-0">
+        {jobs.length ? jobs : <Empty>暂无近期任务记录</Empty>}
+      </div>
+    </div>
   );
 }

@@ -152,8 +152,8 @@ function describe(ids, [packageText, manifestText, readme], source, dir) {
     ...(dir
       ? {
           tier: 'official',
-          kind: 'npm',
-          spec,
+          kind: 'git',
+          spec: `${(registry.repository || 'https://github.com/prismgate-dev/PrismGate').replace(/\/+$/, '')}/tree/main/plugins/${dir}`,
           repository: registry.repository || 'https://github.com/prismgate-dev/PrismGate',
           pluginDir: 'plugins/' + dir,
           ...(source?.icon ? { icon: source.icon } : {}),

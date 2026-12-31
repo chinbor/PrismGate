@@ -34,7 +34,7 @@ import { StatsPage } from './pages/StatsPage.js';
 import { AccessPage } from './pages/AccessPage.js';
 import { SettingsPage } from './pages/SettingsPage.js';
 import { PluginAboutView } from './pages/PluginAboutView.js';
-import { PluginsPage, findCommunityUpdate } from './pages/PluginsPage.js';
+import { PluginsPage, findCommunityUpdate, findOfficialUpdate } from './pages/PluginsPage.js';
 import { AppModals } from './modals/AppModals.js';
 import { AppUpdateModal, type AppUpdateInfo } from './modals/AppUpdateModal.js';
 import { defaultPromptForModel, type ModelTestInfo } from './modals/ModelTestModal.js';
@@ -160,6 +160,17 @@ function formatFreedMb(bytes: number): string {
   return (mb >= 10 ? mb.toFixed(1) : mb.toFixed(2)) + ' MB';
 }
 
+const MARKET_SYNC_TTL_MS = 5 * 60 * 1000;
+const MARKET_SYNC_RETRY_MS = 60 * 1000;
+
+function isTestRuntime(): boolean {
+  try {
+    return typeof process !== 'undefined' && process.env?.NODE_ENV === 'test';
+  } catch {
+    return false;
+  }
+}
+
 function App() {
   const [cat, setCat] = useState<any>({
       products: [],
@@ -167,7 +178,11 @@ function App() {
       settings: { refresh: 10, start: 1, theme: 'dark', enableTray: true, closeToBackground: true, autoLaunch: false },
       community: [],
       topic: [],
+      communityUpdatedAt: null,
+      topicUpdatedAt: null,
     }),
+    [catalogLoaded, setCatalogLoaded] = useState(false),
+    [marketSyncing, setMarketSyncing] = useState(false),
     [themeMode, setThemeMode] = useState<ThemeMode>(() => getStoredTheme()),
     [page, P] = useState(1),
     [services, S] = useState<any[]>([]),
@@ -297,6 +312,8 @@ function App() {
   };
 
   const busyRef = useRef(false);
+  const marketSyncingRef = useRef<{ community: boolean; topic: boolean }>({ community: false, topic: false });
+  const marketSyncAttemptRef = useRef<{ community: number; topic: number }>({ community: 0, topic: 0 });
   const setPage = (n: number, id = '', detail = false) => {
     if (n === page && id === product && detail === details && !archive) return;
     P(n);
@@ -324,7 +341,36 @@ function App() {
   const reload = async () => {
     const c = await api('catalog');
     setCat(c);
+    setCatalogLoaded(true);
     return c;
+  };
+  const syncMarketInBackground = async (kind: 'community' | 'topic') => {
+    if (isTestRuntime() || !online || !catalogLoaded || marketSyncingRef.current[kind]) return;
+    const updatedAt = kind === 'community' ? cat.communityUpdatedAt : cat.topicUpdatedAt;
+    const now = Date.now();
+    if (typeof updatedAt === 'number' && Number.isFinite(updatedAt) && now - updatedAt < MARKET_SYNC_TTL_MS) {
+      return;
+    }
+    if (now - marketSyncAttemptRef.current[kind] < MARKET_SYNC_RETRY_MS) {
+      return;
+    }
+    marketSyncingRef.current[kind] = true;
+    marketSyncAttemptRef.current[kind] = now;
+    setMarketSyncing(true);
+    try {
+      await api('discover', { kind });
+      await reload();
+      api('checkTopicUpdates')
+        .then((res) => {
+          if (res) setTopicUpdates(normalizeTopicUpdates(res));
+        })
+        .catch(() => {});
+    } catch {
+      // 后台静默同步失败不打扰用户
+    } finally {
+      marketSyncingRef.current[kind] = false;
+      setMarketSyncing(marketSyncingRef.current.community || marketSyncingRef.current.topic);
+    }
   };
   useEffect(() => window.gate.loginState((id, status) => {
     const name = products.find(item => item.id === id)?.name || id;
@@ -456,6 +502,13 @@ function App() {
     return () => clearTimeout(timer);
   }, [modal, info, loading, err, target?.id]);
   const mode = details ? ['accounts', 'models', 'about'][tab] : pages[page][0];
+  useEffect(() => {
+    if (!online || !catalogLoaded || isTestRuntime()) return;
+    void syncMarketInBackground('community');
+    if (mode === 'plugins' && tab === 1) {
+      void syncMarketInBackground('topic');
+    }
+  }, [online, catalogLoaded, mode, tab, cat.communityUpdatedAt, cat.topicUpdatedAt]);
   useEffect(() => {
     let live = true;
     if (mode !== 'tasks') U(null);
@@ -617,6 +670,7 @@ function App() {
     install: '插件已安装',
     uninstall: '插件已卸载',
     rollback: '插件已回滚',
+    restoreBuiltin: '已恢复为随包内置版本',
     toggle: '插件状态已更新',
     power: '服务指令已发送',
     powerAll: '批量服务指令已发送',
@@ -630,7 +684,16 @@ function App() {
     createBackup: '已创建安全配置备份',
     restoreBackup: '已从安全备份恢复配置',
   };
-  function mutate(action: string, args: any = {}) {
+  const pluginLifecycleActions = new Set([
+    'install',
+    'rollback',
+    'uninstall',
+    'restoreBuiltin',
+    'toggle',
+    'removeProvider',
+    'importProvider',
+  ]);
+  function mutate(action: string, args: any = {}, key = '') {
     work(async () => {
       if (action === 'sync') showToast('如果页面显示「登录」，请点击一次，PrismGate 会自动检查同步结果。');
       const d = await api(action, args);
@@ -642,11 +705,35 @@ function App() {
         showToast(action === 'attachArchive' ? '已只读连接旧版作品库' : '已断开，旧版数据保持原样');
       }
       if (action === 'importProvider' && d?.id) {
-        await reload();
+        const [, freshStatus, freshUpdates] = await Promise.all([
+          reload(),
+          api('status').catch(() => null),
+          api('checkTopicUpdates').catch(() => null),
+        ]);
+        if (freshStatus) {
+          O(true);
+          S(freshStatus);
+        }
+        if (freshUpdates) setTopicUpdates(normalizeTopicUpdates(freshUpdates));
         setPage(1, d.id, true);
         return;
       }
-      const catalogData = await reload();
+      let catalogData: any;
+      if (pluginLifecycleActions.has(action)) {
+        const [c, freshStatus, freshUpdates] = await Promise.all([
+          reload(),
+          api('status').catch(() => null),
+          api('checkTopicUpdates').catch(() => null),
+        ]);
+        catalogData = c;
+        if (freshStatus) {
+          O(true);
+          S(freshStatus);
+        }
+        if (freshUpdates) setTopicUpdates(normalizeTopicUpdates(freshUpdates));
+      } else {
+        catalogData = await reload();
+      }
       if (action === 'restoreBackup' && catalogData?.settings?.theme) {
         setThemeMode(normalizeThemeMode(catalogData.settings.theme));
       }
@@ -656,9 +743,12 @@ function App() {
         action === 'uninstall' ||
         action === 'removeProvider' ||
         action === 'importProvider'
-      )
-        setPage(1);
-      else refresh((x) => x + 1);
+      ) {
+        if (page === 1 && !details && !archive) refresh((x) => x + 1);
+        else setPage(1);
+      } else {
+        refresh((x) => x + 1);
+      }
       if ((action === 'login' || action === 'poll') && !isHttpExt) {
         setSecretInput('');
         I({ ...d, id: args.id, sid: d.status === 'pending' ? d.sid || args.sid : undefined });
@@ -668,7 +758,7 @@ function App() {
       } else if (d && toastMap[action]) {
         showToast(toastMap[action]);
       }
-    });
+    }, key);
   }
   function preview(kind: string, value = '') {
     work(async () => {
@@ -744,6 +834,7 @@ function App() {
             testMediaHint: typeof modelItem?.testMediaHint === 'string' ? modelItem.testMediaHint : undefined,
           };
     I(meta);
+    E('');
     setTestPrompt(defaultPromptForModel(meta));
     setTestResult(null);
     M('模型在线试运行');
@@ -836,6 +927,9 @@ function App() {
             installed={cat.installed || []}
             community={cat.community || []}
             topic={cat.topic || []}
+            communityUpdatedAt={cat.communityUpdatedAt ?? null}
+            topicUpdatedAt={cat.topicUpdatedAt ?? null}
+            marketSyncing={marketSyncing}
             topicUpdates={topicUpdates}
             services={services}
             online={online}
@@ -853,23 +947,20 @@ function App() {
               )
             }
             onPreview={(kind, specValue) => preview(kind, specValue)}
+            onAutoSync={(kind) => void syncMarketInBackground(kind)}
             onDiscover={(kind, silent) =>
-              work(async () => {
-                try {
-                  await api('discover', { kind });
-                  await reload();
-                  if (kind === 'topic') {
+              silent
+                ? void syncMarketInBackground(kind)
+                : work(async () => {
+                    await api('discover', { kind });
+                    await reload();
                     api('checkTopicUpdates')
                       .then((res) => {
                         if (res) setTopicUpdates(normalizeTopicUpdates(res));
                       })
                       .catch(() => {});
-                  }
-                  if (!silent) showToast('目录已同步');
-                } catch (e: any) {
-                  if (!silent) throw e;
-                }
-              }, 'discover')
+                    showToast('目录已同步');
+                  }, 'discover')
             }
           />
         );
@@ -938,7 +1029,9 @@ function App() {
           />
         );
       case 'about': {
-        const availableUpdate = findCommunityUpdate(ext?.current, cat.community || []);
+        const availableUpdate = ext
+          ? findCommunityUpdate(ext.current, cat.community || [])
+          : findOfficialUpdate(p, cat.community || []);
         return (
           <PluginAboutView
             key={[target.id, pack.version, pack.bundleSha256, pack.commit].join(':')}
@@ -949,6 +1042,7 @@ function App() {
             logo={logo(pack.icon ? pack : target)}
             tr={tr}
             rows={rows}
+            loading={loading}
             availableUpdate={availableUpdate}
             onCheckPrerequisites={() => api('checkPrerequisites', { product: pack.id })}
             onRefreshModels={() => refresh((x) => x + 1)}
@@ -1452,6 +1546,7 @@ function App() {
         copyText={copyText}
         runTestModel={() =>
           work(async () => {
+            setTestResult(null);
             const res = await api('testModel', {
               product: target.id,
               model: info.model,

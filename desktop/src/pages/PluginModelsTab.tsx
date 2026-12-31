@@ -108,7 +108,7 @@ export function PluginModelsTab({
 }: PluginModelsTabProps) {
   const visibleModels = rows.filter(
     (x) =>
-      match(x.id) &&
+      match([x.id || '', x.title || ''].join(' ')) &&
       (!ext ||
         codeEnabled ||
         isHttpExt ||
@@ -210,7 +210,7 @@ export function PluginModelsTab({
             ) : !x.offline || allowOfflineTest ? (
               <Button
                 size="sm"
-                disabled={!allowOfflineTest && isUnavailable}
+                disabled={loading || (!allowOfflineTest && isUnavailable)}
                 title={
                   allowOfflineTest
                     ? offlineMeta?.detail

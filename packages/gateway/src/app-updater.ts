@@ -94,7 +94,7 @@ export type WindowsApplyScriptOptions = {
 function normalizeVersion(raw: string): string {
   return String(raw || '')
     .trim()
-    .replace(/^v(?=\d)/i, '');
+    .replace(/^v+(?=\d)/i, '');
 }
 
 function readPackageVersion(filePath: string): string {
@@ -202,6 +202,7 @@ export function cleanReleaseBody(raw: string): string {
   return raw
     .replace(/\r\n/g, '\n')
     .replace(/<!--[\s\S]*?-->/g, '')
+    .replace(/<!--[\s\S]*$/g, '')
     .replace(/[ \t]+\n/g, '\n')
     .replace(/\n{3,}/g, '\n\n')
     .trim();
@@ -264,7 +265,7 @@ function formatCompareCommitsMarkdown(commits: Array<{ sha: string; message: str
   };
 
   for (const item of commits) {
-    const msg = item.message.trim();
+    const msg = cleanReleaseBody(item.message).replace(/\s+/g, ' ').trim();
     if (!msg) continue;
     const shortSha = item.sha.slice(0, 7);
     const bullet = shortSha ? `- ${msg} (\`${shortSha}\`)` : `- ${msg}`;
@@ -303,17 +304,22 @@ async function fetchCompareMarkdown(
     if (!res.ok) return '';
     const data: any = await res.json();
     if (!Array.isArray(data?.commits) || !data.commits.length) return '';
-    const commits = data.commits
-      .slice(0, MAX_COMPARE_COMMITS)
+    const filtered = data.commits
       .map((item: any) => ({
         sha: typeof item?.sha === 'string' ? item.sha.trim().slice(0, 40) : '',
         message:
           typeof item?.commit?.message === 'string'
-            ? item.commit.message.split(/\r?\n/)[0].trim().slice(0, 200)
+            ? cleanReleaseBody(item.commit.message.split(/\r?\n/)[0]).trim().slice(0, 200)
             : '',
       }))
       .filter((c: { sha: string; message: string }) => Boolean(c.message) && !/^Merge\s+(pull request|branch)\b/i.test(c.message));
-    return formatCompareCommitsMarkdown(commits);
+    const truncated = filtered.length > MAX_COMPARE_COMMITS;
+    const commits = truncated ? filtered.slice(-MAX_COMPARE_COMMITS) : filtered;
+    const md = formatCompareCommitsMarkdown(commits);
+    if (!md) return '';
+    return truncated
+      ? `${md}\n\n> 仅展示最近 ${MAX_COMPARE_COMMITS} 条变更（共 ${filtered.length} 条），完整记录请查看下方 Full Changelog。`
+      : md;
   } catch {
     return '';
   }
@@ -340,9 +346,9 @@ async function fetchChangelogSection(
     if (!markdown.trim()) return '';
     const versionHeadingRe = new RegExp(`^##\\s+\\[?v?${escapeRegExp(latestVersion)}(?![0-9A-Za-z.-])`, 'im');
     if (!versionHeadingRe.test(markdown)) return '';
-    const extracted = extractChangelogRange(markdown, prevVersion, latestVersion);
+    const extracted = cleanReleaseBody(extractChangelogRange(markdown, prevVersion, latestVersion) || '');
     if (!extracted || !versionHeadingRe.test(extracted)) return '';
-    return extracted.trim();
+    return extracted;
   } catch {
     return '';
   }

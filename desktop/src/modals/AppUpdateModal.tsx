@@ -41,6 +41,13 @@ export type AppUpdateModalProps = {
   onCopy?: (text: string, label?: string) => void;
 };
 
+export function formatAppVersion(raw?: string): string {
+  const cleaned = String(raw || '')
+    .trim()
+    .replace(/^v+(?=\d)/i, '');
+  return cleaned ? `v${cleaned}` : '';
+}
+
 function formatBytes(value: number): string {
   const n = Number.isFinite(value) && value > 0 ? value : 0;
   if (n === 0) return '未知大小';
@@ -117,10 +124,13 @@ export function AppUpdateModal({
     update.status === 'applying';
   const totalBytes = update.totalBytes || update.assetSize || 0;
   const percent = Math.max(0, Math.min(100, Number(update.percent) || 0));
+  const currentVersionLabel = formatAppVersion(update.currentVersion) || '—';
+  const latestVersionLabel = formatAppVersion(update.latestVersion);
+  const canDownload = Boolean(update.hasUpdate && update.assetName);
 
   return (
     <Modal
-      title={update.hasUpdate ? `发现新版本 v${update.latestVersion}` : '应用版本与更新'}
+      title={update.hasUpdate && latestVersionLabel ? `发现新版本 ${latestVersionLabel}` : '应用版本与更新'}
       close={() => {
         if (update.status !== 'applying') onClose();
       }}
@@ -129,12 +139,12 @@ export function AppUpdateModal({
       <div className="min-w-0 space-y-3.5">
         <div className="rounded-control border border-edge bg-base/60 p-3.5">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2 text-sm font-semibold text-ink">
-              <span className="font-mono text-soft">v{update.currentVersion}</span>
-              {update.latestVersion && (
+            <div className="flex flex-wrap items-center gap-2 text-sm font-semibold text-ink">
+              <span className="font-mono text-soft">{currentVersionLabel}</span>
+              {latestVersionLabel && (
                 <>
                   <span className="text-muted">→</span>
-                  <span className="font-mono text-accent-bright">v{update.latestVersion}</span>
+                  <span className="font-mono text-accent-bright">{latestVersionLabel}</span>
                 </>
               )}
             </div>
@@ -196,7 +206,10 @@ export function AppUpdateModal({
             </div>
             <div className="h-2 w-full overflow-hidden rounded-full border border-edge bg-raised">
               <div
-                className="h-full bg-accent transition-all duration-200"
+                className={
+                  'h-full transition-all duration-200 ' +
+                  (update.status === 'ready' ? 'bg-positive' : 'bg-accent')
+                }
                 style={{ width: `${percent}%` }}
               />
             </div>
@@ -239,6 +252,12 @@ export function AppUpdateModal({
           </div>
         )}
 
+        {update.hasUpdate && !update.assetName && update.status !== 'error' && (
+          <Notice>
+            当前 Release 未附带 Windows 安装包，请点击「在 GitHub 查看」手动下载或等待新版本资产发布。
+          </Notice>
+        )}
+
         {update.error && <Notice>{update.error}</Notice>}
 
         <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-edge">
@@ -253,7 +272,7 @@ export function AppUpdateModal({
               </Button>
             )}
           </div>
-          <div className="r gap-2">
+          <div className="r flex-wrap justify-end gap-2">
             <Button
               size="sm"
               disabled={update.status === 'applying'}
@@ -273,7 +292,7 @@ export function AppUpdateModal({
                     ? '校验中…'
                     : '正在重启…'}
               </Button>
-            ) : update.hasUpdate && update.assetName ? (
+            ) : canDownload ? (
               <Button size="sm" variant="primary" disabled={isBusy} onClick={onDownload}>
                 {update.status === 'error' ? '重试下载' : '下载并更新'}
               </Button>

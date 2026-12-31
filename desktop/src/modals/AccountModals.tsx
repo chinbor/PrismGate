@@ -59,6 +59,7 @@ export function AccountModals({
           </Button>
           <Button
             variant="primary"
+            loading={loading}
             disabled={!spec.trim() || loading}
             onClick={() => mutate('issueKey', { name: spec })}
           >
@@ -86,6 +87,8 @@ export function AccountModals({
           </Button>
           <Button
             variant="primary"
+            loading={loading}
+            disabled={loading}
             onClick={() => mutate('alias', { product: target.id, id: info.id, label: spec })}
           >
             保存备注
@@ -110,6 +113,7 @@ export function AccountModals({
           </Button>
           <Button
             variant="primary"
+            loading={loading}
             disabled={!spec.trim() || loading}
             onClick={() => mutate('addProfile', { product: target.id, label: spec })}
           >
@@ -150,6 +154,7 @@ export function AccountModals({
           </Button>
           <Button
             variant="primary"
+            loading={loading}
             disabled={
               !spec.trim() || !secretInput.trim() || (!target.runtime && !endpoint.trim()) || loading
             }
@@ -185,6 +190,8 @@ export function AccountModals({
           </Button>
           <Button
             variant="primary"
+            loading={loading}
+            disabled={loading}
             onClick={() => mutate('login', { product: target.id, id: spec.trim(), add: true })}
           >
             关联并打开登录窗口
@@ -199,9 +206,9 @@ export function AccountModals({
     <>
       <p className="text-ink">{info.message || tr(info.status)}</p>
       {info.url && (
-        <div className="code-bar">
+        <div className="code-bar min-w-0">
           <code className="fill">{info.url}</code>
-          <Button size="sm" variant="ghost" onClick={() => copyText(info.url, '授权链接已复制')}>
+          <Button size="sm" variant="ghost" className="shrink-0" onClick={() => copyText(info.url, '授权链接已复制')}>
             复制
           </Button>
         </div>
@@ -214,15 +221,20 @@ export function AccountModals({
           placeholder="完成浏览器授权后粘贴授权码"
         />
       )}
-      <div className="dialog-footer">
+      <div className="dialog-footer flex-wrap">
         {info.sid && (
-          <Button onClick={() => mutate('poll', { product: target.id, sid: info.sid })}>
+          <Button
+            loading={loading}
+            disabled={loading}
+            onClick={() => mutate('poll', { product: target.id, sid: info.sid })}
+          >
             检查登录结果
           </Button>
         )}
         {info.status === 'pending_code' && (
           <Button
             variant="primary"
+            loading={loading}
             disabled={!secretInput.trim() || loading}
             onClick={() =>
               mutate('submitCode', { product: target.id, id: info.id, code: secretInput.trim() })
@@ -232,7 +244,12 @@ export function AccountModals({
           </Button>
         )}
         {target.family === 'Google' && !state(target)?.guides?.length && (
-          <Button variant="primary" onClick={() => mutate('sync', { product: target.id, id: info.id })}>
+          <Button
+            variant="primary"
+            loading={loading}
+            disabled={loading}
+            onClick={() => mutate('sync', { product: target.id, id: info.id })}
+          >
             已登录，同步到 {target.name}
           </Button>
         )}

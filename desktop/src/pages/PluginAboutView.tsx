@@ -25,6 +25,7 @@ export function PluginAboutView({
   logo,
   tr,
   rows,
+  loading = false,
   availableUpdate,
   onCheckPrerequisites,
   onRefreshModels,
@@ -41,6 +42,7 @@ export function PluginAboutView({
   logo: React.ReactNode;
   tr: (key: string) => string;
   rows: any[];
+  loading?: boolean;
   availableUpdate?: any;
   onCheckPrerequisites?: () => Promise<any[]>;
   onRefreshModels?: () => void | Promise<void>;
@@ -370,7 +372,7 @@ export function PluginAboutView({
         </div>
 
         {/* 快捷链接与扩展管理操作栏（内置插件的启停已固定在页头，此处不再重复） */}
-        {(npmUrl || sourceUrl || ext || pack.officialOverride || pack.accountDriver === 'none') && (
+        {(npmUrl || sourceUrl || ext || availableUpdate || pack.officialOverride || pack.accountDriver === 'none') && (
           <div className="r wrap gap-2 mt-3.5">
             {npmUrl && (
               <Button size="sm" onClick={() => onOpenUrl(npmUrl)}>
@@ -385,30 +387,35 @@ export function PluginAboutView({
             {ext ? (
               <>
                 {availableUpdate && onAction.upgrade && (
-                  <Button size="sm" variant="primary" onClick={onAction.upgrade}>
+                  <Button size="sm" variant="primary" disabled={loading} onClick={onAction.upgrade}>
                     升级到最新{availableUpdate.version ? ` v${availableUpdate.version}` : ''}
                   </Button>
                 )}
-                <Button size="sm" onClick={onAction.toggle}>
+                <Button size="sm" disabled={loading} onClick={onAction.toggle}>
                   {ext.enabled ? '停用' : '启用'}
                 </Button>
-                <Button size="sm" onClick={onAction.reload}>
+                <Button size="sm" disabled={loading} onClick={onAction.reload}>
                   重新加载
                 </Button>
                 {ext.previous && (
-                  <Button size="sm" onClick={onAction.rollback}>
+                  <Button size="sm" disabled={loading} onClick={onAction.rollback}>
                     回滚至 v{ext.previous.version}
                   </Button>
                 )}
                 <span className="fill" />
-                <Button size="sm" variant="danger" onClick={onAction.uninstall}>
+                <Button size="sm" variant="danger" disabled={loading} onClick={onAction.uninstall}>
                   卸载
                 </Button>
               </>
             ) : (
               <>
+                {availableUpdate && onAction.upgrade && (
+                  <Button size="sm" variant="primary" disabled={loading} onClick={onAction.upgrade}>
+                    热更新至{availableUpdate.version ? ` v${availableUpdate.version}` : '最新'}
+                  </Button>
+                )}
                 {pack.accountDriver === 'none' && (
-                  <Button size="sm" onClick={onAction.manageAuth}>
+                  <Button size="sm" disabled={loading} onClick={onAction.manageAuth}>
                     管理授权
                   </Button>
                 )}
@@ -419,6 +426,7 @@ export function PluginAboutView({
                       size="sm"
                       variant="danger"
                       loading={restoringBuiltin}
+                      disabled={loading}
                       onClick={handleRestoreBuiltin}
                     >
                       恢复内置版
@@ -429,7 +437,7 @@ export function PluginAboutView({
             )}
           </div>
         )}
-        {restoreError && <div className="mt-2 text-xs text-danger">{restoreError}</div>}
+        {restoreError && <div className="mt-2 text-xs text-critical">{restoreError}</div>}
 
         {/* 可折叠更新日志（当插件附带 CHANGELOG.md 时展示） */}
         {pack.changelog && (
@@ -552,7 +560,7 @@ export function PluginAboutView({
                       <div className="r gap-2">
                         <span
                           className={
-                            actionResult.ok ? 'text-[11px] text-positive' : 'text-[11px] text-danger'
+                            actionResult.ok ? 'text-[11px] text-positive' : 'text-[11px] text-critical'
                           }
                         >
                           {actionResult.ok ? '操作已完成' : actionResult.error || '操作未成功'}

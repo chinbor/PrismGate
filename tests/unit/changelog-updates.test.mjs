@@ -1,7 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { fork } from 'node:child_process';
+import { once } from 'node:events';
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { createRequire } from 'node:module';
-import { resolve } from 'node:path';
+import { join, resolve } from 'node:path';
+import { setTimeout as wait } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 
 const root = resolve(import.meta.dirname, '../..');
@@ -27,9 +32,11 @@ async function loadTsModule(relPath) {
 
 const changelogMod = await loadTsModule('packages/gateway/src/changelog.ts');
 const packagesMod = await loadTsModule('packages/gateway/src/packages.ts');
+const pluginsPageMod = await loadTsModule('desktop/src/pages/PluginsPage.tsx');
 
 const { compareSemver, extractChangelogRange, diffPermissions, fetchGitHubCompareSummary } = changelogMod;
-const { marketEntries, checkGitHubTopicUpdates, preview, ids } = packagesMod;
+const { marketEntries, checkGitHubTopicUpdates, discover, preview, ids } = packagesMod;
+const { resolveDiscoverVersionDisplay, formatSyncTime } = pluginsPageMod;
 
 test('compareSemver 正确比较语义化版本与预发布号', () => {
   assert.equal(compareSemver('1.10.0', '1.2.0'), 1);
@@ -344,4 +351,199 @@ test('preview 兼容单参数调用，并在提供 before 时附带 changelogRan
   assert.deepEqual(gitPreview.compareCommits, [
     { sha: newSha, message: 'fix: handle edge case', author: 'Dev', date: '2026-04-21T00:00:00Z' },
   ]);
+});
+
+test('discover(community/topic) 与 checkGitHubTopicUpdates 发送防缓存请求头并安全处理空分支', async (t) => {
+  const seen = [];
+  const commitSha = 'a'.repeat(40);
+  t.mock.method(globalThis, 'fetch', async (url, init) => {
+    const u = String(url);
+    seen.push({ url: u, init });
+    if (u.includes('plugin-market.json')) {
+      return Response.json({
+        schemaVersion: 2,
+        official: [],
+        community: [
+          {
+            id: 'demo-market-plugin',
+            name: 'Demo Market Plugin',
+            version: '1.0.4',
+            kind: 'git',
+            spec: `https://github.com/demo-org/demo-plugin#${commitSha}`,
+            commit: commitSha,
+          },
+        ],
+      });
+    }
+    if (u.startsWith('https://api.github.com/search/repositories')) {
+      return Response.json({
+        items: [
+          {
+            name: 'topic-demo',
+            full_name: 'demo-org/topic-demo',
+            description: 'Demo topic plugin',
+            default_branch: 'main',
+            stargazers_count: 12,
+            pushed_at: '2026-05-01T00:00:00Z',
+            owner: { login: 'demo-org' },
+          },
+        ],
+      });
+    }
+    if (u.endsWith('/icon.svg')) return new Response('not found', { status: 404 });
+    throw Error('unexpected url: ' + u);
+  });
+
+  const community = await discover('community');
+  assert.equal(community.length, 1);
+  assert.equal(community[0].version, '1.0.4');
+
+  const topic = await discover('topic');
+  assert.equal(topic.length, 1);
+  assert.equal(topic[0].fullName, 'demo-org/topic-demo');
+
+  const marketReq = seen.find((x) => x.url.includes('plugin-market.json'));
+  assert.ok(marketReq, '应发起社区精选请求');
+  assert.equal(marketReq.init?.cache, 'no-store');
+  assert.equal(marketReq.init?.headers?.['cache-control'], 'no-cache');
+  assert.equal(marketReq.init?.headers?.pragma, 'no-cache');
+
+  const topicReq = seen.find((x) => x.url.startsWith('https://api.github.com/search/repositories'));
+  assert.ok(topicReq, '应发起 GitHub topic 搜索请求');
+  assert.equal(topicReq.init?.cache, 'no-store');
+  assert.equal(topicReq.init?.headers?.['cache-control'], 'no-cache');
+  assert.equal(topicReq.init?.headers?.pragma, 'no-cache');
+  assert.equal(topicReq.init?.headers?.accept, 'application/vnd.github+json');
+  assert.equal(topicReq.init?.headers?.['user-agent'], 'PrismGate');
+
+  // checkGitHubTopicUpdates 防缓存请求头与空 default_branch 容错
+  const updateCalls = [];
+  const updates = await checkGitHubTopicUpdates(
+    [
+      {
+        id: 'empty-branch-plugin',
+        current: { kind: 'git', source: `https://github.com/org/empty-branch#${commitSha}`, commit: commitSha },
+      },
+    ],
+    async (url, init) => {
+      updateCalls.push({ url: String(url), init });
+      return Response.json({ default_branch: '   ' });
+    },
+  );
+  assert.deepEqual(updates, []);
+  assert.equal(updateCalls.length, 1);
+  assert.equal(updateCalls[0].init?.cache, 'no-store');
+  assert.equal(updateCalls[0].init?.headers?.['cache-control'], 'no-cache');
+  assert.equal(updateCalls[0].init?.headers?.pragma, 'no-cache');
+});
+
+test('service RPC discover 持久化 communityUpdatedAt 与 topicUpdatedAt 并在 catalog 返回', { timeout: 15000 }, async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'prism-market-ts-'));
+  const home = join(dir, 'backend');
+  const commitSha = 'f'.repeat(40);
+  const fetchMockHook = `
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = async (url, init) => {
+      const u = String(url);
+      if (u.includes('plugin-market.json')) {
+        return Response.json({
+          schemaVersion: 2,
+          official: [],
+          community: [{
+            id: 'cached-demo',
+            name: 'Cached Demo',
+            version: '1.0.4',
+            kind: 'git',
+            spec: 'https://github.com/demo/cached-demo#${commitSha}',
+            commit: '${commitSha}'
+          }]
+        });
+      }
+      if (u.startsWith('https://api.github.com/search/repositories')) {
+        return Response.json({
+          items: [{
+            name: 'open-demo',
+            full_name: 'demo/open-demo',
+            description: 'Open demo',
+            default_branch: 'main',
+            stargazers_count: 5,
+            owner: { login: 'demo' }
+          }]
+        });
+      }
+      if (u.endsWith('/icon.svg')) return new Response('not found', { status: 404 });
+      return origFetch(url, init);
+    };
+  `;
+  const child = fork(resolve(root, 'desktop/dist/service.cjs'), [], {
+    execArgv: ['--import', 'data:text/javascript,' + encodeURIComponent(fetchMockHook)],
+    env: { ...process.env, NODE_ENV: 'test', PRISMGATE_NEXT_HOME: home },
+  });
+  const exited = once(child, 'exit');
+  t.after(async () => {
+    if (child.exitCode === null && !child.signalCode) child.kill();
+    await exited;
+    rmSync(dir, { recursive: true, force: true, maxRetries: 4 });
+  });
+
+  const file = join(home, 'runtime.json');
+  for (let i = 0; i < 200 && !existsSync(file); i++) await wait(25);
+  const { port, token } = JSON.parse(readFileSync(file, 'utf8'));
+  async function rpc(action, args = {}) {
+    const res = await fetch('http://127.0.0.1:' + port + '/rpc', {
+      method: 'POST',
+      headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json' },
+      body: JSON.stringify({ action, args }),
+    });
+    const body = await res.json();
+    assert.equal(body.error, undefined);
+    return body.data;
+  }
+
+  const before = await rpc('catalog');
+  assert.equal(before.communityUpdatedAt, null);
+  assert.equal(before.topicUpdatedAt, null);
+
+  const t0 = Date.now();
+  const communityEntries = await rpc('discover', { kind: 'community' });
+  assert.equal(communityEntries.length, 1);
+  assert.equal(communityEntries[0].version, '1.0.4');
+
+  const afterCommunity = await rpc('catalog');
+  assert.equal(typeof afterCommunity.communityUpdatedAt, 'number');
+  assert.ok(afterCommunity.communityUpdatedAt >= t0);
+  assert.equal(afterCommunity.topicUpdatedAt, null);
+
+  const t1 = Date.now();
+  const topicEntries = await rpc('discover', { kind: 'topic' });
+  assert.equal(topicEntries.length, 1);
+
+  const afterTopic = await rpc('catalog');
+  assert.equal(typeof afterTopic.topicUpdatedAt, 'number');
+  assert.ok(afterTopic.topicUpdatedAt >= t1);
+});
+
+test('resolveDiscoverVersionDisplay 与 formatSyncTime 正确区分本地与目录版本关系', () => {
+  const upgrade = resolveDiscoverVersionDisplay('1.0.1', '1.0.4');
+  assert.equal(upgrade.relation, 'upgrade');
+  assert.equal(upgrade.text, 'v1.0.1 → v1.0.4');
+
+  const localNewer = resolveDiscoverVersionDisplay('1.0.4', '1.0.1');
+  assert.equal(localNewer.relation, 'local-newer');
+  assert.equal(localNewer.text, '已装 v1.0.4');
+  assert.match(localNewer.title || '', /1\.0\.1/);
+
+  const same = resolveDiscoverVersionDisplay('1.0.4', '1.0.4');
+  assert.equal(same.relation, 'same');
+  assert.equal(same.text, 'v1.0.4');
+
+  const remoteOnly = resolveDiscoverVersionDisplay(undefined, '1.0.4');
+  assert.equal(remoteOnly.relation, 'remote-only');
+  assert.equal(remoteOnly.text, 'v1.0.4');
+
+  const now = 1_700_000_000_000;
+  assert.equal(formatSyncTime(null, now), '尚未同步');
+  assert.equal(formatSyncTime(now - 10_000, now), '刚刚同步');
+  assert.equal(formatSyncTime(now - 3 * 60_000, now), '3 分钟前同步');
+  assert.equal(formatSyncTime(now - 2 * 3_600_000, now), '2 小时前同步');
 });

@@ -174,7 +174,7 @@ export type PluginAccountsTabProps = {
   seq: number;
   tr: (v: string) => string;
   work: (fn: () => Promise<void>, key?: string) => void;
-  mutate: (action: string, args?: any) => void;
+  mutate: (action: string, args?: any, key?: string) => void;
   confirm: (title: string, action: string, args: any) => void;
   reload: () => Promise<any>;
   refresh: () => void;
@@ -213,6 +213,7 @@ export function PluginAccountsTab({
             {target.trusted ? '已授权，使用本地模型，无需账号' : '尚未授权。请核实来源后再运行。'}
           </p>
           <Button
+            disabled={loading}
             onClick={() =>
               mutate(target.trusted ? 'revokeProvider' : 'trustProvider', { id: target.id })
             }
@@ -222,6 +223,7 @@ export function PluginAccountsTab({
           {target.local && (
             <Button
               variant="danger"
+              disabled={loading}
               onClick={() => confirm('卸载本地插件并撤销授权', 'removeProvider', { id: target.id })}
             >
               卸载
@@ -330,28 +332,36 @@ export function PluginAccountsTab({
             {isWebAcc && x.profileId ? (
               <Button
                 size="sm"
+                loading={busyKey === 'openProfile:' + x.profileId}
+                disabled={loading}
                 onClick={() =>
                   work(async () => {
                     await callGate('openProfile', { product: target.id, id: x.profileId });
-                  })
+                  }, 'openProfile:' + x.profileId)
                 }
               >
                 打开网页
               </Button>
             ) : (
               isHttpExt && (
-                <Button size="sm" onClick={() => onUpdateApiKey(x.id, x.label)}>
+                <Button size="sm" disabled={loading} onClick={() => onUpdateApiKey(x.id, x.label)}>
                   更新密钥
                 </Button>
               )
             )}
-            <Button size="sm" onClick={() => onEditAlias(x.id, x.alias)}>
+            <Button size="sm" disabled={loading} onClick={() => onEditAlias(x.id, x.alias)}>
               备注
             </Button>
             <Button
               size="sm"
+              loading={busyKey === 'toggleAccount:' + x.id}
+              disabled={loading}
               onClick={() =>
-                mutate('toggleAccount', { product: target.id, id: x.id, enabled: x.enabled === false })
+                mutate(
+                  'toggleAccount',
+                  { product: target.id, id: x.id, enabled: x.enabled === false },
+                  'toggleAccount:' + x.id,
+                )
               }
             >
               {x.enabled === false ? '启用' : '停用'}
@@ -359,6 +369,7 @@ export function PluginAccountsTab({
             <Button
               size="sm"
               variant="danger"
+              disabled={loading}
               onClick={() =>
                 isWebAcc && x.profileId
                   ? confirm('移除该网页账号并清除其独立浏览器登录数据', 'removeProfile', {
@@ -417,11 +428,13 @@ export function PluginAccountsTab({
                   <Badge good={false} value={x.windowOpen ? '待登录' : '未完成'} />
                   <Button
                     size="sm"
+                    loading={busyKey === 'openProfile:' + x.id}
+                    disabled={loading}
                     onClick={() =>
                       work(async () => {
                         await callGate('openProfile', { product: target.id, id: x.id });
                         refresh();
-                      })
+                      }, 'openProfile:' + x.id)
                     }
                   >
                     {x.windowOpen ? '查看窗口' : '继续登录'}
@@ -430,13 +443,15 @@ export function PluginAccountsTab({
                     <Button
                       size="sm"
                       variant="primary"
+                      loading={busyKey === 'syncProfile:' + x.id}
+                      disabled={loading}
                       onClick={() =>
                         work(async () => {
                           await callGate('syncProfile', { product: target.id, id: x.id });
                           await reload();
                           refresh();
                           showToast('网页登录态已同步，模型可用性需单独验证');
-                        })
+                        }, 'syncProfile:' + x.id)
                       }
                     >
                       同步登录态
@@ -445,6 +460,7 @@ export function PluginAccountsTab({
                   <Button
                     size="sm"
                     variant="danger"
+                    disabled={loading}
                     onClick={() =>
                       confirm('清除此待登录网页会话数据', 'removeProfile', {
                         product: target.id,

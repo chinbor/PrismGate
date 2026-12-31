@@ -1,6 +1,7 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import { Button, Field, Notice, Tabs, Tag } from '../components.js';
 import { MarkdownView } from '../pages/MarkdownView.js';
+import { compareSemver } from '../pages/PluginsPage.js';
 
 export function isSamePluginVersion(info: any): boolean {
   const item = info?.item;
@@ -151,6 +152,29 @@ export function ConfirmInstallModal({
   const item = info.item;
   const isSameVersion = isSamePluginVersion(info);
   const isUpgrade = Boolean(info.before && !isSameVersion);
+  const isDowngrade = Boolean(
+    isUpgrade &&
+      info.before?.version &&
+      item.version &&
+      compareSemver(item.version, info.before.version) < 0,
+  );
+  const isUnverifiedGit = Boolean(item.kind === 'git' && !item.officialOverride && !item.verifiedInMarket);
+  const unverifiedGitWarning = isUnverifiedGit && (
+    <div className="my-2.5 rounded-panel border border-critical/45 bg-critical/10 p-3 space-y-1.5 text-xs">
+      <div className="font-semibold text-critical">高风险警示：未审核的第三方 GitHub 开源插件</div>
+      <ul className="pl-4 list-disc space-y-1 text-ink/90 leading-relaxed">
+        <li>
+          <b>代码执行风险：</b>该仓库尚未经过 PrismGate 官方代码审核，安装后将在本机独立进程中执行第三方代码。
+        </li>
+        <li>
+          <b>账号凭据风险：</b>插件可访问其声明权限范围内的本地文件、外网接口以及你在该插件中登录的账号凭据。
+        </li>
+        <li>
+          <b>费用与配额风险：</b>调用外部服务或云端算力可能产生异常计费或额度消耗，请务必核对源码与权限后再谨慎决定。
+        </li>
+      </ul>
+    </div>
+  );
   const repoBase =
     item.kind === 'git' && typeof item.source === 'string' && item.source.startsWith('https://github.com/')
       ? item.source.split('#')[0].replace(/\.git$/i, '')
@@ -252,18 +276,26 @@ export function ConfirmInstallModal({
     );
   }
 
-  // 状态 B：版本升级（聚焦本次变更）
+  // 状态 B：版本升级 / 降级覆盖（聚焦本次变更）
   if (isUpgrade) {
     return (
       <>
         {pluginHeader(true)}
-        <div className="my-2.5 rounded-panel border border-accent/35 bg-accent/10 px-3.5 py-2.5 flex items-center justify-between gap-2 flex-wrap text-xs">
+        {unverifiedGitWarning}
+        <div
+          className={
+            'my-2.5 rounded-panel border px-3.5 py-2.5 flex items-center justify-between gap-2 flex-wrap text-xs ' +
+            (isDowngrade ? 'border-warning/40 bg-warning/10' : 'border-accent/35 bg-accent/10')
+          }
+        >
           <span className="font-mono text-ink font-medium">
             v{info.before.version}
             {info.before.commit ? ` (${info.before.commit.slice(0, 7)})` : ''} → v{item.version}
             {item.commit ? ` (${item.commit.slice(0, 7)})` : ''}
           </span>
-          <span className="text-soft">保留旧版本快照，支持一键回滚</span>
+          <span className={isDowngrade ? 'text-warning font-medium' : 'text-soft'}>
+            {isDowngrade ? '注意：目标版本低于当前已装版本（将覆盖降级，支持回滚）' : '保留旧版本快照，支持一键回滚'}
+          </span>
         </div>
 
         {permDiff?.expanded && (
@@ -371,7 +403,7 @@ export function ConfirmInstallModal({
             disabled={loading}
             onClick={() => mutate('install', { ticket: info.ticket })}
           >
-            确认升级
+            {isDowngrade ? '确认降级' : '确认升级'}
           </Button>
         </div>
       </>
@@ -382,6 +414,7 @@ export function ConfirmInstallModal({
   return (
     <>
       {pluginHeader(false)}
+      {unverifiedGitWarning}
       {item.codePlugin && (
         <Notice>
           <strong className="text-warning">此社区插件含可执行代码，仅在信任来源时确认安装。</strong>
