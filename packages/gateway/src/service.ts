@@ -35,6 +35,13 @@ import {
 import { createPluginRegistry, isOfficialOverridePackage, resolveCatalogView } from './plugin-registry.js';
 import { loadDevPlugins, readDevPluginDir, type DevPluginMount } from './dev-plugins.js';
 import { fetchMediaPreview, mediaMime } from './media-preview.js';
+import {
+  CORE_PLUGINS,
+  CORE_PLUGIN_IDS,
+  WORKSPACE_PROFILES,
+  createPluginKernel,
+  resolveCorePluginStates,
+} from './core-plugins.js';
 
 const home = process.env.PRISMGATE_NEXT_HOME || path.resolve(__dirname, '../.runtime');
 fs.mkdirSync(home, { recursive: true, mode: 0o700 });
@@ -236,6 +243,15 @@ function saveOverrideVersion(id: string, overrides: any) {
 }
 
 const health = new HealthTracker();
+const kernel = createPluginKernel();
+{
+  const savedCorePlugins: Record<string, boolean> = read('core-plugins') || {};
+  for (const def of CORE_PLUGINS) {
+    const enabled =
+      typeof savedCorePlugins[def.id] === 'boolean' ? savedCorePlugins[def.id] : def.defaultEnabled;
+    if (enabled) kernel.mount(def);
+  }
+}
 const storageManager = createStorageManager({
   userDataDir: process.env.PRISMGATE_USER_DATA_DIR || path.dirname(home),
   serviceDir: home,
@@ -336,6 +352,8 @@ function run(action: string, a: any): Promise<any> {
       'restoreBuiltin',
       'rollbackToVersion',
       'reloadDevPlugin',
+      'toggleCorePlugin',
+      'applyWorkspaceProfile',
     ].includes(action)
   )
     return dispatch(action, a);
@@ -425,6 +443,49 @@ async function dispatch(action: string, a: any): Promise<any> {
         officialUpdatedAt: typeof officialUpdatedAt === 'number' && Number.isFinite(officialUpdatedAt) ? officialUpdatedAt : null,
         communityUpdatedAt: typeof communityUpdatedAt === 'number' && Number.isFinite(communityUpdatedAt) ? communityUpdatedAt : null,
         topicUpdatedAt: typeof topicUpdatedAt === 'number' && Number.isFinite(topicUpdatedAt) ? topicUpdatedAt : null,
+        corePlugins: resolveCorePluginStates(read('core-plugins') || {}),
+        workspaceProfiles: WORKSPACE_PROFILES,
+        kernelContributions: {
+          tabs: kernel.listTabs(),
+          themes: kernel.listThemes(),
+          commands: kernel.listCommands(),
+        },
+      };
+    }
+    case 'toggleCorePlugin': {
+      const id = typeof a?.id === 'string' ? a.id.trim() : '';
+      if (!CORE_PLUGIN_IDS.has(id)) throw Error('未知的内置功能插件');
+      const def = CORE_PLUGINS.find((p) => p.id === id);
+      if (!def) throw Error('未知的内置功能插件');
+      const map: Record<string, boolean> = { ...(read('core-plugins') || {}) };
+      const current = typeof map[id] === 'boolean' ? map[id] : def.defaultEnabled;
+      const next = typeof a?.enabled === 'boolean' ? a.enabled : !current;
+      map[id] = next;
+      if (next) kernel.mount(def);
+      else kernel.unmount(id);
+      save('core-plugins', map);
+      return {
+        id,
+        enabled: next,
+        corePlugins: resolveCorePluginStates(map),
+      };
+    }
+    case 'applyWorkspaceProfile': {
+      const profileId = typeof a?.profileId === 'string' ? a.profileId.trim() : '';
+      const profile = WORKSPACE_PROFILES.find((p) => p.id === profileId);
+      if (!profile) throw Error('未知的工作区预设');
+      const enabledSet = new Set(profile.enabledIds);
+      const map: Record<string, boolean> = {};
+      for (const def of CORE_PLUGINS) {
+        const enabled = enabledSet.has(def.id);
+        map[def.id] = enabled;
+        if (enabled) kernel.mount(def);
+        else kernel.unmount(def.id);
+      }
+      save('core-plugins', map);
+      return {
+        profileId: profile.id,
+        corePlugins: resolveCorePluginStates(map),
       };
     }
     case 'status':
@@ -1294,7 +1355,7 @@ async function start() {
     timers.forEach(clearTimeout);
     const closed = await Promise.allSettled([app.close(), api.close()]);
     let failed = closed.some(result => result.status === 'rejected');
-    for (const close of [() => pluginHost.close(), () => gateway.close(), () => db.close()]) {
+    for (const close of [() => kernel.disposeAll(), () => pluginHost.close(), () => gateway.close(), () => db.close()]) {
       try { await close(); } catch { failed = true; }
     }
     process.exit(failed ? 1 : 0);

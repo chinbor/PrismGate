@@ -32,6 +32,8 @@ export type AppModalsProps = {
   setErr: (v: string) => void;
   nav: readonly string[];
   glyph: readonly number[];
+  pageKeys?: readonly string[];
+  enabledPageKeys?: Set<string>;
   products: any[];
   match: (value: string) => boolean;
   tr: (value: string) => string;
