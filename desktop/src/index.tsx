@@ -25,7 +25,9 @@ import {
   subscribeSystemTheme,
   type ThemeMode,
 } from './components.js';
+import { applyCustomThemeTokens, clearCustomThemeTokens } from '../../packages/ui/src/theme.js';
 import { OverviewPage } from './pages/OverviewPage.js';
+import { DeclarativePanelView, type RegisteredPanelItem } from './pages/DeclarativePanelView.js';
 import { RoutesPage } from './pages/RoutesPage.js';
 import { PluginModelsTab } from './pages/PluginModelsTab.js';
 import { PluginAccountsTab, ProfileGuide } from './pages/PluginAccountsTab.js';
@@ -179,7 +181,9 @@ function App() {
   const [cat, setCat] = useState<any>({
       products: [],
       installed: [],
-      settings: { refresh: 10, start: 1, theme: 'dark', enableTray: true, closeToBackground: true, autoLaunch: false },
+      registeredThemes: [],
+      registeredPanels: [],
+      settings: { refresh: 10, start: 1, theme: 'dark', themeId: '', enableTray: true, closeToBackground: true, autoLaunch: false },
       official: [],
       community: [],
       topic: [],
@@ -190,6 +194,7 @@ function App() {
     [catalogLoaded, setCatalogLoaded] = useState(false),
     [marketSyncing, setMarketSyncing] = useState(false),
     [themeMode, setThemeMode] = useState<ThemeMode>(() => getStoredTheme()),
+    [activePanelId, setActivePanelId] = useState(''),
     [page, P] = useState(1),
     [services, S] = useState<any[]>([]),
     [online, O] = useState(false),
@@ -242,6 +247,15 @@ function App() {
   const ext = cat.installed.find((x: any) => x.current.id === product);
   const codeEnabled = Boolean(ext?.enabled && ext.current.codePlugin);
   const products: any[] = cat.products,
+    registeredThemes: any[] = Array.isArray(cat.registeredThemes) ? cat.registeredThemes : [],
+    registeredPanels: RegisteredPanelItem[] = Array.isArray(cat.registeredPanels)
+      ? [...cat.registeredPanels].sort((a, b) => (a.order ?? 100) - (b.order ?? 100))
+      : [],
+    activePanel = activePanelId ? registeredPanels.find((item) => item.id === activePanelId) : undefined,
+    activeThemeId = typeof cat.settings?.themeId === 'string' ? cat.settings.themeId : '',
+    activeCustomTheme = activeThemeId
+      ? registeredThemes.find((t) => t && t.id === activeThemeId && !t.builtin)
+      : undefined,
     workbench = resolveWorkbenchState(cat.corePlugins),
     p = ext?.current.codePlugin ? ext.current : products.find((x) => x.id === product),
     state = (x: any) => services.find((s) => s.id === x?.service);
@@ -276,7 +290,7 @@ function App() {
       </span>
     );
   };
-  const title = details ? ext?.current.name || p?.name : nav[page];
+  const title = activePanel ? activePanel.label : details ? ext?.current.name || p?.name : nav[page];
   const enabledExtensions = cat.installed.filter((e: any) => e.enabled && e.current);
   const activeServicesList = [...products, ...enabledExtensions.map((e: any) => e.current)];
   const totalActivePlugins = activeServicesList.length;
@@ -307,18 +321,40 @@ function App() {
   };
 
   useEffect(() => {
+    if (activeCustomTheme) {
+      const resolvedMode: ThemeMode = activeCustomTheme.mode === 'light' ? 'light' : 'dark';
+      applyTheme(resolvedMode);
+      applyCustomThemeTokens(activeCustomTheme.tokens);
+      return;
+    }
+    clearCustomThemeTokens();
     applyTheme(themeMode);
     setStoredTheme(themeMode);
     if (themeMode !== 'system') return;
     return subscribeSystemTheme((prefersDark) => applyTheme('system', document.documentElement, prefersDark));
-  }, [themeMode]);
+  }, [themeMode, activeCustomTheme]);
 
   const changeTheme = (next: ThemeMode) => {
     const normalized = normalizeThemeMode(next);
     setThemeMode(normalized);
+    clearCustomThemeTokens();
     applyTheme(normalized);
     setStoredTheme(normalized);
-    mutate('settings', { ...cat.settings, theme: normalized });
+    mutate('settings', { ...cat.settings, theme: normalized, themeId: '' });
+  };
+
+  const selectThemeId = (nextId: string) => {
+    const id = typeof nextId === 'string' ? nextId : '';
+    const custom = id ? registeredThemes.find((t) => t && t.id === id && !t.builtin) : undefined;
+    if (custom) {
+      const resolvedMode: ThemeMode = custom.mode === 'light' ? 'light' : 'dark';
+      applyTheme(resolvedMode);
+      applyCustomThemeTokens(custom.tokens);
+    } else {
+      clearCustomThemeTokens();
+      applyTheme(themeMode);
+    }
+    mutate('settings', { ...cat.settings, themeId: id });
   };
 
   const busyRef = useRef(false);
@@ -333,7 +369,8 @@ function App() {
     topic: 0,
   });
   const setPage = (n: number, id = '', detail = false) => {
-    if (n === page && id === product && detail === details && !archive) return;
+    if (!activePanelId && n === page && id === product && detail === details && !archive) return;
+    setActivePanelId('');
     P(n);
     setArchive(false);
     setOffset(0);
@@ -358,10 +395,16 @@ function App() {
     [products, workbench.enabledPageKeys],
   );
   useEffect(() => {
-    if (!details && !workbench.isPageEnabled(pages[page][0])) {
+    if (activePanelId && catalogLoaded && !registeredPanels.some((item) => item.id === activePanelId)) {
+      setActivePanelId('');
       setPage(1);
     }
-  }, [details, page, cat.corePlugins]);
+  }, [activePanelId, catalogLoaded, registeredPanels]);
+  useEffect(() => {
+    if (!activePanel && !details && !workbench.isPageEnabled(pages[page][0])) {
+      setPage(1);
+    }
+  }, [activePanel, details, page, cat.corePlugins]);
   const reload = async () => {
     const c = await api('catalog');
     setCat(c);
@@ -550,6 +593,11 @@ function App() {
   }, [online, catalogLoaded, mode, pluginsTab, cat.officialUpdatedAt, cat.topicUpdatedAt]);
   useEffect(() => {
     let live = true;
+    if (activePanel) {
+      return () => {
+        live = false;
+      };
+    }
     if (mode !== 'tasks') U(null);
     E('');
     if (!details && !workbench.isPageEnabled(mode)) {
@@ -1004,6 +1052,9 @@ function App() {
   const pack = ext?.current || p;
   const endpointUrl = cat.apiPort ? 'http://127.0.0.1:' + cat.apiPort + '/v1' : '';
   function body() {
+    if (activePanel) {
+      return <DeclarativePanelView panel={activePanel} onCopy={copyText} />;
+    }
     if (details && !target) return <Empty>插件已移除</Empty>;
     if (ext && !ext.enabled && mode !== 'about') return <Empty>扩展已停用，请在使用说明中启用。</Empty>;
     switch (mode) {
@@ -1339,6 +1390,9 @@ function App() {
             nav={nav}
             settings={cat.settings}
             themeMode={themeMode}
+            registeredThemes={registeredThemes}
+            activeThemeId={activeThemeId}
+            onSelectThemeId={selectThemeId}
             backups={backups}
             products={products}
             logService={logService}
@@ -1486,12 +1540,35 @@ function App() {
             <>
               {workspaceIndices.length > 0 && <div className="caption">工作区</div>}
               {workspaceIndices.map((i) => (
-                <NavItem key={i} active={page === i} onClick={() => setPage(i)}>
+                <NavItem key={i} active={!activePanel && page === i} onClick={() => setPage(i)}>
                   <Icon i={glyph[i]} />
                   <span>{nav[i]}</span>
                   {i === 1 && <span className="count">{products.length + cat.installed.length}</span>}
                 </NavItem>
               ))}
+              {registeredPanels.length > 0 && (
+                <>
+                  <div className="caption">扩展面板</div>
+                  {registeredPanels.map((panelItem) => (
+                    <NavItem
+                      key={panelItem.id}
+                      active={activePanel?.id === panelItem.id}
+                      onClick={() => {
+                        setActivePanelId(panelItem.id);
+                        D(false);
+                        Prod('');
+                        setArchive(false);
+                        Q('');
+                        M('');
+                        E('');
+                      }}
+                    >
+                      <Icon i={0} />
+                      <span className="truncate">{panelItem.label}</span>
+                    </NavItem>
+                  ))}
+                </>
+              )}
               {manageIndices.length > 0 && (
                 <>
                   <div className="fill" />
@@ -1499,7 +1576,7 @@ function App() {
                 </>
               )}
               {manageIndices.map((i) => (
-                <NavItem key={i} active={page === i} onClick={() => setPage(i)}>
+                <NavItem key={i} active={!activePanel && page === i} onClick={() => setPage(i)}>
                   <Icon i={glyph[i]} />
                   <span>{nav[i]}</span>
                 </NavItem>
@@ -1519,15 +1596,25 @@ function App() {
       <div className="main">
         <header>
           <span className="text-muted">
-            <Icon i={glyph[page]} size={15} />
+            <Icon i={activePanel ? 0 : glyph[page]} size={15} />
           </span>
-          <Button variant="ghost" size="sm" onClick={() => setPage(page)}>
-            {nav[page]}
-          </Button>
-          {details && (
+          {activePanel ? (
             <>
+              <span className="text-soft text-xs font-medium">扩展面板</span>
               <span className="text-muted">/</span>
-              <span className="text-ink font-medium">{title}</span>
+              <span className="text-ink font-medium truncate">{activePanel.label}</span>
+            </>
+          ) : (
+            <>
+              <Button variant="ghost" size="sm" onClick={() => setPage(page)}>
+                {nav[page]}
+              </Button>
+              {details && (
+                <>
+                  <span className="text-muted">/</span>
+                  <span className="text-ink font-medium">{title}</span>
+                </>
+              )}
             </>
           )}
           <span className="fill" />
@@ -1575,19 +1662,19 @@ function App() {
             <kbd className="kbd">Ctrl K</kbd>
           </Button>
         </header>
-        <div className="scroll" key={page + product + details}>
+        <div className="scroll" key={activePanel ? `panel:${activePanel.id}` : page + product + details}>
           <PageHeader>
-            {details && (
+            {!activePanel && details && (
               <Button variant="ghost" size="sm" onClick={() => setPage(1)}>
                 ← 返回
               </Button>
             )}
-            {details && target && logo(target)}
+            {!activePanel && details && target && logo(target)}
             <div className="fill">
               <div className="r gap-2">
-                <h1>{mode === 'plugins' ? '产品插件' : title}</h1>
-                {details && target && <Tag>{target.family}</Tag>}
-                {details && target && state(target)?.account && (
+                <h1>{!activePanel && mode === 'plugins' ? '产品插件' : title}</h1>
+                {!activePanel && details && target && <Tag>{target.family}</Tag>}
+                {!activePanel && details && target && state(target)?.account && (
                   <Badge
                     good={accountBadgeTone(state(target).account).good}
                     value={accountBadgeTone(state(target).account).text}
@@ -1595,7 +1682,7 @@ function App() {
                 )}
               </div>
             </div>
-            {mode === 'plugins' && (
+            {!activePanel && mode === 'plugins' && (
               <>
                 <Button
                   variant="ghost"
@@ -1617,7 +1704,7 @@ function App() {
                 </Button>
               </>
             )}
-            {details && (!ext || codeEnabled) && p && p.accountDriver !== 'none' && state(p) && (
+            {!activePanel && details && (!ext || codeEnabled) && p && p.accountDriver !== 'none' && state(p) && (
               <Button
                 variant={state(p)?.running ? 'default' : 'primary'}
                 onClick={() =>
@@ -1630,12 +1717,12 @@ function App() {
                 {state(p)?.running ? '停止服务' : '启动服务'}
               </Button>
             )}
-            {mode === 'accounts' && isHttpExt && (
+            {!activePanel && mode === 'accounts' && isHttpExt && (
               <Button variant={canWebLogin ? 'default' : 'primary'} disabled={!online || (ext && !ext.enabled)} onClick={() => login()}>
                 添加 API Key
               </Button>
             )}
-            {mode === 'accounts' && canWebLogin && (
+            {!activePanel && mode === 'accounts' && canWebLogin && (
               <Button variant="primary" loading={busyKey === 'quickLogin'} disabled={!online || loading} onClick={() => work(async () => {
                 showToast('请在独立窗口完成登录，账号同步成功后窗口会自动关闭');
                 await api('quickAddProfile', { product: target.id });
@@ -1643,7 +1730,7 @@ function App() {
               }, 'quickLogin')}>一键网页登录</Button>
             )}
           </PageHeader>
-          {details && (
+          {!activePanel && details && (
             <Tabs
               items={['登录账号', '模型能力', '使用说明']}
               index={tab}
@@ -1667,7 +1754,8 @@ function App() {
               </Notice>
             </div>
           )}
-          {!data &&
+          {!activePanel &&
+          !data &&
           !err &&
           ['accounts', 'models', 'keys', 'usage', 'tasks'].includes(mode) &&
           (!ext || ext.enabled) ? (

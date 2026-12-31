@@ -2,10 +2,20 @@ import React, { useEffect, useState } from 'react';
 import { Badge, Button, Panel, Select, Spinner, ThemeToggle, type ThemeMode } from '../components.js';
 import { formatAppVersion, type AppUpdateInfo } from '../modals/AppUpdateModal.js';
 
+export type RegisteredThemeItem = {
+  id: string;
+  name: string;
+  mode: 'dark' | 'light';
+  builtin?: boolean;
+  pluginId?: string;
+  tokens?: Record<string, string>;
+};
+
 export type DesktopSettings = {
   refresh: number;
   start: number;
   theme?: ThemeMode;
+  themeId?: string;
   enableTray?: boolean;
   closeToBackground?: boolean;
   autoLaunch?: boolean;
@@ -71,6 +81,9 @@ export type SettingsPageProps = {
   nav: readonly string[];
   settings: DesktopSettings;
   themeMode: ThemeMode;
+  registeredThemes?: RegisteredThemeItem[];
+  activeThemeId?: string;
+  onSelectThemeId?: (id: string) => void;
   backups: any[];
   products: any[];
   logService: string;
@@ -168,10 +181,23 @@ function SwitchRow({
   );
 }
 
+const SAFE_SWATCH_COLOR_RE = /^(#[0-9a-fA-F]{3,8}|rgba?\([^;{}()]+\)|hsla?\([^;{}()]+\))$/;
+
+function resolveThemeSwatch(item: RegisteredThemeItem): string {
+  const accent = item.tokens?.['--prism-accent'];
+  if (typeof accent === 'string' && SAFE_SWATCH_COLOR_RE.test(accent.trim())) {
+    return accent.trim();
+  }
+  return item.mode === 'light' ? '#4f5ef0' : '#7c8cff';
+}
+
 export function SettingsPage({
   nav,
   settings,
   themeMode,
+  registeredThemes = [],
+  activeThemeId = '',
+  onSelectThemeId,
   backups,
   products,
   logService,
@@ -210,6 +236,7 @@ export function SettingsPage({
   }, [showStorageSection, section]);
 
   const activeSection: SectionId = !showStorageSection && section === 'cache' ? 'general' : section;
+  const externalThemes = registeredThemes.filter((item) => item && !item.builtin);
   const enableTray = settings.enableTray !== false;
   const closeToBackground = settings.closeToBackground !== false;
   const autoLaunch = settings.autoLaunch === true;
@@ -266,6 +293,57 @@ export function SettingsPage({
                 <span className="field-label">界面主题</span>
                 <ThemeToggle value={themeMode} onChange={onChangeTheme} />
               </div>
+              {externalThemes.length > 0 && (
+                <div className="field-group">
+                  <div className="flex items-center justify-between gap-2 mb-1.5">
+                    <span className="field-label !mb-0">已安装扩展主题</span>
+                    {activeThemeId && onSelectThemeId && (
+                      <Button size="sm" variant="ghost" disabled={loading} onClick={() => onSelectThemeId('')}>
+                        恢复默认
+                      </Button>
+                    )}
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    {externalThemes.map((item) => {
+                      const active = activeThemeId === item.id;
+                      return (
+                        <button
+                          key={item.id}
+                          type="button"
+                          disabled={loading || !onSelectThemeId}
+                          aria-pressed={active}
+                          onClick={() => onSelectThemeId?.(active ? '' : item.id)}
+                          className={
+                            'text-left rounded-control border px-3 py-2.5 transition-colors duration-150 cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed ' +
+                            (active
+                              ? 'border-accent bg-accent/10 text-ink'
+                              : 'border-edge bg-base/60 text-soft hover:border-edge-strong hover:bg-hover/60 hover:text-ink')
+                          }
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="flex items-center gap-2 min-w-0">
+                              <span
+                                aria-hidden="true"
+                                className="size-3.5 rounded-full border border-edge-strong shrink-0"
+                                style={{ backgroundColor: resolveThemeSwatch(item) }}
+                              />
+                              <span className="text-[13px] font-medium text-ink truncate">{item.name}</span>
+                            </span>
+                            <span className="text-[10.5px] text-muted shrink-0">
+                              {active ? '当前使用' : item.mode === 'light' ? '浅色' : '深色'}
+                            </span>
+                          </div>
+                          {item.pluginId && (
+                            <div className="text-[11px] font-mono text-muted truncate mt-1">
+                              {item.pluginId}
+                            </div>
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
               <Select
                 label="启动默认页面"
                 aria-label="启动页面"

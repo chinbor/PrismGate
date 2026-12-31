@@ -2,6 +2,231 @@ import { createHash } from 'node:crypto';
 
 export const capabilities = ['text', 'image', 'video', 'music', 'speech', 'audio', 'web', 'build'];
 
+export const PLUGIN_KINDS = ['provider', 'theme', 'panel', 'middleware'];
+
+const THEME_TOKEN_KEY_PATTERN = /^--prism-[a-z0-9-]{1,64}$/;
+const THEME_TOKEN_UNSAFE_VALUE_PATTERN = /url\s*\(|expression\s*\(|@import|javascript:|[<>;{}\r\n]/i;
+const THEME_ID_PATTERN = /^[a-z0-9-]{2,48}$/;
+const PANEL_GROUPS = new Set(['workspace', 'manage', 'extensions']);
+const NOTICE_TONES = new Set(['info', 'warn', 'success']);
+
+export function validatePluginKind(value) {
+  if (value === undefined || value === null || value === '') return 'provider';
+  if (typeof value !== 'string' || !PLUGIN_KINDS.includes(value)) {
+    throw Error(`插件类型 pluginKind 无效，仅支持 ${PLUGIN_KINDS.join(' / ')}`);
+  }
+  return value;
+}
+
+export function validateThemeTokens(tokens) {
+  if (!tokens || typeof tokens !== 'object' || Array.isArray(tokens)) {
+    throw Error('主题 tokens 必须是非空对象');
+  }
+  const entries = Object.entries(tokens);
+  if (entries.length === 0) {
+    throw Error('主题 tokens 不能为空对象');
+  }
+  if (entries.length > 80) {
+    throw Error('主题 tokens 最多允许定义 80 个变量');
+  }
+  const out = {};
+  for (const [key, rawValue] of entries) {
+    if (!THEME_TOKEN_KEY_PATTERN.test(key)) {
+      throw Error(`主题变量名无效：${key}，仅允许 --prism-[a-z0-9-] 格式`);
+    }
+    if (typeof rawValue !== 'string' || rawValue.length > 120) {
+      throw Error(`主题变量 ${key} 的值必须为长度不超过 120 的字符串`);
+    }
+    if (THEME_TOKEN_UNSAFE_VALUE_PATTERN.test(rawValue)) {
+      throw Error(`主题变量 ${key} 包含不安全的 CSS 内容`);
+    }
+    const trimmed = rawValue.trim();
+    if (!trimmed) {
+      throw Error(`主题变量 ${key} 不能为空字符串`);
+    }
+    out[key] = trimmed;
+  }
+  return out;
+}
+
+export function validateThemeContribution(theme) {
+  if (!theme || typeof theme !== 'object' || Array.isArray(theme)) {
+    throw Error('主题插件缺少有效的 theme 声明');
+  }
+  const allowedKeys = new Set(['id', 'name', 'mode', 'tokens']);
+  if (Object.keys(theme).some((k) => !allowedKeys.has(k))) {
+    throw Error('主题声明包含未知字段');
+  }
+  if (typeof theme.id !== 'string' || !THEME_ID_PATTERN.test(theme.id)) {
+    throw Error('主题 id 格式无效，须为 2-48 位小写字母、数字或短横线');
+  }
+  const name = typeof theme.name === 'string' ? theme.name.trim() : '';
+  if (!name || name.length > 48) {
+    throw Error('主题名称须为 1-48 个字符');
+  }
+  if (theme.mode !== 'dark' && theme.mode !== 'light') {
+    throw Error('主题 mode 仅支持 dark 或 light');
+  }
+  const tokens = validateThemeTokens(theme.tokens);
+  return {
+    id: theme.id,
+    name,
+    mode: theme.mode,
+    tokens,
+  };
+}
+
+function validatePanelText(value, fieldName, maxLen) {
+  if (typeof value !== 'string') throw Error(`面板字段 ${fieldName} 必须为字符串`);
+  const trimmed = value.trim();
+  if (!trimmed || trimmed.length > maxLen) {
+    throw Error(`面板字段 ${fieldName} 长度须在 1-${maxLen} 个字符之间`);
+  }
+  return trimmed;
+}
+
+function validatePanelBlock(block, index) {
+  if (!block || typeof block !== 'object' || Array.isArray(block)) {
+    throw Error(`面板第 ${index + 1} 个块格式无效`);
+  }
+  const type = block.type;
+  if (type === 'stats') {
+    if (!Array.isArray(block.items) || block.items.length === 0 || block.items.length > 12) {
+      throw Error('stats 块的 items 须包含 1-12 项');
+    }
+    const items = block.items.map((item, i) => {
+      if (!item || typeof item !== 'object' || Array.isArray(item)) {
+        throw Error(`stats 块第 ${i + 1} 项格式无效`);
+      }
+      const out = {
+        label: validatePanelText(item.label, 'stats.items.label', 48),
+        value: validatePanelText(item.value, 'stats.items.value', 64),
+      };
+      if (item.hint !== undefined) {
+        out.hint = validatePanelText(item.hint, 'stats.items.hint', 120);
+      }
+      return out;
+    });
+    return { type: 'stats', items };
+  }
+  if (type === 'notice') {
+    const out = {
+      type: 'notice',
+      text: validatePanelText(block.text, 'notice.text', 600),
+    };
+    if (block.tone !== undefined) {
+      if (typeof block.tone !== 'string' || !NOTICE_TONES.has(block.tone)) {
+        throw Error('notice 块 tone 仅支持 info、warn 或 success');
+      }
+      out.tone = block.tone;
+    }
+    return out;
+  }
+  if (type === 'kv') {
+    if (!Array.isArray(block.items) || block.items.length === 0 || block.items.length > 32) {
+      throw Error('kv 块的 items 须包含 1-32 项');
+    }
+    const out = {
+      type: 'kv',
+      ...(block.title !== undefined ? { title: validatePanelText(block.title, 'kv.title', 64) } : {}),
+      items: block.items.map((item, i) => {
+        if (!item || typeof item !== 'object' || Array.isArray(item)) {
+          throw Error(`kv 块第 ${i + 1} 项格式无效`);
+        }
+        const entry = {
+          key: validatePanelText(item.key, 'kv.items.key', 64),
+          value: validatePanelText(item.value, 'kv.items.value', 500),
+        };
+        if (item.copyable !== undefined) {
+          if (typeof item.copyable !== 'boolean') throw Error('kv.items.copyable 必须为布尔值');
+          entry.copyable = item.copyable;
+        }
+        return entry;
+      }),
+    };
+    return out;
+  }
+  if (type === 'table') {
+    if (!Array.isArray(block.columns) || block.columns.length === 0 || block.columns.length > 10) {
+      throw Error('table 块的 columns 须包含 1-10 列');
+    }
+    const columns = block.columns.map((col, i) => validatePanelText(col, `table.columns[${i}]`, 48));
+    if (!Array.isArray(block.rows) || block.rows.length > 100) {
+      throw Error('table 块的 rows 须为数组且最多 100 行');
+    }
+    const rows = block.rows.map((row, rIdx) => {
+      if (!Array.isArray(row) || row.length > columns.length) {
+        throw Error(`table 块第 ${rIdx + 1} 行格式无效或列数超限`);
+      }
+      return row.map((cell, cIdx) => {
+        if (typeof cell !== 'string' || cell.length > 300) {
+          throw Error(`table 块第 ${rIdx + 1} 行第 ${cIdx + 1} 列内容无效或超长`);
+        }
+        return cell;
+      });
+    });
+    return {
+      type: 'table',
+      ...(block.title !== undefined ? { title: validatePanelText(block.title, 'table.title', 64) } : {}),
+      columns,
+      rows,
+    };
+  }
+  if (type === 'markdown') {
+    if (typeof block.content !== 'string' || !block.content.trim() || block.content.length > 16384) {
+      throw Error('markdown 块 content 须为非空字符串且不超过 16384 字符');
+    }
+    return { type: 'markdown', content: block.content };
+  }
+  throw Error(`不支持的面板块类型：${String(type)}`);
+}
+
+export function validatePanelSchema(schema) {
+  if (!schema || typeof schema !== 'object' || Array.isArray(schema)) {
+    throw Error('面板 schema 必须是非空对象');
+  }
+  const allowedKeys = new Set(['title', 'subtitle', 'blocks']);
+  if (Object.keys(schema).some((k) => !allowedKeys.has(k))) {
+    throw Error('面板 schema 包含未知字段');
+  }
+  if (!Array.isArray(schema.blocks) || schema.blocks.length === 0 || schema.blocks.length > 24) {
+    throw Error('面板 schema.blocks 须包含 1-24 个声明式块');
+  }
+  const out = {
+    ...(schema.title !== undefined ? { title: validatePanelText(schema.title, 'schema.title', 80) } : {}),
+    ...(schema.subtitle !== undefined ? { subtitle: validatePanelText(schema.subtitle, 'schema.subtitle', 200) } : {}),
+    blocks: schema.blocks.map((block, idx) => validatePanelBlock(block, idx)),
+  };
+  return out;
+}
+
+export function validatePanelContribution(panel) {
+  if (!panel || typeof panel !== 'object' || Array.isArray(panel)) {
+    throw Error('面板插件缺少有效的 panel 声明');
+  }
+  const allowedKeys = new Set(['label', 'group', 'order', 'schema']);
+  if (Object.keys(panel).some((k) => !allowedKeys.has(k))) {
+    throw Error('面板声明包含未知字段');
+  }
+  const label = validatePanelText(panel.label, 'panel.label', 24);
+  let group = 'extensions';
+  if (panel.group !== undefined) {
+    if (typeof panel.group !== 'string' || !PANEL_GROUPS.has(panel.group)) {
+      throw Error('面板 group 仅支持 workspace、manage 或 extensions');
+    }
+    group = panel.group;
+  }
+  let order = 100;
+  if (panel.order !== undefined) {
+    if (typeof panel.order !== 'number' || !Number.isFinite(panel.order)) {
+      throw Error('面板 order 必须为有限数字');
+    }
+    order = panel.order;
+  }
+  const schema = validatePanelSchema(panel.schema);
+  return { label, group, order, schema };
+}
+
 const RESERVED_SEG = /^(?:con|prn|aux|nul|com\d|lpt\d)(?:\..*)?$/i;
 const HOST_PATTERN = /^(?:\*\.)?[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/i;
 const CLI_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,47}$/;
