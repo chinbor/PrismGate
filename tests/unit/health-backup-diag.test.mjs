@@ -1,3 +1,4 @@
+import { useProviders } from '../protocol-fixtures.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
@@ -6,6 +7,8 @@ import { join, resolve } from 'node:path';
 import { createRequire } from 'node:module';
 
 import { pathToFileURL } from 'node:url';
+
+useProviders({ flow: { capabilities: ['image'] } });
 
 const root = resolve(import.meta.dirname, '../..');
 const desktopPkgUrl = pathToFileURL(resolve(root, 'desktop/package.json')).href;

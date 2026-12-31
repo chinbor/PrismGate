@@ -228,7 +228,8 @@ export function createCodeInstaller({
       }
       await pluginHost.unregisterExternal(id);
       if (fs.existsSync(dir)) {
-        if (!old?.current.codePlugin || !fs.lstatSync(dir).isDirectory()) throw Error('插件目录冲突');
+        const isDir = fs.lstatSync(dir).isDirectory();
+        if (!isDir || (old && !old.current?.codePlugin)) throw Error('插件目录冲突');
         fs.renameSync(dir, backup);
         moved = true;
       }

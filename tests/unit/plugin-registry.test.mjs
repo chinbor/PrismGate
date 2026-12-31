@@ -1,3 +1,4 @@
+import { useProviders } from '../protocol-fixtures.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
@@ -10,6 +11,8 @@ import { DatabaseSync } from 'node:sqlite';
 import { once } from 'node:events';
 import { setTimeout as wait } from 'node:timers/promises';
 import { bundleDigest } from '../../packages/plugin-sdk/validation.mjs';
+
+useProviders({ gemini: {}, muse: {}, colab: {} });
 
 const root = resolve(import.meta.dirname, '../..');
 const desktopDir = resolve(root, 'desktop');

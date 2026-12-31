@@ -1,3 +1,4 @@
+import { useProviders } from '../protocol-fixtures.mjs';
 import { DatabaseSync } from 'node:sqlite';
 import { mkdirSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
@@ -13,7 +14,23 @@ const desktopDir = resolve(import.meta.dirname, '../../desktop');
 const { _electron } = createRequire(resolve(desktopDir, 'package.json'))('playwright-core');
 process.chdir(desktopDir);
 import { setTimeout as wait } from 'node:timers/promises';
-test('AI Studio 登录后自动关窗、刷新账号，已登录打开网页时保留窗口', async t => {
+const providers = {
+  studio: {
+    name: 'Demo Studio', driver: 'web+api-key',
+    spec: `
+      cookieDomains: ['example.invalid'], requiredCookies: ['sid'], googleIdentity: true,
+      readAccountInfo: () => ({ tier: 'Demo Plus', modelCount: 1 }),
+      discoverModels: () => [{ id: 'chat', category: 'text' }],
+    `,
+  },
+  flow: { name: 'Flow', capabilities: ['video'] },
+  vids: { name: 'Video', capabilities: ['video'] },
+  muse: {},
+  grok: {},
+};
+useProviders(providers);
+
+test('协议插件登录后自动关窗、刷新账号，已登录打开网页时保留窗口', async t => {
   const home = mkdtempSync(join(tmpdir(), 'Gate login '));
   const app = await _electron.launch({
     args: ['.', '--user-data-dir=' + join(home, 'profile')],
@@ -29,8 +46,8 @@ test('AI Studio 登录后自动关窗、刷新账号，已登录打开网页时�
   });
   const page = await app.firstWindow();
   page.setDefaultTimeout(8000);
-  await page.getByText('AI Studio', { exact: true }).first().waitFor();
-  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].webContents.send('navigate', 'aistudio'));
+  await page.getByText('Demo Studio', { exact: true }).first().waitFor();
+  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].webContents.send('navigate', 'studio'));
   const popup = app.waitForEvent('window', { timeout: 8000 });
   await page.getByText('一键网页登录', { exact: true }).click();
   const initial = await popup;
@@ -40,12 +57,11 @@ test('AI Studio 登录后自动关窗、刷新账号，已登录打开网页时�
   await page.getByText('继续登录', { exact: true }).click();
   const login = await retry;
   await page.getByText('待登录', { exact: true }).first().waitFor();
-  // 使用 about:blank 和内存替身，不加载产品页面、不连接 Google。
+  // 使用 about:blank 和内存替身，不加载产品页面、不连接外部网站。
   await app.evaluate(({ BrowserWindow }) => {
     const wc = BrowserWindow.getAllWindows().find(w => w.webContents.getURL() === 'about:blank').webContents;
-    wc.session.cookies.get = async () => [{ name: 'SAPISID', domain: '.google.com', value: 'offline' }];
-    wc.session.fetch = async url => new Response(url.endsWith('/GetAiStudioBenefitTier') ? '[3]' : JSON.stringify([[['models/gemini-2.5-flash', null, null, null, null, null, null, ['generateContent']]]]));
-    wc.getURL = () => 'https://accounts.google.com/signin';
+    wc.session.cookies.get = async () => [{ name: 'sid', domain: '.example.invalid', value: 'offline' }];
+    wc.getURL = () => 'https://accounts.example.invalid/signin';
     wc.emit('did-finish-load');
   });
   await wait(300);
@@ -53,7 +69,7 @@ test('AI Studio 登录后自动关窗、刷新账号，已登录打开网页时�
   const closed = login.waitForEvent('close', { timeout: 8000 });
   await app.evaluate(({ BrowserWindow }) => {
     const wc = BrowserWindow.getAllWindows().find(w => w.webContents.getURL().startsWith('https://accounts.')).webContents;
-    wc.getURL = () => 'https://aistudio.google.com/prompts/new_chat';
+    wc.getURL = () => 'https://example.invalid/chat';
     const execute = wc.executeJavaScript.bind(wc);
     wc.executeJavaScript = (code, ...args) => code.includes('currentGoogleIdentity')
       ? Promise.resolve(code.endsWith(',true)') ? 'dexmo@example.invalid' : 'de•••mo@example.invalid') : execute(code, ...args);
@@ -65,7 +81,7 @@ test('AI Studio 登录后自动关窗、刷新账号，已登录打开网页时�
   await app.evaluate(({ BrowserWindow }) => {
     const create = BrowserWindow.prototype.loadURL;
     BrowserWindow.prototype.loadURL = function(url, ...args) {
-      if (url.startsWith('https://aistudio.google.com/') || url.startsWith('https://colab.research.google.com/')) {
+      if (url.startsWith('https://example.invalid/')) {
         const wc = this.webContents;
         wc.getURL = () => url;
         wc.executeJavaScript = async code => code.endsWith(',true)') ? 'dexmo@example.invalid' : 'de•••mo@example.invalid';
@@ -85,7 +101,7 @@ test('AI Studio 登录后自动关窗、刷新账号，已登录打开网页时�
   await full.waitFor();
   await page.evaluate(() => window.dispatchEvent(new Event('blur')));
   await full.waitFor({ state: 'detached' });
-  await page.getByText('订阅 Google AI Plus · 可见模型 1 个', { exact: true }).waitFor();
+  await page.getByText('订阅 Demo Plus · 可见模型 1 个', { exact: true }).waitFor();
   assert.equal(await page.getByText('刷新账号', { exact: true }).count(), 1);
   await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().find(w => w.isVisible()).setContentSize(820, 600));
   await page.getByText('添加 API Key', { exact: true }).waitFor();
@@ -130,7 +146,7 @@ test('桌面隔离、交互、关窗重连与持久化', async () => {
       403,
     );
     const call = (action, args = {}) => page.evaluate(([a, b]) => window.gate.call(a, b), [action, args]);
-    assert.equal((await call('catalog')).data.products.length, 8);
+    assert.equal((await call('catalog')).data.products.length, Object.keys(providers).length);
     const click = (t) => page.getByText(t, { exact: true }).first().click();
     await page.screenshot({ path: join(tmpdir(), 'prismgate-next-check.png') });
     for (const [width, height] of [
@@ -320,7 +336,8 @@ test('桌面隔离、交互、关窗重连与持久化', async () => {
       name: '本地演示插件',
       version: '1.0.0',
       protocolVersion: 1,
-      adapter: 'flow',
+      adapter: 'openai-http',
+      runtime: { type: 'openai-http', baseUrl: 'https://example.invalid/v1' },
       capabilities: ['video'],
     });
     writeFileSync(join(localPluginDir, 'package.json'), localPkg);
@@ -346,7 +363,8 @@ test('桌面隔离、交互、关窗重连与持久化', async () => {
       name: '本地演示插件',
       version: '1.0.1',
       protocolVersion: 1,
-      adapter: 'flow',
+      adapter: 'openai-http',
+      runtime: { type: 'openai-http', baseUrl: 'https://example.invalid/v1' },
       capabilities: ['video'],
     });
     const localPkgV2 = JSON.stringify({

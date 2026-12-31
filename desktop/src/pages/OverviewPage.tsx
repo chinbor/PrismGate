@@ -74,8 +74,8 @@ export function OverviewPage({
               online
                 ? installedCount
                   ? enabledExtensionsCount > 0
-                    ? `共 ${totalActivePlugins} 个活跃插件（${productsCount} 官方 · ${enabledExtensionsCount} 扩展）`
-                    : `共 ${totalActivePlugins} 个活跃插件（${installedCount} 个扩展已停用）`
+                    ? `共 ${totalActivePlugins} 个活跃插件（${productsCount} 官方 · ${enabledExtensionsCount} 社区）`
+                    : `共 ${totalActivePlugins} 个活跃插件（${installedCount} 个社区插件已停用）`
                   : `共 ${productsCount} 个官方插件`
                 : '等待后台连接',
             ],

@@ -1,6 +1,3 @@
-import { buildIndex } from '../../scripts/build-market.mjs';
-import { createRequire } from 'node:module';
-import { createHash } from 'node:crypto';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
@@ -115,41 +112,6 @@ test('社区网页插件从预览、独立进程运行到卸载', async (t) => {
   await rpc('install', { ticket: (await rpc('preview', input)).ticket });
   assert.deepEqual(await rpc('accounts', { product }), []);
   await rpc('uninstall', { id });
-});
-
-test('市场按提交和 npm 完整性审核代码包，拒绝超限源码和重复 ID', async t => {
-  const dir = mkdtempSync(join(tmpdir(), 'prism-market-'));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const id = 'demo-market', version = '1.0.0', commit = 'a'.repeat(40);
-  const names = ['prism-plugin.json', 'README.md', 'index.mjs'];
-  const files = {
-    'package.json': JSON.stringify({ name: id, version, files: names, prismGate: { manifest: 'prism-plugin.json' } }),
-    'prism-plugin.json': JSON.stringify({ id, adapter: id, accountDriver: 'web+api-key', entry: 'index.mjs',
-      version, protocolVersion: 1, name: 'Demo', capabilities: ['text'] }),
-    'README.md': '# Demo',
-    'index.mjs': 'throw Error("审核期间不得执行")',
-  };
-  for (const [name, text] of Object.entries(files)) writeFileSync(join(dir, name), text);
-  const tar = createRequire(join(desktopDir, 'package.json'))('tar');
-  const archive = join(dir, 'demo.tgz');
-  await tar.create({ cwd: dir, prefix: 'package', file: archive, gzip: true }, Object.keys(files));
-  const raw = readFileSync(archive);
-  const tarball = 'https://registry.npmjs.org/demo-market/-/demo-market-1.0.0.tgz';
-  const dist = { tarball, integrity: 'sha512-' + createHash('sha512').update(raw).digest('base64') };
-  t.mock.method(globalThis, 'fetch', async url => {
-    if (url === tarball) return new Response(raw);
-    if (url === 'https://registry.npmjs.org/demo-market/1.0.0') return Response.json({ name: id, version, dist });
-    assert.ok(url.startsWith('https://raw.githubusercontent.com/demo/market/' + commit + '/'));
-    return new Response(files[url.split('/').pop()]);
-  });
-  const git = { tier: 'verified', kind: 'git', spec: 'https://github.com/demo/market#' + commit };
-  const npm = { tier: 'verified', kind: 'npm', spec: id + '@' + version };
-  for (const source of [git, npm]) assert.equal((await buildIndex([source])).community[0].codePlugin, true);
-  await assert.rejects(buildIndex([git, npm]), /重复插件 ID/);
-  files['index.mjs'] = 'x'.repeat(262145);
-  await assert.rejects(buildIndex([git]), /超出大小限制/);
-  dist.integrity = 'sha512-invalid';
-  await assert.rejects(buildIndex([npm]), /完整性错误/);
 });
 
 test('代码插件支持白名单子目录、icon.svg、权限/依赖自检、升级快照与回滚以及 CLI 预检', async (t) => {

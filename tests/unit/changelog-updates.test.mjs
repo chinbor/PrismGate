@@ -1,3 +1,4 @@
+import { useProviders } from '../protocol-fixtures.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { fork } from 'node:child_process';
@@ -9,6 +10,8 @@ import { createRequire } from 'node:module';
 import { join, resolve } from 'node:path';
 import { setTimeout as wait } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
+
+const fixtureRoot = useProviders({ colab: {} });
 
 const root = resolve(import.meta.dirname, '../..');
 const desktopPkgUrl = pathToFileURL(resolve(root, 'desktop/package.json')).href;
@@ -727,9 +730,9 @@ test('旧社区 colab 记录在升级为官方内置插件后平滑接管且保�
   assert.equal(body.error, undefined);
   const catalog = body.data;
   const expectedColabVersion = JSON.parse(
-    readFileSync(resolve(import.meta.dirname, '../../plugins/colab/prism-plugin.json'), 'utf8'),
+    readFileSync(resolve(fixtureRoot, 'colab/prism-plugin.json'), 'utf8'),
   ).version;
-  assert.equal(catalog.products.length, 8);
+  assert.equal(catalog.products.length, 1);
   assert.ok(catalog.products.some((p) => p.id === 'colab' && p.version === expectedColabVersion));
   assert.equal(
     catalog.installed.some((item) => item?.current?.id === 'colab'),

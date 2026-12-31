@@ -1,9 +1,10 @@
+import type { DatabaseSync } from 'node:sqlite';
 import fs from 'node:fs';
 import { capabilities as allowedCapabilities, codeFiles, isCodeManifest, safeFile, readBundle, safeSvgDataUrl, safeIconDataUrl, validatePermissions, validatePrerequisites } from './code-bundle.js';
 // @ts-expect-error ESM single-source validation module without a sibling .d.mts declaration
 import * as sdkValidation from '../../plugin-sdk/validation.mjs';
 import { diffPermissions, extractChangelogRange, fetchGitHubCompareSummary } from './changelog.js';
-import { extractGitHubRepo, samePluginSource, SOURCE_CONFLICT_REPO_ERROR } from './code-install.js';
+import { createCodeInstaller, extractGitHubRepo, samePluginSource, SOURCE_CONFLICT_REPO_ERROR } from './code-install.js';
 import { isOfficialOverridePackage } from './plugin-registry.js';
 import { fetchSignedRegistry } from './registry-client.js';
 import { getAppVersion } from './app-updater.js';
@@ -13,13 +14,13 @@ import { list } from 'tar';
 import { gunzipSync } from 'node:zlib';
 
 const root = path.resolve(__dirname, '..');
-const pluginsRoot = process.env.PRISMGATE_PLUGINS_DIR
-  ? path.resolve(process.env.PRISMGATE_PLUGINS_DIR)
-  : path.resolve(root, '../plugins');
 const preinstallPath = path.resolve(root, '../config/preinstalled.json');
 const preinstalled: string[] = fs.existsSync(preinstallPath)
   ? JSON.parse(fs.readFileSync(preinstallPath, 'utf8'))
   : [];
+const pluginsRoot = process.env.PRISMGATE_PLUGINS_DIR
+  ? path.resolve(process.env.PRISMGATE_PLUGINS_DIR)
+  : path.resolve(root, '../plugins');
 
 function readOptionalText(dir: string, names: string[], max = 262144): string | undefined {
   for (const name of names) {
@@ -131,6 +132,7 @@ function discoverBuiltinIds(): string[] {
       (d) =>
         d.isDirectory() &&
         !d.name.startsWith('_') &&
+        !d.name.startsWith('core-') &&
         fs.existsSync(path.join(dir, d.name, 'prism-plugin.json')),
     )
     .map((d) => d.name);
@@ -274,7 +276,8 @@ function parse(p: any, builtin = false) {
   const permissions = validatePermissions(m.permissions);
   const prerequisites = validatePrerequisites(m.prerequisites);
   const isHttpRuntime = !builtin && m.adapter === 'openai-http';
-  check(isCodePlugin || isHttpRuntime || (ids.includes(m.adapter) && preinstalled.includes(m.adapter)), '不支持的产品适配器');
+  // 本地目录自行声明入口，外部声明式别名仍只允许引用已登记的适配器。
+  check(isCodePlugin || isHttpRuntime || (ids.includes(m.adapter) && (builtin || preinstalled.includes(m.adapter))), '不支持的产品适配器');
   if (builtin) {
     check(m.id === m.adapter, '内置产品不可覆盖');
   } else if (ids.includes(m.id)) {
@@ -389,7 +392,6 @@ export const products: any[] = [];
 for (const id of ids) {
   try {
     const m = inspectProvider(path.join(pluginsRoot, id));
-    check(m.adapter === 'node-stdio' || preinstalled.includes(id), '未登记的预装入口');
     check(m.id === id, '插件标识与目录不一致');
     products.push(m);
   } catch (error) {
@@ -915,17 +917,96 @@ function normalizeSignedCommunityEntry(x: any) {
   };
 }
 
+async function fetchOfficialRegistry() {
+  const reg = await fetchSignedRegistry({ requireSignature: true });
+  if (!reg?.verified) return [];
+  return reg.official
+    .map((x) => normalizeSignedOfficialEntry(x, true))
+    .filter((item): item is NonNullable<typeof item> => item !== null)
+    .sort((a, b) => a.id.localeCompare(b.id));
+}
+
+type MigrationOptions = {
+  home: string;
+  db: DatabaseSync;
+  pluginHost: Parameters<typeof createCodeInstaller>[0]['pluginHost'];
+  serialize?: (install: () => Promise<void>) => Promise<void>;
+};
+
+export async function migrateLegacyOfficialPlugins({
+  home, db, pluginHost, serialize = (install) => install(),
+}: MigrationOptions) {
+  const candidates = new Set<string>();
+  const add = (id: unknown) => {
+    if (typeof id === 'string' && /^[a-z][a-z0-9-]{1,62}$/.test(id) && !id.startsWith('core-')) candidates.add(id);
+  };
+  const rows = db.prepare("SELECT id,value FROM config WHERE id GLOB 'ext-accounts/*' OR id GLOB 'plugin/*/ext-accounts/*'");
+  for (const row of rows.iterate()) {
+    const match = /^(?:plugin\/([^/]+)\/)?ext-accounts\/([^/]+)$/.exec(String(row.id));
+    if (!match || (match[1] && match[1] !== match[2])) continue;
+    try {
+      const accounts = JSON.parse(String(row.value));
+      if (Array.isArray(accounts) && accounts.length) add(match[2]);
+    } catch { /* 跳过损坏的记录，保留原始内容 */ }
+  }
+  try {
+    const profiles = JSON.parse(fs.readFileSync(path.join(home, 'web-profiles.json'), 'utf8'));
+    if (Array.isArray(profiles)) for (const profile of profiles) add(profile?.product);
+  } catch { /* 没有可读的网页账号时仍迁移 SQLite 账号 */ }
+
+  const readInstalled = () => JSON.parse(String(db.prepare("SELECT value FROM config WHERE id='plugins'").get()?.value || '{}'));
+  const missing = (id: string, installed: Record<string, unknown>) => {
+    if (Object.hasOwn(installed, id) || pluginHost.has(id)) return false;
+    if (fs.existsSync(path.join(pluginsRoot, id, 'prism-plugin.json'))) return false;
+    const dir = path.join(home, 'installed-plugins', id);
+    // 空目录（测试/占位）不触发网络迁移；已有旧版清单但未登记在 config.plugins 的残留目录（如旧热覆盖）仍走官方签名迁移转正。
+    return !fs.existsSync(dir) || fs.existsSync(path.join(dir, 'prism-plugin.json'));
+  };
+  if (!candidates.size) return;
+  const installed = readInstalled();
+  const pending = [...candidates].filter((id) => missing(id, installed));
+  if (!pending.length) return;
+
+  // 自动执行仅信任签名目录，不使用手动浏览市场时的未签名回退来源。
+  const entries = await fetchOfficialRegistry();
+  if (!entries.length) return;
+  const { installCode } = createCodeInstaller({
+    home, pluginHost, products,
+    // 常规升级会清理账号模型缓存。迁移只写插件状态。
+    saveCodeVersion: (_, state) => {
+      db.prepare("INSERT OR REPLACE INTO config(id,value) VALUES('plugins',?)").run(JSON.stringify(state));
+    },
+  });
+  for (const id of pending) {
+    const entry = entries.find((x) => x.id === id && x.tier === 'official' && x.verifiedSignature === true);
+    if (!entry || entry.security?.level === 'block') continue;
+    try {
+      let spec = entry.spec;
+      if (entry.kind === 'git' && entry.commit) {
+        if (!/^[a-f0-9]{40}$/.test(entry.commit)) continue;
+        const repo = gitPattern.exec(spec);
+        if (repo) spec = 'https://github.com/' + repo[1] + '#' + entry.commit;
+      }
+      const { bundleFiles, ...item } = await preview({ kind: entry.kind, spec });
+      if (item.id !== id || item.packageName !== '@prismgate/plugin-' + id || !item.codePlugin ||
+          item.hostCompatible === false || item.securityReport?.level === 'block' ||
+          (entry.commit && entry.commit !== item.commit) || (entry.version && entry.version !== item.version)) continue;
+      await serialize(async () => {
+        const latest = readInstalled();
+        if (!missing(id, latest)) return;
+        await installCode({ ...item, verifiedInMarket: true }, bundleFiles, latest);
+      });
+    } catch {
+      console.warn('旧版官方插件迁移失败，将在下次启动时重试', id);
+    }
+  }
+}
+
 export async function discover(kind: string) {
   if (kind === 'official') {
     if (!process.env.PRISMGATE_MARKET_URL) {
-      const reg = await fetchSignedRegistry();
-      if (reg && reg.official.length > 0) {
-        const normalized = reg.official
-          .map((x) => normalizeSignedOfficialEntry(x, reg.verified))
-          .filter((item): item is NonNullable<typeof item> => item !== null)
-          .sort((a, b) => a.id.localeCompare(b.id));
-        if (normalized.length > 0) return normalized;
-      }
+      const entries = await fetchOfficialRegistry();
+      if (entries.length) return entries;
     }
     try {
       const live = await discoverOfficialFromGitHub();

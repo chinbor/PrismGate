@@ -1,3 +1,4 @@
+import { writeProvider } from '../../tests/protocol-fixtures.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
@@ -97,9 +98,8 @@ test('仓库外打包、离线安装、独立线程和 HTTP 路由', async (t) =
   assert.throws(() => run(project, 'check.mjs'));
 });
 
-test('内置官方 npm 包可在仓库外离线加载，独立管理并移除账号', async (t) => {
-  const root = join(import.meta.dirname, '../..');
-  const ids = JSON.parse(readFileSync(join(root, 'config/preinstalled.json'), 'utf8'));
+test('SDK 协议包在仓库外离线加载并隔离账号', async (t) => {
+  const ids = ['alpha', 'beta'];
   const dir = mkdtempSync(join(tmpdir(), 'Gate 独立包 '));
   t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 4 }));
   const npm = (...args) =>
@@ -110,7 +110,7 @@ test('内置官方 npm 包可在仓库外离线加载，独立管理并移除账
     );
   writeFileSync(join(dir, 'package.json'), '{"private":true,"type":"module"}');
   const packed = JSON.parse(
-    npm('pack', '--json', import.meta.dirname, ...ids.map((id) => join(root, 'plugins', id))),
+    npm('pack', '--json', import.meta.dirname, ...ids.map((id) => writeProvider(dir, id, { driver: 'web+api-key' }))),
   );
   assert.equal(packed.length, ids.length + 1);
   for (const pkg of packed) {
@@ -131,6 +131,7 @@ test('内置官方 npm 包可在仓库外离线加载，独立管理并移除账
     import { readFileSync } from 'node:fs';
     import assert from 'node:assert/strict';
     const store = new Map();
+    const active = [];
     for (const id of process.argv.slice(2)) {
       const name = '@prismgate/plugin-' + id;
       const plugin = instantiate((await import(name)).default);
@@ -139,19 +140,20 @@ test('内置官方 npm 包可在仓库外离线加载，独立管理并移除账
       const readme = readFileSync('node_modules/' + name + '/README.md', 'utf8');
       assert.ok(readme.trim().length > 20, id + ' 缺少随包 README.md');
       assert.ok(manifest.summary || manifest.usage?.summary, id + ' 缺少插件简介');
-      const ctx = {manifest, store: {read: k => store.get(id + '/' + k), save: (k,v) => store.set(id + '/' + k,v)}};
+      const ctx = {manifest, store: {read: k => store.get(k), save: (k,v) => store.set(k,v)}};
       assert.equal((await plugin.status(ctx)).running, false);
-      const login = () => plugin.accounts(ctx, 'login', {label:'one', apiKey:'demo', baseUrl:'https://example.invalid/v1'});
-      if (manifest.accountDriver === 'web') {
-        await assert.rejects(login, /仅支持网页登录/);
-        const cookies = ['SAPISID', '__Secure-1PSID', 'sso', 'hatch_sess'].map(name => ({name,value:'offline'}));
-        cookies.push({name:'sb-demo-auth-token',value:JSON.stringify({access_token:'offline'})});
-        await plugin.syncWebAccount(ctx, {profileId:'one', cookies});
-      } else await login();
-      const [one] = await plugin.accounts(ctx, 'accounts');
-      assert.equal(one.apiKey, undefined);
+      const login = () => plugin.accounts(ctx, 'login', {label:id, apiKey:'demo', baseUrl:'https://example.invalid/v1'});
+      await login();
+      const accounts = await plugin.accounts(ctx, 'accounts');
+      assert.equal(accounts.length, 1);
+      assert.equal(accounts[0].label, id);
+      assert.equal(accounts[0].apiKey, undefined);
       assert.equal((await plugin.status(ctx)).running, true);
-      await plugin.accounts(ctx, 'removeAccount', {id:one.id});
+      active.push({ plugin, ctx, account: accounts[0] });
+    }
+    for (const { plugin, ctx, account } of active) {
+      assert.equal((await plugin.accounts(ctx, 'accounts'))[0].id, account.id);
+      await plugin.accounts(ctx, 'removeAccount', {id:account.id});
       assert.equal((await plugin.status(ctx)).running, false);
     }
   `,

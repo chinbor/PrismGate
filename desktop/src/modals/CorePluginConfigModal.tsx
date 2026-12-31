@@ -63,10 +63,32 @@ export function CorePluginConfigModal({
   const [draft, setDraft] = useState<Record<string, any>>(() =>
     buildInitialValues(schema, plugin?.config),
   );
+  const [renderedPlugin, setRenderedPlugin] = useState(plugin);
+  const [visible, setVisible] = useState(false);
+
+  useEffect(() => {
+    if (plugin) {
+      setRenderedPlugin(plugin);
+      const raf = requestAnimationFrame(() => setVisible(true));
+      return () => cancelAnimationFrame(raf);
+    }
+    setVisible(false);
+    const timer = setTimeout(() => setRenderedPlugin(null), 220);
+    return () => clearTimeout(timer);
+  }, [plugin]);
 
   useEffect(() => {
     setDraft(buildInitialValues(schema, plugin?.config));
   }, [plugin?.id, plugin?.config, schema]);
+
+  useEffect(() => {
+    if (!plugin) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !loading) onClose();
+    };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, [plugin, loading, onClose]);
 
   const validation = useMemo(() => {
     const errors: Record<string, string> = {};
@@ -106,7 +128,8 @@ export function CorePluginConfigModal({
     };
   }, [schema, draft]);
 
-  if (!plugin) return null;
+  const activePlugin = plugin || renderedPlugin;
+  if (!activePlugin) return null;
 
   const handleResetDefaults = () => {
     setDraft(buildDefaultValues(schema));
@@ -114,33 +137,63 @@ export function CorePluginConfigModal({
 
   const handleSubmit = () => {
     if (loading || validation.hasError) return;
-    onSave(plugin.id, validation.parsed);
+    onSave(activePlugin.id, validation.parsed);
   };
 
   return (
-    <div className="min-w-0 space-y-3.5">
-      {/* 头部元信息 */}
-      <div className="rounded-panel border border-edge bg-raised/60 p-3.5 space-y-1.5">
-        <div className="flex flex-wrap items-center justify-between gap-2">
+    <div
+      className={
+        'fixed top-[46px] inset-x-0 bottom-0 z-50 flex justify-end transition-opacity duration-200 ease-out ' +
+        (visible ? 'bg-black/45 backdrop-blur-[2px] opacity-100' : 'bg-black/0 opacity-0 pointer-events-none')
+      }
+      role="presentation"
+      onClick={(e) => {
+        if (e.target === e.currentTarget && !loading) onClose();
+      }}
+    >
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label={`配置 · ${activePlugin.name}`}
+        className={
+          'w-[min(420px,calc(100vw-24px))] h-full bg-surface border-l border-t border-edge shadow-2xl flex flex-col min-w-0 transition-transform duration-220 ease-[cubic-bezier(0.16,1,0.3,1)] ' +
+          (visible ? 'translate-x-0' : 'translate-x-full')
+        }
+      >
+        {/* 顶部标题栏：位于 46px 窗口栏下方，与原生窗口控件完全分层隔离 */}
+        <div className="px-5 py-3.5 border-b border-edge flex items-center justify-between gap-2 shrink-0">
           <div className="min-w-0">
-            <div className="text-[14px] font-semibold text-ink truncate">{plugin.name}</div>
-            <div className="text-[11px] font-mono text-muted truncate">{plugin.id}</div>
+            <div className="text-[15px] font-semibold text-ink truncate">{activePlugin.name}</div>
+            <div className="text-[11px] font-mono text-muted truncate">{activePlugin.id}</div>
           </div>
-          <Badge
-            value={plugin.enabled ? '已启用' : '已停用'}
-            tone={plugin.enabled ? 'success' : 'neutral'}
-          />
+          <div className="flex items-center gap-2 shrink-0">
+            <Badge
+              value={activePlugin.enabled ? '已启用' : '已停用'}
+              tone={activePlugin.enabled ? 'success' : 'neutral'}
+            />
+            <button
+              type="button"
+              aria-label="关闭配置抽屉"
+              disabled={loading}
+              onClick={onClose}
+              className="inline-flex size-7 items-center justify-center rounded-md text-muted hover:text-ink hover:bg-raised transition-colors cursor-pointer"
+            >
+              ✕
+            </button>
+          </div>
         </div>
-        {plugin.description && (
-          <p className="m-0 text-xs text-soft leading-relaxed">{plugin.description}</p>
-        )}
-      </div>
+
+        {/* 滚动主体区 */}
+        <div className="flex-1 overflow-y-auto px-5 py-4 min-w-0 space-y-3.5">
+          {activePlugin.description && (
+            <p className="m-0 text-xs text-soft leading-relaxed">{activePlugin.description}</p>
+          )}
 
       {/* 停用影响说明 */}
-      {plugin.disableImpact && (
+      {activePlugin.disableImpact && (
         <Notice className="my-0">
           <span className="font-medium text-warning">停用影响：</span>
-          <span>{plugin.disableImpact}</span>
+          <span>{activePlugin.disableImpact}</span>
         </Notice>
       )}
 
@@ -153,7 +206,7 @@ export function CorePluginConfigModal({
         <div className="divide-y divide-edge rounded-panel border border-edge bg-raised/35 overflow-hidden">
           {schema.map((field) => {
             const fieldError = validation.errors[field.key];
-            const inputId = `core-plugin-cfg-${plugin.id}-${field.key}`;
+            const inputId = `core-plugin-cfg-${activePlugin.id}-${field.key}`;
 
             if (field.type === 'boolean') {
               const checked = Boolean(draft[field.key]);
@@ -246,30 +299,33 @@ export function CorePluginConfigModal({
         </div>
       )}
 
-      {/* 底部操作栏 */}
-      <div className="dialog-footer flex-wrap">
-        {schema.length > 0 && (
-          <Button
-            variant="ghost"
-            size="sm"
-            disabled={loading}
-            className="mr-auto"
-            onClick={handleResetDefaults}
-          >
-            恢复默认
+        </div>
+
+        {/* 底部吸底操作栏 */}
+        <div className="px-5 py-3.5 border-t border-edge bg-surface flex items-center justify-end gap-2 shrink-0 flex-wrap">
+          {schema.length > 0 && (
+            <Button
+              variant="ghost"
+              size="sm"
+              disabled={loading}
+              className="mr-auto"
+              onClick={handleResetDefaults}
+            >
+              恢复默认
+            </Button>
+          )}
+          <Button variant="ghost" disabled={loading} onClick={onClose}>
+            取消
           </Button>
-        )}
-        <Button variant="ghost" disabled={loading} onClick={onClose}>
-          取消
-        </Button>
-        <Button
-          variant="primary"
-          loading={loading}
-          disabled={loading || validation.hasError || schema.length === 0}
-          onClick={handleSubmit}
-        >
-          保存配置
-        </Button>
+          <Button
+            variant="primary"
+            loading={loading}
+            disabled={loading || validation.hasError || schema.length === 0}
+            onClick={handleSubmit}
+          >
+            保存配置
+          </Button>
+        </div>
       </div>
     </div>
   );

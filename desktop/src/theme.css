@@ -28,6 +28,11 @@
   }
   .main > header {
     padding-right: 146px;
+    @apply whitespace-nowrap overflow-hidden;
+  }
+  .main > header .theme-switch,
+  .main > header .theme-switch button {
+    @apply whitespace-nowrap shrink-0;
   }
   .app > aside {
     transition: width 160ms ease, padding 160ms ease, opacity 140ms ease;
@@ -43,13 +48,23 @@
     pointer-events: none;
   }
 
+  @media (max-width: 1024px) {
+    .main > header {
+      @apply gap-1.5 pl-3;
+      padding-right: 142px;
+    }
+    .main > header .theme-switch button {
+      @apply px-2;
+    }
+  }
+
   @media (max-width: 900px) {
     .app > aside {
       @apply w-40 px-2;
     }
     .main > header {
-      @apply gap-1 pl-3 whitespace-nowrap;
-      padding-right: 142px;
+      @apply gap-1 pl-2.5;
+      padding-right: 140px;
     }
     .main > header > span.text-ink {
       @apply truncate;

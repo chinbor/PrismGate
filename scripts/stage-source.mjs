@@ -1,10 +1,11 @@
 // 从明确列出的文件生成独立源码树，不遍历临时产物、安装目录或账号数据。
 import { copyFileSync, existsSync, mkdirSync, lstatSync, readFileSync, realpathSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
-import plugins from '../config/preinstalled.json' with { type: 'json' };
 
 if (!process.argv[2]) throw Error('请提供尚不存在的源码输出目录');
 const root = realpathSync(resolve(import.meta.dirname, '..'));
+const preinstallPath = join(root, 'config/preinstalled.json');
+const plugins = existsSync(preinstallPath) ? JSON.parse(readFileSync(preinstallPath, 'utf8')) : [];
 const dest = resolve(process.argv[2]);
 mkdirSync(dest);
 function include(dir, names) {
@@ -19,8 +20,13 @@ function include(dir, names) {
 include('', 'package.json README.md LICENSE THIRD_PARTY_NOTICES.md AGENTS.md CONTRIBUTING.md CHANGELOG.md biome.json');
 include('docs', 'architecture.md inventory.md plugin-development.md');
 include('assets', 'logo.png logo.svg logo.ico');
-include('scripts', 'stage-source.mjs plugin-dev.mjs generate-inventory.mjs build-market.mjs sync-official-plugins.mjs fetch-official-plugins.mjs');
-include('config', 'preinstalled.json plugin-market.json market-submissions.json');
+include('scripts', 'stage-source.mjs plugin-dev.mjs generate-inventory.mjs');
+for (const name of ['build-market.mjs', 'sync-official-plugins.mjs', 'fetch-official-plugins.mjs']) {
+  if (existsSync(join(root, 'scripts', name))) include('scripts', name);
+}
+for (const name of ['preinstalled.json', 'plugin-market.json', 'market-submissions.json']) {
+  if (existsSync(join(root, 'config', name))) include('config', name);
+}
 include('packages/gateway', 'package.json README.md');
 include(
   'packages/gateway/src',
@@ -51,7 +57,7 @@ include(
 );
 include(
   'tests/unit',
-  'account-benefits.test.mjs account-scheduler.test.mjs app-updater.test.mjs changelog-updates.test.mjs community-web.test.mjs core-plugins.test.mjs dev-dx.test.mjs dev-plugins.test.mjs extension-kinds.test.mjs flow-colab.test.mjs health-backup-diag.test.mjs media-preview.test.mjs plugin-engine-v3.test.mjs plugin-install-modes.test.mjs plugin-platform-v2.test.mjs plugin-registry.test.mjs plugin-sdk.test.mjs plugins-protocol.test.mjs prerequisite-manager.test.mjs storage-manager.test.mjs storage-rpc.test.mjs ui-theme.test.mjs',
+  'account-benefits.test.mjs account-scheduler.test.mjs app-updater.test.mjs changelog-updates.test.mjs community-web.test.mjs core-plugins.test.mjs dev-dx.test.mjs dev-plugins.test.mjs extension-kinds.test.mjs flow-colab.test.mjs health-backup-diag.test.mjs media-preview.test.mjs migration-zero-loss.test.mjs plugin-engine-v3.test.mjs plugin-install-modes.test.mjs plugin-platform-v2.test.mjs plugin-registry.test.mjs plugin-sdk.test.mjs plugins-protocol.test.mjs prerequisite-manager.test.mjs storage-manager.test.mjs storage-rpc.test.mjs ui-theme.test.mjs',
 );
 include(
   'tests/integration',
@@ -78,6 +84,7 @@ const SAFE_PLUGIN_FILE = /^[A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)*$/;
 for (const id of plugins) {
   if (!/^[a-z][a-z0-9-]*$/.test(id)) throw Error('无效插件 ID');
   const pkgPath = join(root, 'plugins', id, 'package.json');
+  if (!existsSync(pkgPath)) continue;
   const pkg = JSON.parse(readFileSync(pkgPath, 'utf8'));
   const declared = Array.isArray(pkg.files) && pkg.files.length
     ? pkg.files

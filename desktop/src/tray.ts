@@ -34,7 +34,11 @@ export function installTray(
       const [{ data: catalog }, { data: status }] = await Promise.all([call('catalog'), call('status')]);
       if (quitting || !tray) return;
       address = catalog?.apiPort ? 'http://127.0.0.1:' + catalog.apiPort + '/v1' : '';
-      const total = Array.isArray(catalog?.products) ? catalog.products.length : 0;
+      const builtinCount = Array.isArray(catalog?.products) ? catalog.products.length : 0;
+      const installedCount = Array.isArray(catalog?.installed)
+        ? catalog.installed.filter((item: any) => item?.enabled !== false).length
+        : 0;
+      const total = builtinCount + installedCount;
       const online = Array.isArray(status) ? status.filter((s: any) => s.running).length : 0;
       summary = total ? `PrismGate · ${online}/${total} 个产品在线` : 'PrismGate · 本机网关';
       tray.setToolTip(summary);

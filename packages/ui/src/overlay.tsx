@@ -27,15 +27,18 @@ export function Modal({
       ref={dialog}
       aria-labelledby="modalTitle"
       onCancel={close}
+      onClick={(e) => {
+        if (e.target === dialog.current) close();
+      }}
       className={size === 'lg' ? 'dialog dialog-lg' : 'dialog'}
     >
-      <div className="flex items-center justify-between gap-3 mb-4 pb-3 border-b border-edge">
-        <h2 id="modalTitle">{title}</h2>
+      <div className="flex items-center justify-between gap-3 px-5 py-3.5 border-b border-edge shrink-0">
+        <h2 id="modalTitle" className="truncate">{title}</h2>
         <Button variant="ghost" size="sm" onClick={close}>
           关闭
         </Button>
       </div>
-      {children}
+      <div className="flex-1 min-h-0 overflow-y-auto px-5 py-4">{children}</div>
     </dialog>
   );
 }

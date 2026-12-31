@@ -424,8 +424,19 @@ export function PluginsPage({
     );
   };
 
-  const visibleOfficial = products.filter(matchesOfficial);
-  const visibleExtensions = installed.filter(matchesExtension);
+  const isOfficialInstalled = (entry: any) =>
+    entry?.tier === 'official' ||
+    entry?.current?.tier === 'official' ||
+    /^@prismgate\/plugin-/.test(String(entry?.current?.packageName || ''));
+
+  const officialFromInstalled = installed
+    .filter(isOfficialInstalled)
+    .map((entry: any) => entry.current)
+    .filter((c: any) => c && !products.some((p) => p.id === c.id));
+  const communityInstalled = installed.filter((entry: any) => !isOfficialInstalled(entry));
+
+  const visibleOfficial = [...products, ...officialFromInstalled].filter(matchesOfficial);
+  const visibleExtensions = communityInstalled.filter(matchesExtension);
   const isFiltering = Boolean(qLower || capFilter || filterAttention);
 
   const renderCapabilities = (caps: string[] = []) =>
@@ -709,7 +720,7 @@ export function PluginsPage({
           </section>
         )}
 
-        {!isFiltering && installed.length === 0 && visibleOfficial.length > 0 && (
+        {!isFiltering && communityInstalled.length === 0 && visibleOfficial.length > 0 && (
           <div className="px-gutter py-3 text-xs text-muted flex items-center justify-between gap-2">
             <span>尚未安装社区插件</span>
             <button

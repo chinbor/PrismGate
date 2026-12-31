@@ -285,7 +285,11 @@ export function ThemeToggle({
   compact?: boolean;
   className?: string;
 }) {
-  const items = compact ? THEME_OPTIONS.filter((o) => o.value !== 'system') : THEME_OPTIONS;
+  const items = compact
+    ? (['system', 'dark', 'light'] as ThemeMode[])
+        .map((m) => THEME_OPTIONS.find((o) => o.value === m))
+        .filter((o): o is (typeof THEME_OPTIONS)[number] => Boolean(o))
+    : THEME_OPTIONS;
   return (
     <div className={cn('theme-switch', className)} role="group" aria-label="界面主题切换">
       {items.map((opt) => (
@@ -298,7 +302,9 @@ export function ThemeToggle({
         >
           {opt.value === 'light' && <Icon i={18} size={12} />}
           {opt.value === 'dark' && <Icon i={19} size={12} />}
-          <span>{compact ? (opt.value === 'dark' ? '深色' : '浅色') : opt.label}</span>
+          <span>
+            {compact ? (opt.value === 'system' ? '系统' : opt.value === 'dark' ? '深色' : '浅色') : opt.label}
+          </span>
         </button>
       ))}
     </div>

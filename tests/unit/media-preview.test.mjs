@@ -1,3 +1,4 @@
+import { useProviders } from '../protocol-fixtures.mjs';
 import assert from 'node:assert/strict';
 import { EventEmitter, once } from 'node:events';
 import { createServer } from 'node:http';
@@ -10,6 +11,8 @@ import { setTimeout as wait } from 'node:timers/promises';
 import { Readable } from 'node:stream';
 import test from 'node:test';
 import { fetchMediaPreview, sessionCookies } from '../../packages/gateway/src/media-preview.ts';
+
+useProviders({ vids: { capabilities: ['video'] } });
 
 const url = 'https://media.example/sample.png';
 const denied = { error: '媒体地址不可访问或下载失败' };

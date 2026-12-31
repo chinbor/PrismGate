@@ -61,13 +61,13 @@ async function api(action: string, args: any = {}) {
 const pages = [
   ['overview', '概览', 16],
   ['plugins', '插件', 0],
-  ['route', '路由策略', 4],
+  ['route', '路由策略', 21],
   ['tasks', '任务与作品', 2],
   ['usage', '用量统计', 14],
   ['keys', 'API 接入', 15],
   ['settings', '设置', 3],
-  ['playground', '演练场', 6],
-  ['mcp', 'MCP 服务', 15],
+  ['playground', '演练场', 20],
+  ['mcp', 'MCP 服务', 22],
 ] as const;
 const pageKeys = pages.map((x) => x[0]);
 const nav = pages.map((x) => x[1]);
@@ -1090,15 +1090,25 @@ function App() {
     if (details && !target) return <Empty>插件已移除</Empty>;
     if (ext && !ext.enabled && mode !== 'about') return <Empty>扩展已停用，请在使用说明中启用。</Empty>;
     switch (mode) {
-      case 'overview':
+      case 'overview': {
+        const isOfficialExt = (entry: any) =>
+          entry?.tier === 'official' ||
+          entry?.current?.tier === 'official' ||
+          /^@prismgate\/plugin-/.test(String(entry?.current?.packageName || ''));
+        const enabledOfficialCount =
+          products.length +
+          enabledExtensions.filter((e: any) => isOfficialExt(e) && !products.some((p) => p.id === e?.current?.id))
+            .length;
+        const communityTotalCount = (cat.installed || []).filter((e: any) => !isOfficialExt(e)).length;
+        const enabledCommunityCount = enabledExtensions.filter((e: any) => !isOfficialExt(e)).length;
         return (
           <OverviewPage
             online={online}
             runningCount={runningCount}
             totalActivePlugins={totalActivePlugins}
-            productsCount={products.length}
-            installedCount={cat.installed.length}
-            enabledExtensionsCount={enabledExtensions.length}
+            productsCount={enabledOfficialCount}
+            installedCount={communityTotalCount}
+            enabledExtensionsCount={enabledCommunityCount}
             totalReadyAccounts={totalReadyAccounts}
             totalAccounts={totalAccounts}
             warnProductsCount={warnProductsCount}
@@ -1115,6 +1125,7 @@ function App() {
             onCopyEndpoint={() => copyText(endpointUrl, '接口地址已复制')}
           />
         );
+      }
       case 'plugins':
         return (
           <PluginsPage
@@ -1733,18 +1744,31 @@ function App() {
       <div className="main">
         <header>
           {sidebarCollapsed && (
-            <button
-              type="button"
-              title="展开侧边栏"
-              aria-label="展开侧边栏"
-              onClick={() => setSidebarCollapsed(false)}
-              className="inline-flex size-7 items-center justify-center rounded-[7px] text-muted hover:text-ink hover:bg-raised/80 transition-colors cursor-pointer shrink-0 mr-1"
-            >
-              <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
-                <rect x="2" y="2.5" width="12" height="11" rx="2" />
-                <line x1="6" y1="2.5" x2="6" y2="13.5" />
-              </svg>
-            </button>
+            <div className="inline-flex items-center gap-1.5 mr-1.5 pr-2 border-r border-edge shrink-0">
+              <button
+                type="button"
+                title="返回首页"
+                onClick={() => setPage(workbench.isPageEnabled(pages[0][0]) ? 0 : 1)}
+                className="inline-flex items-center gap-1.5 rounded-[7px] px-1 py-0.5 hover:bg-raised/80 transition-colors cursor-pointer"
+              >
+                <span className="inline-flex size-6 items-center justify-center rounded-[7px] bg-raised/90 border border-edge-strong/60 shadow-xs overflow-hidden shrink-0">
+                  <img width="18" height="18" src="logo.svg" alt="PrismGate" className="size-[18px] object-contain" />
+                </span>
+                <span className="font-semibold tracking-tight text-[13.5px] text-ink">PrismGate</span>
+              </button>
+              <button
+                type="button"
+                title="展开侧边栏"
+                aria-label="展开侧边栏"
+                onClick={() => setSidebarCollapsed(false)}
+                className="inline-flex size-7 items-center justify-center rounded-[7px] text-muted hover:text-ink hover:bg-raised/80 transition-colors cursor-pointer shrink-0"
+              >
+                <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+                  <rect x="2" y="2.5" width="12" height="11" rx="2" />
+                  <line x1="6" y1="2.5" x2="6" y2="13.5" />
+                </svg>
+              </button>
+            </div>
           )}
           <span className="text-muted">
             <Icon i={activePanel ? 0 : glyph[page]} size={15} />
@@ -1773,7 +1797,7 @@ function App() {
             <button
               type="button"
               onClick={() => setAppUpdateOpen(true)}
-              className="inline-flex items-center gap-1.5 rounded-full border border-accent/40 bg-accent/15 px-2.5 py-1 text-xs font-medium text-accent-bright hover:bg-accent/25 transition-colors cursor-pointer"
+              className="inline-flex items-center gap-1.5 rounded-full border border-accent/40 bg-accent/15 px-2.5 py-1 text-xs font-medium text-accent-bright hover:bg-accent/25 transition-colors cursor-pointer whitespace-nowrap shrink-0"
               title={`点击查看 PrismGate v${appUpdate.latestVersion} 更新详情`}
             >
               <span
@@ -1797,14 +1821,14 @@ function App() {
               </span>
             </button>
           )}
-          <ThemeToggle compact value={resolveTheme(themeMode)} onChange={changeTheme} />
+          <ThemeToggle compact value={themeMode} onChange={changeTheme} />
           <button
             type="button"
             onClick={() => {
               Q('');
               M('快速前往');
             }}
-            className="inline-flex items-center justify-between gap-2.5 h-8 px-3 rounded-full border border-edge-strong/75 bg-base/85 hover:bg-raised hover:border-edge-strong text-xs text-muted hover:text-ink transition-colors duration-150 shrink-0 min-w-[144px] sm:min-w-[196px] cursor-pointer"
+            className="inline-flex items-center justify-between gap-2 h-8 px-2.5 sm:px-3 rounded-full border border-edge-strong/75 bg-base/85 hover:bg-raised hover:border-edge-strong text-xs text-muted hover:text-ink transition-colors duration-150 shrink-0 whitespace-nowrap min-w-[96px] sm:min-w-[144px] lg:min-w-[188px] cursor-pointer"
           >
             <span className="inline-flex items-center gap-1.5 min-w-0">
               <Icon i={6} size={13} />
@@ -1936,7 +1960,18 @@ function App() {
         </div>
         <footer>
           <span className="fill truncate">
-            {products.length} 官方 · {cat.installed.length} 扩展
+            {(() => {
+              const isOfficialExt = (entry: any) =>
+                entry?.tier === 'official' ||
+                entry?.current?.tier === 'official' ||
+                /^@prismgate\/plugin-/.test(String(entry?.current?.packageName || ''));
+              const officialCount =
+                products.length +
+                (cat.installed || []).filter((e: any) => isOfficialExt(e) && !products.some((p) => p.id === e?.current?.id))
+                  .length;
+              const communityCount = (cat.installed || []).filter((e: any) => !isOfficialExt(e)).length;
+              return `${officialCount} 官方 · ${communityCount} 社区`;
+            })()}
             {online && cat.apiPort ? ` · 127.0.0.1:${cat.apiPort}` : ''}
           </span>
           <span className="inline-flex items-center gap-1.5 shrink-0">
