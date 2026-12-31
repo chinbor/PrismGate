@@ -19,6 +19,7 @@ export type CatalogItem = {
   commit?: string;
   summary?: string;
   author?: string;
+  pluginKind?: 'provider' | 'theme' | 'panel' | 'middleware' | string;
   capabilities?: string[];
   tier?: 'official' | 'verified' | 'unverified' | string;
   repository?: string;
@@ -92,6 +93,23 @@ function extensionSourceLabel(current: any): string {
   if (current?.kind === 'tgz') return '压缩包';
   if (current?.kind === 'folder' || current?.source === '本地文件夹') return '本地';
   return '社区';
+}
+
+function pluginKindLabel(kind?: string): string | null {
+  if (kind === 'theme') return '主题';
+  if (kind === 'panel') return '扩展面板';
+  if (kind === 'middleware') return '网关钩子';
+  return null;
+}
+
+function renderPluginKindTag(kind?: string) {
+  const label = pluginKindLabel(kind);
+  if (!label) return null;
+  return (
+    <Tag className="h-5 px-1.5 text-[10.5px] leading-none shrink-0 bg-accent/10 text-accent-bright border-accent/25">
+      {label}
+    </Tag>
+  );
 }
 
 function normalizeGitBase(spec?: string): string {
@@ -530,6 +548,7 @@ export function PluginsPage({
                       {x.version && (
                         <span className="text-[11px] font-mono text-muted shrink-0">v{x.version}</span>
                       )}
+                      {renderPluginKindTag(x.pluginKind)}
                       {x.devMount ? (
                         <span
                           className="inline-flex items-center h-5 px-1.5 rounded border border-accent/40 bg-accent/10 text-[10.5px] font-medium text-accent leading-none shrink-0"
@@ -644,6 +663,7 @@ export function PluginsPage({
                         </span>
                       )}
                       <Tag className="h-5 px-1.5 text-[10.5px] leading-none shrink-0">{sourceLabel}</Tag>
+                      {renderPluginKindTag(c.pluginKind)}
                     </div>
                     {summary && (
                       <div className="text-xs text-soft truncate mt-0.5" title={summary}>
@@ -860,6 +880,7 @@ export function PluginsPage({
                       {title}
                     </b>
                     <Tag className="h-5 px-1.5 text-[10.5px] leading-none shrink-0">社区开源</Tag>
+                    {renderPluginKindTag(x.pluginKind)}
                     <span className="inline-flex items-center h-5 rounded px-1.5 text-[10px] font-medium text-warning bg-warning/10 border border-warning/25 shrink-0">
                       未审核
                     </span>
@@ -1063,6 +1084,7 @@ export function PluginsPage({
                     <Tag accent className="h-5 px-1.5 text-[10.5px] leading-none shrink-0">
                       官方
                     </Tag>
+                    {renderPluginKindTag(x.pluginKind)}
                     {versionDisplay.text && (
                       <span
                         className={

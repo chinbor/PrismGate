@@ -3,8 +3,14 @@ import { resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import {
   capabilities as CAPABILITIES,
+  PLUGIN_KINDS,
   safeFile,
   isCodeManifest,
+  validatePluginKind,
+  validateThemeTokens,
+  validateThemeContribution,
+  validatePanelSchema,
+  validatePanelContribution,
   validatePermissions,
   validatePrerequisites,
   validateSvgIcon,
@@ -15,8 +21,14 @@ import {
 } from '@prismgate/plugin-sdk/validation';
 
 export {
+  PLUGIN_KINDS,
   safeFile,
   isCodeManifest,
+  validatePluginKind,
+  validateThemeTokens,
+  validateThemeContribution,
+  validatePanelSchema,
+  validatePanelContribution,
   validatePermissions,
   validatePrerequisites,
   validateSvgIcon,
@@ -81,6 +93,25 @@ export function inspect(dir, { marketStrict = false } = {}) {
       throw Error('社区插件包名不得使用 @prismgate/ 官方作用域');
     }
   }
+  const pluginKind = validatePluginKind(manifest.pluginKind);
+  if (pluginKind === 'theme') {
+    const checked = validateThemePlugin(pkg, manifest);
+    const minHostVersion = validateMinHostVersion(checked.minHostVersion);
+    return {
+      ...checked,
+      ...(minHostVersion ? { minHostVersion } : {}),
+      security: { level: 'pass', findings: [] },
+    };
+  }
+  if (pluginKind === 'panel') {
+    const checked = validatePanelPlugin(pkg, manifest);
+    const minHostVersion = validateMinHostVersion(checked.minHostVersion);
+    return {
+      ...checked,
+      ...(minHostVersion ? { minHostVersion } : {}),
+      security: { level: 'pass', findings: [] },
+    };
+  }
   if (isCodeManifest(manifest)) {
     validateCodePlugin(pkg, manifest);
     const names = Array.from(new Set([...pkg.files, 'package.json'])).sort();
@@ -111,6 +142,57 @@ export function inspect(dir, { marketStrict = false } = {}) {
     ...(minHostVersion ? { minHostVersion } : {}),
     security: { level: 'pass', findings: [] },
   };
+}
+
+function validateDeclarativeBase(pkg, manifest, kind) {
+  const { id, name, version, protocolVersion } = manifest;
+  if (
+    !/^(@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*$/.test(pkg.name || '') ||
+    !['prism-plugin.json', './prism-plugin.json'].includes(pkg.prismGate?.manifest) ||
+    pkg.version !== version ||
+    !/^\d+\.\d+\.\d+$/.test(version) ||
+    protocolVersion !== 1
+  )
+    throw Error('包名、版本或清单路径无效');
+  const allowed = [
+    'id',
+    'name',
+    'family',
+    'version',
+    'protocolVersion',
+    'pluginKind',
+    kind,
+    'summary',
+    'notices',
+    'riskNote',
+    'usage',
+    'permissions',
+    'prerequisites',
+    'minHostVersion',
+  ];
+  if (
+    typeof id !== 'string' ||
+    !/^[a-z][a-z0-9-]{1,62}$/.test(id) ||
+    /^(auto|group|openai-http|node-stdio|constructor|prototype|con|prn|aux|nul|com\d|lpt\d)$/.test(id) ||
+    !name ||
+    typeof name !== 'string' ||
+    name.length > 48 ||
+    Object.keys(manifest).some((k) => !allowed.includes(k))
+  )
+    throw Error(`${kind === 'theme' ? '主题' : '面板'}插件清单格式无效`);
+  validateCommonDocs(manifest);
+}
+
+export function validateThemePlugin(pkg, manifest) {
+  validateDeclarativeBase(pkg, manifest, 'theme');
+  const theme = validateThemeContribution(manifest.theme);
+  return { ...manifest, pluginKind: 'theme', theme };
+}
+
+export function validatePanelPlugin(pkg, manifest) {
+  validateDeclarativeBase(pkg, manifest, 'panel');
+  const panel = validatePanelContribution(manifest.panel);
+  return { ...manifest, pluginKind: 'panel', panel };
 }
 
 export function validateCodePlugin(pkg, manifest) {

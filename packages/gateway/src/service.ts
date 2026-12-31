@@ -113,7 +113,9 @@ function isPidAlive(pid: unknown): boolean {
   }
 }
 
-const pluginsRoot = path.resolve(__dirname, '../../plugins');
+const pluginsRoot = process.env.PRISMGATE_PLUGINS_DIR
+  ? path.resolve(process.env.PRISMGATE_PLUGINS_DIR)
+  : path.resolve(__dirname, '../../plugins');
 const workspaceRoot = path.dirname(pluginsRoot);
 const pluginHost = new PluginHost({
   pluginsRoot,
@@ -276,7 +278,21 @@ const gateway = Object.assign(async (...args: Parameters<typeof execute>) => {
   const request = { body: args[1]?.originalBody ?? args[1]?.body };
   executing.add(request);
   try {
-    return await execute(...args);
+    const prePayload = await kernel.runHook('pre-route', {
+      action: args[0],
+      request: args[1],
+    });
+    const nextArgs: Parameters<typeof execute> =
+      prePayload?.request && prePayload.request !== args[1]
+        ? [args[0], prePayload.request, args[2]]
+        : args;
+    const result = await execute(...nextArgs);
+    const postPayload = await kernel.runHook('post-generate', {
+      action: args[0],
+      request: nextArgs[1],
+      result,
+    });
+    return postPayload?.result !== undefined ? postPayload.result : result;
   } finally {
     executing.delete(request);
   }
@@ -443,6 +459,57 @@ async function dispatch(action: string, a: any): Promise<any> {
       const officialUpdatedAt = read('officialUpdatedAt');
       const communityUpdatedAt = read('communityUpdatedAt');
       const topicUpdatedAt = read('topicUpdatedAt');
+      const registeredThemes: Array<{
+        id: string;
+        name: string;
+        mode: 'dark' | 'light';
+        builtin: boolean;
+        pluginId?: string;
+        tokens?: Record<string, string>;
+      }> = [];
+      const seenThemeIds = new Set<string>();
+      for (const th of kernel.listThemes()) {
+        if (seenThemeIds.has(th.id)) continue;
+        seenThemeIds.add(th.id);
+        registeredThemes.push({
+          id: th.id,
+          name: th.name,
+          mode: th.mode,
+          builtin: Boolean(th.builtin),
+          ...(th.tokens ? { tokens: { ...th.tokens } } : {}),
+        });
+      }
+      for (const rec of view.installed) {
+        if (rec.enabled === false) continue;
+        const cur = rec.current;
+        if (cur?.pluginKind !== 'theme' || !cur?.theme?.id) continue;
+        if (seenThemeIds.has(cur.theme.id)) continue;
+        seenThemeIds.add(cur.theme.id);
+        registeredThemes.push({
+          id: cur.theme.id,
+          name: cur.theme.name,
+          mode: cur.theme.mode,
+          builtin: false,
+          pluginId: cur.id,
+          ...(cur.theme.tokens ? { tokens: { ...cur.theme.tokens } } : {}),
+        });
+      }
+      const registeredPanels = view.installed
+        .filter((rec) => rec.enabled !== false && rec.current?.pluginKind === 'panel' && rec.current?.panel)
+        .map((rec) => {
+          const cur = rec.current;
+          const panel = cur.panel;
+          return {
+            id: cur.id,
+            pluginId: cur.id,
+            name: cur.name || cur.id,
+            label: panel.label,
+            group: panel.group || 'extensions',
+            order: typeof panel.order === 'number' && Number.isFinite(panel.order) ? panel.order : 100,
+            schema: panel.schema,
+          };
+        })
+        .sort((x, y) => x.order - y.order || String(x.id).localeCompare(String(y.id)));
       return {
         products: view.products,
         hostVersion: getAppVersion(),
@@ -461,6 +528,8 @@ async function dispatch(action: string, a: any): Promise<any> {
         topicUpdatedAt: typeof topicUpdatedAt === 'number' && Number.isFinite(topicUpdatedAt) ? topicUpdatedAt : null,
         corePlugins: resolveCorePluginStates(read('core-plugins') || {}),
         workspaceProfiles: WORKSPACE_PROFILES,
+        registeredThemes,
+        registeredPanels,
         kernelContributions: {
           tabs: kernel.listTabs(),
           themes: kernel.listThemes(),
@@ -718,22 +787,44 @@ async function dispatch(action: string, a: any): Promise<any> {
       };
     }
     case 'settings': {
+      const refresh = a.refresh === undefined ? settings.refresh : a.refresh;
+      const start = a.start === undefined ? settings.start : a.start;
       const theme = a.theme ?? settings.theme ?? 'dark';
       const enableTray = a.enableTray === undefined ? settings.enableTray !== false : a.enableTray;
       const closeToBackground =
         a.closeToBackground === undefined ? settings.closeToBackground !== false : a.closeToBackground;
       const autoLaunch = a.autoLaunch === undefined ? settings.autoLaunch === true : a.autoLaunch;
+      let nextThemeId: string | undefined = typeof settings.themeId === 'string' ? settings.themeId : undefined;
+      if (a.themeId !== undefined) {
+        if (typeof a.themeId !== 'string') throw Error('设置无效');
+        const trimmedThemeId = a.themeId.trim();
+        if (trimmedThemeId === '') {
+          nextThemeId = undefined;
+        } else if (!/^[a-z0-9-]{2,48}$/.test(trimmedThemeId)) {
+          throw Error('设置无效');
+        } else {
+          nextThemeId = trimmedThemeId;
+        }
+      }
       if (
-        ![5, 10, 30, 60].includes(a.refresh) ||
-        ![0, 1].includes(a.start) ||
+        ![5, 10, 30, 60].includes(refresh) ||
+        ![0, 1].includes(start) ||
         !['dark', 'light', 'system'].includes(theme) ||
         typeof enableTray !== 'boolean' ||
         typeof closeToBackground !== 'boolean' ||
         typeof autoLaunch !== 'boolean'
       )
         throw Error('设置无效');
-      save('settings', { refresh: a.refresh, start: a.start, theme, enableTray, closeToBackground, autoLaunch,
-        ...(settings.proxyUrl ? { proxyUrl: settings.proxyUrl } : {}) });
+      save('settings', {
+        refresh,
+        start,
+        theme,
+        enableTray,
+        closeToBackground,
+        autoLaunch,
+        ...(nextThemeId ? { themeId: nextThemeId } : {}),
+        ...(settings.proxyUrl ? { proxyUrl: settings.proxyUrl } : {}),
+      });
       return true;
     }
     case 'discover': {
@@ -846,7 +937,12 @@ async function dispatch(action: string, a: any): Promise<any> {
           sourceCheck.reason || '检测到同名插件来源仓库变更，为防止账号与数据被劫持，请先卸载原插件后再安装',
         );
       }
-      if (before && (Boolean(before.codePlugin) !== Boolean(item.codePlugin) || before.adapter !== item.adapter))
+      if (
+        before &&
+        (Boolean(before.codePlugin) !== Boolean(item.codePlugin) ||
+          before.adapter !== item.adapter ||
+          (before.pluginKind || 'provider') !== (item.pluginKind || 'provider'))
+      )
         throw Error('安装冲突，请重新核对');
       if (before?.runtime?.baseUrl !== item.runtime?.baseUrl && httpAccounts(item.id).length)
         throw Error('请先移除旧地址的账号');

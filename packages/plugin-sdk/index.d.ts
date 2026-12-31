@@ -1,5 +1,53 @@
 export type PluginCapability = 'text' | 'image' | 'video' | 'music' | 'speech' | 'audio' | 'web' | 'build';
 
+export type PluginKind = 'provider' | 'theme' | 'panel' | 'middleware';
+
+export interface PluginThemeContribution {
+  id: string;
+  name: string;
+  mode: 'dark' | 'light';
+  tokens: Record<string, string>;
+}
+
+export type PluginPanelBlock =
+  | {
+      type: 'stats';
+      items: Array<{ label: string; value: string; hint?: string }>;
+    }
+  | {
+      type: 'notice';
+      tone?: 'info' | 'warn' | 'success';
+      text: string;
+    }
+  | {
+      type: 'kv';
+      title?: string;
+      items: Array<{ key: string; value: string; copyable?: boolean }>;
+    }
+  | {
+      type: 'table';
+      title?: string;
+      columns: string[];
+      rows: string[][];
+    }
+  | {
+      type: 'markdown';
+      content: string;
+    };
+
+export interface PluginPanelSchema {
+  title?: string;
+  subtitle?: string;
+  blocks: PluginPanelBlock[];
+}
+
+export interface PluginPanelContribution {
+  label: string;
+  group?: 'workspace' | 'manage' | 'extensions';
+  order?: number;
+  schema: PluginPanelSchema;
+}
+
 export type QuotaState = 'ok' | 'low' | 'exhausted' | 'unknown';
 
 export interface PluginPermissions {
@@ -64,11 +112,14 @@ export interface PluginManifest {
   version: string;
   minHostVersion?: string;
   protocolVersion: 1;
-  adapter: string;
+  pluginKind?: PluginKind;
+  theme?: PluginThemeContribution;
+  panel?: PluginPanelContribution;
+  adapter?: string;
   entry?: string;
-  capabilities: PluginCapability[];
+  capabilities?: PluginCapability[];
   service?: string;
-  accountDriver?: 'web' | 'web+api-key' | 'api-key';
+  accountDriver?: 'web' | 'web+api-key' | 'api-key' | 'none';
   runtime?: {
     type: 'openai-http';
     baseUrl: string;

@@ -13,7 +13,9 @@ import { list } from 'tar';
 import { gunzipSync } from 'node:zlib';
 
 const root = path.resolve(__dirname, '..');
-const pluginsRoot = path.resolve(root, '../plugins');
+const pluginsRoot = process.env.PRISMGATE_PLUGINS_DIR
+  ? path.resolve(process.env.PRISMGATE_PLUGINS_DIR)
+  : path.resolve(root, '../plugins');
 const preinstallPath = path.resolve(root, '../config/preinstalled.json');
 const preinstalled: string[] = fs.existsSync(preinstallPath)
   ? JSON.parse(fs.readFileSync(preinstallPath, 'utf8'))
@@ -177,6 +179,65 @@ function parse(p: any, builtin = false) {
       m.protocolVersion === 1,
     '版本不匹配',
   );
+  const pluginKind = sdkValidation.validatePluginKind(m.pluginKind);
+  if (!builtin && (pluginKind === 'theme' || pluginKind === 'panel')) {
+    const allowedDeclarativeKeys = new Set([
+      'id',
+      'version',
+      'minHostVersion',
+      'protocolVersion',
+      'name',
+      'pluginKind',
+      'family',
+      'summary',
+      'notices',
+      'riskNote',
+      'usage',
+      'permissions',
+      'prerequisites',
+      pluginKind === 'theme' ? 'theme' : 'panel',
+    ]);
+    check(
+      Object.keys(m).every((k) => allowedDeclarativeKeys.has(k)) &&
+        typeof m.id === 'string' &&
+        /^[a-z][a-z0-9-]{1,62}$/.test(m.id) &&
+        typeof m.name === 'string' &&
+        m.name.length > 0 &&
+        m.name.length <= 48,
+    );
+    check(!ids.includes(m.id), '内置产品不可覆盖');
+    checkDocsMeta(m);
+    const minHostVersion = sdkValidation.validateMinHostVersion(m.minHostVersion);
+    const permissions = validatePermissions(m.permissions);
+    const prerequisites = validatePrerequisites(m.prerequisites);
+    const common = {
+      ...m,
+      pluginKind,
+      ...(minHostVersion ? { minHostVersion } : {}),
+      ...(permissions ? { permissions } : {}),
+      ...(prerequisites ? { prerequisites } : {}),
+      ...extractDocsFields(meta, m, p),
+      codePlugin: false,
+      accountDriver: 'none' as const,
+      capabilities: [] as string[],
+      packageName: meta.name,
+      sha256: createHash('sha256').update(p.manifest).digest('hex'),
+    };
+    if (pluginKind === 'theme') {
+      const theme = sdkValidation.validateThemeContribution(m.theme);
+      return {
+        ...common,
+        theme,
+        family: typeof m.family === 'string' && m.family.trim() ? m.family.trim() : '主题扩展',
+      };
+    }
+    const panel = sdkValidation.validatePanelContribution(m.panel);
+    return {
+      ...common,
+      panel,
+      family: typeof m.family === 'string' && m.family.trim() ? m.family.trim() : '面板扩展',
+    };
+  }
   const officialOverride = !builtin && isOfficialOverridePackage(meta.name, m.id, ids);
   const isNewOfficialPackage = !builtin && !ids.includes(m.id) && meta.name === `@prismgate/plugin-${m.id}`;
   const isCodePlugin = !builtin && isCodeManifest(m);
@@ -1130,9 +1191,11 @@ async function previewCore(a: any) {
 
 function attachPreviewChecks(item: any, currentHostVersion?: string) {
   const securityReport =
-    item?.codePlugin && item?.bundleFiles
-      ? sdkValidation.scanPluginSecurity(item.bundleFiles, item)
-      : { level: 'pass' as const, findings: [] };
+    item?.pluginKind === 'theme' || item?.pluginKind === 'panel'
+      ? { level: 'pass' as const, findings: [] }
+      : item?.codePlugin && item?.bundleFiles
+        ? sdkValidation.scanPluginSecurity(item.bundleFiles, item)
+        : { level: 'pass' as const, findings: [] };
   const hostCompat = sdkValidation.checkHostCompatibility(
     item?.minHostVersion,
     currentHostVersion || getAppVersion(),
