@@ -226,12 +226,15 @@ export function PluginAboutView({
     <div className="pad space-y-4">
       <Panel>
         {/* 顶部标题区（参考 Magpie 插件详情头部） */}
-        <div className="r split wrap gap-3">
-          <div className="r gap-3 min-w-0">
+        <div className="flex items-start justify-between flex-wrap gap-3">
+          <div className="flex items-center gap-3 min-w-0 flex-1">
             {logo}
             <div className="min-w-0">
-              <div className="r wrap gap-2">
-                <b className="text-[15px] font-semibold text-ink">{pack.name || target.name}</b>
+              <div className="flex items-center flex-wrap gap-2">
+                <b className="text-[15px] font-semibold text-ink tracking-tight">{pack.name || target.name}</b>
+                {pack.version && (
+                  <span className="text-[11px] font-mono text-muted">v{pack.version}</span>
+                )}
                 {pack.officialOverride && (
                   <span
                     title={
@@ -240,22 +243,24 @@ export function PluginAboutView({
                         : `当前运行官方热更新版本 v${pack.version}`
                     }
                   >
-                    <Tag accent>已热更新 v{pack.version}</Tag>
+                    <Tag accent className="h-5 px-1.5 text-[10.5px] leading-none">
+                      已热更新
+                    </Tag>
                   </span>
                 )}
                 {pack.riskNote && (
-                  <span className="inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-[11px] font-medium text-warning bg-warning/10 border border-warning/25">
+                  <span className="inline-flex items-center gap-1.5 h-5 rounded-full px-2 text-[11px] font-medium text-warning bg-warning/10 border border-warning/25">
                     <span className="w-1.5 h-1.5 rounded-full bg-warning" />
                     {pack.riskNote}
                   </span>
                 )}
               </div>
-              <small className="block truncate mt-0.5">
+              <small className="block truncate mt-0.5 text-muted">
                 {pack.family || 'PrismGate'} · {pack.packageName}
               </small>
             </div>
           </div>
-          <Badge good={statusGood} value={statusText} />
+          <Badge good={statusGood} value={statusText} className="min-w-[80px] h-6 justify-center shrink-0" />
         </div>
 
         {/* 简介摘要 */}
@@ -285,35 +290,37 @@ export function PluginAboutView({
         )}
 
         {/* 元信息网格（版本 / 许可证 / 来源 / 登录方式 / 支持能力） */}
-        <div className="mt-4 rounded-panel border border-edge bg-base/45 p-3 grid grid-cols-2 sm:grid-cols-4 gap-3">
-          <div>
+        <div className="mt-4 rounded-panel border border-edge bg-base/45 p-3.5 grid grid-cols-2 sm:grid-cols-4 gap-x-4 gap-y-3">
+          <div className="min-w-0">
             <small className="block text-[11px] text-muted">版本</small>
-            <span className="text-xs font-mono text-ink mt-0.5 block">
+            <span className="text-xs font-mono text-ink mt-1 block">
               v{pack.version}
               {pack.officialOverride && pack.builtinVersion && (
                 <span className="text-[11px] text-muted ml-1.5">(内置 v{pack.builtinVersion})</span>
               )}
             </span>
           </div>
-          <div>
+          <div className="min-w-0">
             <small className="block text-[11px] text-muted">许可证</small>
-            <span className="text-xs text-ink mt-0.5 block">{pack.license || 'MIT'}</span>
+            <span className="text-xs text-ink mt-1 block">{pack.license || 'MIT'}</span>
           </div>
-          <div>
+          <div className="min-w-0">
             <small className="block text-[11px] text-muted">安装来源</small>
-            <span className="text-xs text-ink mt-0.5 block truncate">
+            <span className="text-xs text-ink mt-1 block truncate" title={pack.source || undefined}>
               {pack.local ? '本地压缩包' : pack.source || (pack.officialOverride ? '官方热更新' : '内置核心插件')}
             </span>
           </div>
-          <div>
+          <div className="min-w-0">
             <small className="block text-[11px] text-muted">登录方式</small>
-            <span className="text-xs text-ink mt-0.5 block">{driverLabel(pack.accountDriver)}</span>
+            <span className="text-xs text-ink mt-1 block">{driverLabel(pack.accountDriver)}</span>
           </div>
-          <div className="col-span-2 sm:col-span-4 pt-2 border-t border-edge/70 flex items-center justify-between flex-wrap gap-2">
-            <div className="r wrap gap-1.5">
+          <div className="col-span-2 sm:col-span-4 pt-2.5 border-t border-edge/70 flex items-center justify-between flex-wrap gap-2">
+            <div className="flex items-center flex-wrap gap-1.5">
               <small className="text-[11px] text-muted mr-1">支持能力</small>
               {(pack.capabilities || []).map((c: string) => (
-                <Tag key={c}>{tr(c)}</Tag>
+                <Tag key={c} className="h-6 leading-none">
+                  {tr(c)}
+                </Tag>
               ))}
             </div>
             <button
@@ -325,19 +332,19 @@ export function PluginAboutView({
             </button>
           </div>
           {pack.permissions && (
-            <div className="col-span-2 sm:col-span-4 pt-2 border-t border-edge/70 r wrap gap-1.5">
+            <div className="col-span-2 sm:col-span-4 pt-2.5 border-t border-edge/70 flex items-center flex-wrap gap-1.5">
               <small className="text-[11px] text-muted mr-1">声明权限</small>
               {pack.permissions.network?.length > 0 && (
-                <Tag>外网：{pack.permissions.network.join(', ')}</Tag>
+                <Tag className="h-6 leading-none">外网：{pack.permissions.network.join(', ')}</Tag>
               )}
               {pack.permissions.cli?.length > 0 && (
-                <Tag>CLI：{pack.permissions.cli.join(', ')}</Tag>
+                <Tag className="h-6 leading-none">CLI：{pack.permissions.cli.join(', ')}</Tag>
               )}
               {typeof pack.permissions.browser === 'boolean' && (
-                <Tag>浏览器：{pack.permissions.browser ? '需要' : '不需要'}</Tag>
+                <Tag className="h-6 leading-none">浏览器：{pack.permissions.browser ? '需要' : '不需要'}</Tag>
               )}
               {pack.permissions.filesystem && (
-                <Tag>
+                <Tag className="h-6 leading-none">
                   文件：
                   {pack.permissions.filesystem === 'none'
                     ? '无'
@@ -373,7 +380,7 @@ export function PluginAboutView({
 
         {/* 快捷链接与扩展管理操作栏（内置插件的启停已固定在页头，此处不再重复） */}
         {(npmUrl || sourceUrl || ext || availableUpdate || pack.officialOverride || pack.accountDriver === 'none') && (
-          <div className="r wrap gap-2 mt-3.5">
+          <div className="flex items-center flex-wrap gap-2 mt-4 pt-3 border-t border-edge/70">
             {npmUrl && (
               <Button size="sm" onClick={() => onOpenUrl(npmUrl)}>
                 npm ↗
@@ -388,7 +395,7 @@ export function PluginAboutView({
               <>
                 {availableUpdate && onAction.upgrade && (
                   <Button size="sm" variant="primary" disabled={loading} onClick={onAction.upgrade}>
-                    升级到最新{availableUpdate.version ? ` v${availableUpdate.version}` : ''}
+                    {availableUpdate.version ? `更新至 v${availableUpdate.version}` : '有新版本 · 更新'}
                   </Button>
                 )}
                 <Button size="sm" disabled={loading} onClick={onAction.toggle}>
@@ -411,7 +418,7 @@ export function PluginAboutView({
               <>
                 {availableUpdate && onAction.upgrade && (
                   <Button size="sm" variant="primary" disabled={loading} onClick={onAction.upgrade}>
-                    热更新至{availableUpdate.version ? ` v${availableUpdate.version}` : '最新'}
+                    {availableUpdate.version ? `更新至 v${availableUpdate.version}` : '有新版本 · 更新'}
                   </Button>
                 )}
                 {pack.accountDriver === 'none' && (
@@ -429,7 +436,7 @@ export function PluginAboutView({
                       disabled={loading}
                       onClick={handleRestoreBuiltin}
                     >
-                      恢复内置版
+                      {pack.builtinVersion ? `恢复内置版 v${pack.builtinVersion}` : '恢复内置版'}
                     </Button>
                   </>
                 )}
@@ -484,20 +491,30 @@ export function PluginAboutView({
               return (
                 <div
                   key={`${itemKey}-${idx}`}
-                  className="rounded-control border border-edge bg-base/45 px-3 py-2 space-y-2"
+                  className="rounded-control border border-edge bg-base/45 px-3.5 py-2.5 space-y-2"
                 >
-                  <div className="r split wrap gap-2">
-                    <div className="min-w-0">
-                      <div className="r wrap gap-2">
-                        <b className="text-xs text-ink">{item.label || item.name}</b>
-                        <Tag>{item.kind === 'cli' ? 'CLI' : '环境变量'}</Tag>
-                        {item.optional && <Tag>可选</Tag>}
-                        {probed && item.ok && installedVersion && <Tag accent>{installedVersion}</Tag>}
+                  <div className="flex items-center justify-between flex-wrap gap-2.5">
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center flex-wrap gap-1.5">
+                        <b className="text-xs font-semibold text-ink">{item.label || item.name}</b>
+                        <Tag className="h-5 px-1.5 text-[10.5px] leading-none">
+                          {item.kind === 'cli' ? 'CLI' : '环境变量'}
+                        </Tag>
+                        {item.optional && (
+                          <Tag className="h-5 px-1.5 text-[10.5px] leading-none">可选</Tag>
+                        )}
+                        {probed && item.ok && installedVersion && (
+                          <Tag accent className="h-5 px-1.5 text-[10.5px] leading-none">
+                            {installedVersion}
+                          </Tag>
+                        )}
                         {probed && item.ok && latestVersion && !item.hasUpdate && (
-                          <Tag>已是最新{installedVersion ? '' : ` (${latestVersion})`}</Tag>
+                          <Tag className="h-5 px-1.5 text-[10.5px] leading-none">
+                            已是最新{installedVersion ? '' : ` (${latestVersion})`}
+                          </Tag>
                         )}
                       </div>
-                      {item.hint && <div className="text-[11px] text-soft mt-0.5">{item.hint}</div>}
+                      {item.hint && <div className="text-[11px] text-soft mt-1">{item.hint}</div>}
                       {probed && item.ok && item.executablePath && (
                         <div
                           className="text-[11px] text-muted mt-0.5 truncate"
@@ -507,7 +524,7 @@ export function PluginAboutView({
                         </div>
                       )}
                     </div>
-                    <div className="r wrap gap-2 shrink-0">
+                    <div className="flex items-center flex-wrap gap-2 shrink-0 ml-auto">
                       {probed && !item.ok && canInstall && (
                         <Button
                           size="sm"
@@ -544,9 +561,10 @@ export function PluginAboutView({
                         <Badge
                           tone={item.ok ? 'success' : item.optional ? 'neutral' : 'warn'}
                           value={item.ok ? '已就绪' : item.optional ? '未配置' : '缺失'}
+                          className="min-w-[68px] h-6 justify-center shrink-0"
                         />
                       ) : (
-                        <Tag>{checkingPrereqs ? '检测中' : '检测失败'}</Tag>
+                        <Tag className="h-6 leading-none">{checkingPrereqs ? '检测中' : '检测失败'}</Tag>
                       )}
                     </div>
                   </div>

@@ -155,80 +155,91 @@ export function PluginModelsTab({
           (typeof x.unavailableReason === 'string' && x.unavailableReason.trim()) ||
           '当前无可用账号或额度已耗尽';
         return (
-          <Row key={x.id}>
-            {renderLogo(target)}
-            <span className="fill min-w-0 text-xs text-ink" title={offlineMeta?.detail}>
-              <span className="inline-flex items-center gap-1.5 flex-wrap">
-                <span>{x.title || x.id}</span>
-                {tierInfo && (
-                  <span
-                    className={
-                      'inline-flex items-center rounded px-1.5 py-0.5 text-[10px] font-medium border ' +
-                      tierInfo.className
-                    }
-                  >
-                    {tierInfo.label}
-                  </span>
+          <Row key={x.id} className="items-center flex-wrap md:flex-nowrap gap-x-3 gap-y-2">
+            <div className="flex items-center gap-3 flex-1 min-w-[200px]">
+              {renderLogo(target)}
+              <span className="fill min-w-0 text-xs text-ink" title={offlineMeta?.detail}>
+                <span className="inline-flex items-center gap-2 flex-wrap">
+                  <span className="text-[13px] font-medium text-ink">{x.title || x.id}</span>
+                  {tierInfo && (
+                    <span
+                      className={
+                        'inline-flex items-center h-5 rounded px-1.5 text-[10px] font-medium border shrink-0 ' +
+                        tierInfo.className
+                      }
+                    >
+                      {tierInfo.label}
+                    </span>
+                  )}
+                </span>
+                {x.input && (
+                  <small className="block text-muted mt-0.5">
+                    {x.id} · 输入{x.input} · 超时 {x.timeoutSeconds} 秒
+                  </small>
+                )}
+                {offlineMeta && (
+                  <small className="block text-warning/90 mt-0.5">{offlineMeta.detail}</small>
                 )}
               </span>
-              {x.input && (
-                <small className="block text-muted">
-                  {x.id} · 输入{x.input} · 超时 {x.timeoutSeconds} 秒
-                </small>
+            </div>
+            <div className="flex items-center justify-end flex-wrap gap-1.5 shrink-0 ml-auto">
+              {x.source === 'live' && (
+                <Tag accent className="h-6 leading-none">
+                  实时发现
+                </Tag>
               )}
               {offlineMeta && (
-                <small className="block text-warning/90 mt-0.5">{offlineMeta.detail}</small>
+                <span title={offlineMeta.detail} className="inline-flex items-center">
+                  <Tag className="h-6 leading-none">{offlineMeta.label}</Tag>
+                </span>
               )}
-            </span>
-            {x.source === 'live' && <Tag accent>实时发现</Tag>}
-            {offlineMeta && (
-              <span title={offlineMeta.detail}>
-                <Tag>{offlineMeta.label}</Tag>
+              {x.computeTier && <Tag className="h-6 leading-none">{x.computeTier}</Tag>}
+              {isExhausted ? (
+                <Badge tone="danger" value="额度耗尽" className="min-w-[84px] h-6 justify-center shrink-0" />
+              ) : isLowQuota ? (
+                <Badge tone="warn" value="额度紧张" className="min-w-[84px] h-6 justify-center shrink-0" />
+              ) : null}
+              {hasEligibleCount && (
+                <Badge
+                  tone={noEligibleAccount ? 'danger' : 'neutral'}
+                  value={
+                    hasTotalCount
+                      ? `${x.eligibleAccountCount}/${x.totalAccountCount} 账号可用`
+                      : `${x.eligibleAccountCount} 账号可用`
+                  }
+                  className="min-w-[96px] h-6 justify-center tabular-nums shrink-0"
+                />
+              )}
+              <Tag className="h-6 leading-none">{tr(x.category)}</Tag>
+              <span className="inline-flex items-center gap-1.5 shrink-0 ml-1">
+                {x.notebookUrl && x.offline && !allowOfflineTest ? (
+                  <Button size="sm" variant="primary" onClick={onOpenDeployGuide}>
+                    查看部署说明
+                  </Button>
+                ) : !x.offline || allowOfflineTest ? (
+                  <Button
+                    size="sm"
+                    disabled={loading || (!allowOfflineTest && isUnavailable)}
+                    title={
+                      allowOfflineTest
+                        ? offlineMeta?.detail
+                        : isUnavailable
+                          ? disabledReason
+                          : undefined
+                    }
+                    className={!allowOfflineTest && isUnavailable ? 'opacity-50 cursor-not-allowed' : undefined}
+                    onClick={() => onOpenModelTest(x)}
+                  >
+                    试运行
+                  </Button>
+                ) : null}
+                {!x.offline && (
+                  <Button size="sm" onClick={() => onOpenRouteCheck(target.id + '/' + x.id)}>
+                    路由预检
+                  </Button>
+                )}
               </span>
-            )}
-            {x.computeTier && <Tag>{x.computeTier}</Tag>}
-            {isExhausted ? (
-              <Badge tone="danger" value="额度耗尽" />
-            ) : isLowQuota ? (
-              <Badge tone="warn" value="额度紧张" />
-            ) : null}
-            {hasEligibleCount && (
-              <Badge
-                tone={noEligibleAccount ? 'danger' : 'neutral'}
-                value={
-                  hasTotalCount
-                    ? `${x.eligibleAccountCount}/${x.totalAccountCount} 账号可用`
-                    : `${x.eligibleAccountCount} 账号可用`
-                }
-              />
-            )}
-            <Tag>{tr(x.category)}</Tag>
-            {x.notebookUrl && x.offline && !allowOfflineTest ? (
-              <Button size="sm" variant="primary" onClick={onOpenDeployGuide}>
-                查看部署说明
-              </Button>
-            ) : !x.offline || allowOfflineTest ? (
-              <Button
-                size="sm"
-                disabled={loading || (!allowOfflineTest && isUnavailable)}
-                title={
-                  allowOfflineTest
-                    ? offlineMeta?.detail
-                    : isUnavailable
-                      ? disabledReason
-                      : undefined
-                }
-                className={!allowOfflineTest && isUnavailable ? 'opacity-50 cursor-not-allowed' : undefined}
-                onClick={() => onOpenModelTest(x)}
-              >
-                试运行
-              </Button>
-            ) : null}
-            {!x.offline && (
-              <Button size="sm" onClick={() => onOpenRouteCheck(target.id + '/' + x.id)}>
-                路由预检
-              </Button>
-            )}
+            </div>
           </Row>
         );
       })}

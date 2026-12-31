@@ -139,10 +139,10 @@ function SwitchRow({
   onToggle: (next: boolean) => void;
 }) {
   return (
-    <div className="flex items-center justify-between gap-4 py-3 border-b last:border-b-0 border-edge">
+    <div className="flex items-center justify-between gap-4 py-3 first:pt-2 last:pb-0 border-b last:border-b-0 border-edge">
       <div className="min-w-0">
-        <div className="text-[13px] font-medium text-ink">{title}</div>
-        <small className="block mt-0.5 leading-5">{hint}</small>
+        <div className="text-[13px] leading-5 font-medium text-ink">{title}</div>
+        <small className="block mt-0.5 leading-5 text-muted">{hint}</small>
       </div>
       <button
         type="button"
@@ -152,14 +152,14 @@ function SwitchRow({
         disabled={disabled}
         onClick={() => onToggle(!checked)}
         className={
-          'relative h-6 w-11 shrink-0 rounded-full border transition-colors duration-150 ' +
+          'relative h-6 w-11 shrink-0 rounded-full border transition-[background-color,border-color] duration-150 ' +
           (checked ? 'bg-accent border-accent' : 'bg-base border-edge-strong')
         }
       >
         <span
           className={
-            'absolute top-0.5 h-[18px] w-[18px] rounded-full bg-white shadow-sm transition-transform duration-150 ' +
-            (checked ? 'left-[22px]' : 'left-0.5 border border-edge-strong')
+            'absolute top-1/2 -translate-y-1/2 left-0 h-[18px] w-[18px] rounded-full bg-white shadow-sm transition-transform duration-150 ' +
+            (checked ? 'translate-x-[22px]' : 'translate-x-0.5 border border-edge-strong/70')
           }
         />
       </button>
@@ -214,8 +214,8 @@ export function SettingsPage({
   return (
     <div className="pad min-w-0">
       <div className="grid grid-cols-1 lg:grid-cols-[220px_minmax(0,1fr)] gap-3.5 items-start">
-        <Panel>
-          <div className="panel-title mb-2">设置分类</div>
+        <Panel className="mb-0">
+          <div className="panel-title mb-2.5">设置分类</div>
           <nav className="grid grid-cols-2 lg:grid-cols-1 gap-1" aria-label="设置分组">
             {SECTIONS.map((item) => {
               const active = section === item.id;
@@ -228,12 +228,12 @@ export function SettingsPage({
                   className={
                     'w-full text-left rounded-control px-3 py-2 border transition-colors duration-150 ' +
                     (active
-                      ? 'bg-accent/15 border-accent/30 text-ink'
+                      ? 'bg-picked border-accent/30 text-ink'
                       : 'bg-transparent border-transparent text-soft hover:bg-hover hover:text-ink')
                   }
                 >
-                  <div className="text-[13px] font-medium">{item.label}</div>
-                  <small className="block mt-0.5">{item.hint}</small>
+                  <div className="text-[13px] leading-5 font-medium">{item.label}</div>
+                  <small className="block mt-0.5 text-[11px] leading-4 text-muted">{item.hint}</small>
                 </button>
               );
             })}
@@ -241,9 +241,14 @@ export function SettingsPage({
         </Panel>
         <div className="min-w-0">
           {section === 'general' && (
-            <Panel>
+            <Panel
+              className={
+                '[&>.field-group:last-child]:mb-0' +
+                (onCheckAppUpdate || appUpdate ? '' : ' mb-0')
+              }
+            >
               <div className="panel-title mb-1">常规与外观</div>
-              <small className="block mb-3">调整界面主题、启动默认页面和网关状态刷新间隔。</small>
+              <small className="block mb-3.5 leading-5">调整界面主题、启动默认页面和网关状态刷新间隔。</small>
               <div className="field-group">
                 <span className="field-label">界面主题</span>
                 <ThemeToggle value={themeMode} onChange={onChangeTheme} />
@@ -308,14 +313,14 @@ export function SettingsPage({
             const currentVer = formatAppVersion(appUpdate?.currentVersion) || 'v0.1.0';
             const latestVer = formatAppVersion(appUpdate?.latestVersion);
             return (
-              <Panel>
-                <div className="r split wrap gap-3">
+              <Panel className="mb-0">
+                <div className="r split wrap items-start sm:items-center gap-3">
                   <div className="min-w-0">
-                    <div className="r wrap gap-2 mb-1">
-                      <div className="panel-title">应用版本与更新</div>
+                    <div className="r wrap gap-2 mb-1.5">
+                      <div className="panel-title mb-0">应用版本与更新</div>
                       <Badge tone={badgeTone} value={badgeText} />
                     </div>
-                    <small className="block break-words">
+                    <small className="block break-words leading-5">
                       当前客户端版本：<code className="font-mono text-ink">{currentVer}</code>
                       {latestVer && hasUpdate && (
                         <>
@@ -349,9 +354,9 @@ export function SettingsPage({
             );
           })()}
           {section === 'runtime' && (
-            <Panel>
+            <Panel className="mb-0">
               <div className="panel-title mb-1">后台与启动</div>
-              <small className="block mb-1">
+              <small className="block mb-2 leading-5">
                 独立 Node 服务与已启动的产品网关会继续在后台运行。关闭主窗口后，可从托盘或再次启动桌面端回到主窗口。
               </small>
               <SwitchRow
@@ -399,15 +404,16 @@ export function SettingsPage({
                 const isBusy = Boolean(storage.busy);
                 return (
                   <Panel>
-                    <div className="r split wrap mb-3">
-                      <div>
-                        <div className="panel-title">存储空间管理</div>
-                        <small>
+                    <div className="r split wrap items-start sm:items-center gap-3 mb-3">
+                      <div className="min-w-0">
+                        <div className="panel-title mb-0.5">存储空间管理</div>
+                        <small className="block leading-5">
                           查看账号分区缓存、孤儿分区、生成资产与数据库占用，所有安全清理均保留全部账号登录态与凭据。
                         </small>
                       </div>
                       <Button
                         size="sm"
+                        className="shrink-0"
                         loading={storage.busy === 'inspect'}
                         disabled={loading || isBusy}
                         onClick={storage.onInspect}
@@ -417,9 +423,9 @@ export function SettingsPage({
                     </div>
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 mb-3">
                       <div className="stat-card">
-                        <small>总占用体积</small>
-                        <b>{rep ? formatBytes(rep.totalBytes) : '—'}</b>
-                        <span className="text-[11px] text-muted inline-flex items-center gap-1">
+                        <small className="text-xs leading-4 text-soft">总占用体积</small>
+                        <b className="tabular-nums">{rep ? formatBytes(rep.totalBytes) : '—'}</b>
+                        <span className="text-[11px] leading-4 text-muted mt-auto inline-flex items-center gap-1">
                           {rep ? (
                             `${partitions.length} 个分区 · ${databases.length} 个数据库`
                           ) : (
@@ -430,47 +436,49 @@ export function SettingsPage({
                         </span>
                       </div>
                       <div className="stat-card">
-                        <small>预计可安全释放</small>
-                        <b className="text-accent-bright">{rep ? formatBytes(safeReclaimableBytes) : '—'}</b>
-                        <span className="text-[11px] text-muted">
+                        <small className="text-xs leading-4 text-soft">预计可安全释放</small>
+                        <b className="tabular-nums text-accent-bright">
+                          {rep ? formatBytes(safeReclaimableBytes) : '—'}
+                        </b>
+                        <span className="text-[11px] leading-4 text-muted mt-auto">
                           含可清理缓存、已停用孤儿分区与数据库空闲页
                         </span>
                       </div>
                     </div>
                     <div className="grid grid-cols-2 xl:grid-cols-4 gap-2.5 mb-3">
-                      <div className="min-w-0 rounded-control border border-edge bg-base/60 p-2.5">
-                        <small className="block text-[11px] text-muted">账号分区缓存</small>
-                        <div className="text-sm font-semibold tabular-nums text-ink mt-0.5">
+                      <div className="min-w-0 flex flex-col gap-0.5 rounded-control border border-edge bg-base/60 p-2.5">
+                        <small className="block text-[11px] leading-4 text-muted">账号分区缓存</small>
+                        <div className="text-sm leading-5 font-semibold tabular-nums text-ink">
                           {rep ? formatBytes(partitionCacheBytes) : '—'}
                         </div>
-                        <small className="text-[11px] text-muted">
+                        <small className="text-[11px] leading-4 text-muted mt-auto">
                           {rep ? `可释放 ${formatBytes(rep.reclaimableCacheBytes)}` : '—'}
                         </small>
                       </div>
-                      <div className="min-w-0 rounded-control border border-edge bg-base/60 p-2.5">
-                        <small className="block text-[11px] text-muted">孤儿分区</small>
-                        <div className="text-sm font-semibold tabular-nums text-ink mt-0.5">
+                      <div className="min-w-0 flex flex-col gap-0.5 rounded-control border border-edge bg-base/60 p-2.5">
+                        <small className="block text-[11px] leading-4 text-muted">孤儿分区</small>
+                        <div className="text-sm leading-5 font-semibold tabular-nums text-ink">
                           {rep ? formatBytes(orphanBytes) : '—'}
                         </div>
-                        <small className="text-[11px] text-muted">
+                        <small className="text-[11px] leading-4 text-muted mt-auto">
                           {rep ? `${orphanPartitions.length} 个未登记分区` : '—'}
                         </small>
                       </div>
-                      <div className="min-w-0 rounded-control border border-edge bg-base/60 p-2.5">
-                        <small className="block text-[11px] text-muted">生成资产</small>
-                        <div className="text-sm font-semibold tabular-nums text-ink mt-0.5">
+                      <div className="min-w-0 flex flex-col gap-0.5 rounded-control border border-edge bg-base/60 p-2.5">
+                        <small className="block text-[11px] leading-4 text-muted">生成资产</small>
+                        <div className="text-sm leading-5 font-semibold tabular-nums text-ink">
                           {rep ? formatBytes(assetsBytes) : '—'}
                         </div>
-                        <small className="text-[11px] text-muted">
+                        <small className="text-[11px] leading-4 text-muted mt-auto">
                           {rep ? `${assetsCount} 个本地文件` : '—'}
                         </small>
                       </div>
-                      <div className="min-w-0 rounded-control border border-edge bg-base/60 p-2.5">
-                        <small className="block text-[11px] text-muted">数据库</small>
-                        <div className="text-sm font-semibold tabular-nums text-ink mt-0.5">
+                      <div className="min-w-0 flex flex-col gap-0.5 rounded-control border border-edge bg-base/60 p-2.5">
+                        <small className="block text-[11px] leading-4 text-muted">数据库</small>
+                        <div className="text-sm leading-5 font-semibold tabular-nums text-ink">
                           {rep ? formatBytes(dbTotalBytes) : '—'}
                         </div>
-                        <small className="text-[11px] text-muted">
+                        <small className="text-[11px] leading-4 text-muted mt-auto">
                           {rep ? `可压缩 ${formatBytes(dbReclaimableBytes)}` : '—'}
                         </small>
                       </div>
@@ -480,7 +488,7 @@ export function SettingsPage({
                         {rep.warnings.join('；')}
                       </div>
                     )}
-                    <div className="r wrap gap-2">
+                    <div className="r wrap gap-2 pt-3 border-t border-edge">
                       <Button
                         size="sm"
                         variant="primary"
@@ -519,12 +527,12 @@ export function SettingsPage({
                 );
               })()}
               <Panel>
-                <div className="r split wrap mb-3">
-                  <div>
-                    <div className="panel-title">本地缓存</div>
-                    <small>仅清理浏览器 HTTP / 资源缓存和可选日志，不会清除已登录账号、Cookie、登录态或本地作品。</small>
+                <div className="r split wrap items-start sm:items-center gap-3 mb-3">
+                  <div className="min-w-0">
+                    <div className="panel-title mb-0.5">本地缓存</div>
+                    <small className="block leading-5">仅清理浏览器 HTTP / 资源缓存和可选日志，不会清除已登录账号、Cookie、登录态或本地作品。</small>
                   </div>
-                  <div className="r">
+                  <div className="r gap-2 shrink-0">
                     <Button size="sm" loading={cacheBusy && !cacheStats} disabled={loading || cacheBusy} onClick={onRefreshCache}>
                       刷新占用
                     </Button>
@@ -539,28 +547,29 @@ export function SettingsPage({
                     </Button>
                   </div>
                 </div>
-                <div className="stats">
+                <div className="stats mb-2.5">
                   <div className="stat-card">
-                    <small>浏览器缓存</small>
-                    <b>{cacheStats ? formatBytes(cacheStats.browserCacheBytes) : '—'}</b>
-                    <span className="text-[11px] text-muted inline-flex items-center gap-1">
+                    <small className="text-xs leading-4 text-soft">浏览器缓存</small>
+                    <b className="tabular-nums">{cacheStats ? formatBytes(cacheStats.browserCacheBytes) : '—'}</b>
+                    <span className="text-[11px] leading-4 text-muted mt-auto inline-flex items-center gap-1">
                       {cacheStats ? `${cacheStats.profileCount} 个网页会话分区` : <><Spinner size={11} /> 正在统计</>}
                     </span>
                   </div>
                   <div className="stat-card">
-                    <small>日志文件</small>
-                    <b>{cacheStats ? formatBytes(cacheStats.logBytes) : '—'}</b>
-                    <span className="text-[11px] text-muted">home/logs 下的 .log 文件</span>
+                    <small className="text-xs leading-4 text-soft">日志文件</small>
+                    <b className="tabular-nums">{cacheStats ? formatBytes(cacheStats.logBytes) : '—'}</b>
+                    <span className="text-[11px] leading-4 text-muted mt-auto">home/logs 下的 .log 文件</span>
                   </div>
                   <div className="stat-card">
-                    <small>合计占用</small>
-                    <b>{cacheStats ? formatBytes(cacheStats.totalBytes) : '—'}</b>
-                    <span className="text-[11px] text-muted">缓存与日志合计</span>
+                    <small className="text-xs leading-4 text-soft">合计占用</small>
+                    <b className="tabular-nums">{cacheStats ? formatBytes(cacheStats.totalBytes) : '—'}</b>
+                    <span className="text-[11px] leading-4 text-muted mt-auto">缓存与日志合计</span>
                   </div>
                 </div>
-                <label className="flex items-center gap-2 text-xs text-soft mt-1">
+                <label className="inline-flex items-center gap-2 text-xs text-soft cursor-pointer select-none">
                   <input
                     type="checkbox"
+                    className="accent-accent"
                     checked={includeLogs}
                     disabled={loading || cacheBusy}
                     onChange={(e) => setIncludeLogs(e.target.checked)}
@@ -568,13 +577,13 @@ export function SettingsPage({
                   同时清理日志文件
                 </label>
               </Panel>
-              <Panel>
-                <div className="r split mb-2">
-                  <div>
-                    <div className="panel-title">配置安全备份</div>
-                    <small>仅备份非敏感配置，不含账号凭据与密钥</small>
+              <Panel className="mb-0">
+                <div className="r split wrap items-start sm:items-center gap-3 mb-2">
+                  <div className="min-w-0">
+                    <div className="panel-title mb-0.5">配置安全备份</div>
+                    <small className="block leading-5">仅备份非敏感配置，不含账号凭据与密钥</small>
                   </div>
-                  <Button size="sm" variant="primary" disabled={loading} onClick={onCreateBackup}>
+                  <Button size="sm" variant="primary" className="shrink-0" disabled={loading} onClick={onCreateBackup}>
                     创建备份
                   </Button>
                 </div>
@@ -585,10 +594,12 @@ export function SettingsPage({
                       return (
                         <div
                           key={backupId}
-                          className="flex items-center justify-between gap-2 px-3 py-2 border-b last:border-b-0 border-edge text-xs"
+                          className="flex items-center justify-between gap-2.5 min-h-[44px] px-3 py-2 border-b last:border-b-0 border-edge text-xs transition-colors duration-150 hover:bg-[var(--prism-tint-subtle)]"
                         >
-                          <code className="shrink-0 text-ink">{backupId.slice(0, 12)}</code>
-                          <small className="fill min-w-0 truncate text-right">{b.created_at || b.timestamp || '已归档'}</small>
+                          <code className="shrink-0 font-mono tabular-nums text-ink">{backupId.slice(0, 12)}</code>
+                          <small className="fill min-w-0 truncate text-right font-mono tabular-nums text-soft">
+                            {b.created_at || b.timestamp || '已归档'}
+                          </small>
                           <Button
                             size="sm"
                             className="shrink-0"
@@ -602,7 +613,7 @@ export function SettingsPage({
                     })}
                   </div>
                 ) : (
-                  <p className="muted text-xs mt-2">暂无安全备份记录。</p>
+                  <p className="muted text-xs mt-2 mb-0">暂无安全备份记录。</p>
                 )}
               </Panel>
             </>
@@ -610,12 +621,12 @@ export function SettingsPage({
           {section === 'diag' && (
             <>
               <Panel>
-                <div className="r split wrap mb-3">
-                  <div>
-                    <div className="panel-title">系统一键诊断</div>
-                    <small>检查网关端口、代理脱敏配置、插件子进程、网页桥接、账号健康与熔断冷却状态</small>
+                <div className="r split wrap items-start sm:items-center gap-3 mb-3">
+                  <div className="min-w-0">
+                    <div className="panel-title mb-0.5">系统一键诊断</div>
+                    <small className="block leading-5">检查网关端口、代理脱敏配置、插件子进程、网页桥接、账号健康与熔断冷却状态</small>
                   </div>
-                  <Button size="sm" variant="primary" loading={diagLoading} disabled={loading || diagLoading} onClick={onRunDiagnostics}>
+                  <Button size="sm" variant="primary" className="shrink-0" loading={diagLoading} disabled={loading || diagLoading} onClick={onRunDiagnostics}>
                     {diagLoading ? '诊断中…' : '运行诊断'}
                   </Button>
                 </div>
@@ -628,7 +639,7 @@ export function SettingsPage({
                         return (
                           <div
                             key={item.id}
-                            className="flex flex-wrap sm:flex-nowrap items-center justify-between gap-2.5 px-3 py-2 border-b last:border-b-0 border-edge text-xs"
+                            className="flex flex-wrap sm:flex-nowrap items-center justify-between gap-2.5 min-h-[48px] px-3 py-2 border-b last:border-b-0 border-edge text-xs"
                           >
                             <div className="min-w-0 flex-1">
                               <div className="text-ink font-medium">{item.label}</div>
@@ -636,9 +647,9 @@ export function SettingsPage({
                                 {item.detail}
                               </div>
                             </div>
-                            <div className="r shrink-0">
-                              <span className="font-mono text-soft">{item.summary}</span>
-                              <Badge tone={tone} value={statusLabel} />
+                            <div className="r shrink-0 gap-2.5">
+                              <span className="font-mono tabular-nums text-soft">{item.summary}</span>
+                              <Badge tone={tone} value={statusLabel} className="min-w-[54px] justify-center" />
                             </div>
                           </div>
                         );
@@ -655,7 +666,7 @@ export function SettingsPage({
                               {c.modelId}
                               {c.accountId ? ` · ${c.accountId}` : ''}
                             </code>
-                            <span className="shrink-0 text-soft">
+                            <span className="shrink-0 font-mono tabular-nums text-soft">
                               失败 {c.failures} 次 · 剩余 {Math.ceil((c.cooldownRemainingMs || 0) / 1000)}s
                             </span>
                           </div>
@@ -665,16 +676,16 @@ export function SettingsPage({
                     <small className="block mt-2">最近诊断：{diagnostics.checkedAt}</small>
                   </>
                 ) : (
-                  <p className="muted text-xs">点击「运行诊断」一键检查本机网关、桥接进程与模型健康状态。</p>
+                  <p className="muted text-xs mb-0">点击「运行诊断」一键检查本机网关、桥接进程与模型健康状态。</p>
                 )}
               </Panel>
-              <Panel>
-                <div className="r split wrap mb-3">
-                  <div>
-                    <div className="panel-title">服务日志</div>
-                    <small>自动脱敏展示近期事件与网关日志</small>
+              <Panel className="mb-0">
+                <div className="r split wrap items-start sm:items-center gap-3 mb-3">
+                  <div className="min-w-0">
+                    <div className="panel-title mb-0.5">服务日志</div>
+                    <small className="block leading-5">自动脱敏展示近期事件与网关日志</small>
                   </div>
-                  <div className="r">
+                  <div className="r gap-2 shrink-0">
                     <Select
                       compact
                       aria-label="选择日志来源"
@@ -688,7 +699,7 @@ export function SettingsPage({
                         </option>
                       ))}
                     </Select>
-                    <Button size="sm" onClick={onRefreshLog}>
+                    <Button onClick={onRefreshLog}>
                       刷新日志
                     </Button>
                   </div>

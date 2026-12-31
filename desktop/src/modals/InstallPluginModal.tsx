@@ -22,10 +22,10 @@ export type InstallPluginModalProps = {
   setSpec: (v: string) => void;
   setErr: (v: string) => void;
   loading: boolean;
-  products: any[];
+  products?: any[];
   close: () => void;
   preview: (source: string, spec: string) => void;
-  mutate: (action: string, args?: any) => void;
+  mutate?: (action: string, args?: any) => void;
 };
 
 export function InstallPluginModal({
@@ -35,32 +35,34 @@ export function InstallPluginModal({
   setSpec,
   setErr,
   loading,
-  products,
   close,
   preview,
-  mutate,
 }: InstallPluginModalProps) {
+  const activeTab = src >= 0 && src <= 3 ? src : 0;
   return (
     <>
       <Tabs
-        items={['在线安装', '本地导入']}
-        index={src > 1 ? 1 : src}
+        items={['GitHub 仓库', 'npm 包', '本地目录', '.tgz 压缩包']}
+        index={activeTab}
         on={(i) => {
           setSrc(i);
           setSpec('');
           setErr('');
         }}
       />
-      {src === 0 ? (
+      {activeTab === 0 && (
         <>
           <Field
-            label="npm 包名或 GitHub 仓库地址"
-            placeholder="@scope/plugin@1.0.0 或 https://github.com/owner/repo#main"
+            label="GitHub 公开仓库地址"
+            placeholder="https://github.com/owner/repo 或 ...#main"
             value={spec}
-            onChange={(e) => setSpec(e.target.value)}
+            onChange={(e) => {
+              setSpec(e.target.value);
+              setErr('');
+            }}
           />
           <Notice>
-            自动识别 npm 包名与 GitHub 仓库链接。预览时读取清单和声明的文件，不执行包内安装脚本。
+            支持 GitHub 仓库地址、分支名或 40 位提交哈希。预览时仅拉取清单与声明的文件，不执行安装脚本。
           </Notice>
           <div className="dialog-footer">
             <Button variant="ghost" onClick={close}>
@@ -71,50 +73,80 @@ export function InstallPluginModal({
               variant="primary"
               onClick={() => {
                 const trimmed = spec.trim();
-                const kind = /^https:\/\/github\.com\//i.test(trimmed) ? 'git' : 'npm';
-                preview(kind, trimmed);
+                if (!/^https:\/\/github\.com\/[^/\s]+\/[^/\s]+/i.test(trimmed)) {
+                  setErr('请输入有效的 https://github.com/owner/repo 仓库地址');
+                  return;
+                }
+                preview('git', trimmed);
               }}
             >
-              预览安装
+              解析并预览
             </Button>
           </div>
         </>
-      ) : (
+      )}
+      {activeTab === 1 && (
         <>
-          <div className="space-y-2.5 my-2">
-            <div className="panel mb-0 r split gap-3">
-              <div className="min-w-0">
-                <b className="text-xs text-ink block">本地插件目录</b>
-                <small className="block">选择包含 package.json 与 prism-plugin.json 的文件夹进行调试</small>
-              </div>
-              <Button size="sm" variant="primary" disabled={loading} onClick={() => preview('folder', '')}>
-                选择目录
-              </Button>
-            </div>
-            <div className="panel mb-0 r split gap-3">
-              <div className="min-w-0">
-                <b className="text-xs text-ink block">本地 .tgz 压缩包（node-stdio）</b>
-                <small className="block">导入本机代码插件包，导入后需手动核对并信任后运行</small>
-              </div>
-              <Button size="sm" disabled={loading} onClick={() => mutate('importProvider')}>
-                选择压缩包
-              </Button>
-            </div>
-            {products.some((x) => (x.capabilities || []).includes('video')) && (
-              <div className="panel mb-0 r split gap-3">
-                <div className="min-w-0">
-                  <b className="text-xs text-ink block">Flow 视频 · 离线示例</b>
-                  <small className="block">随包开发者示例，演示声明式能力裁剪插件结构</small>
-                </div>
-                <Button size="sm" variant="ghost" disabled={loading} onClick={() => preview('example', '')}>
-                  预览示例
-                </Button>
-              </div>
-            )}
+          <Field
+            label="npm 包名或版本"
+            placeholder="@scope/plugin 或 plugin-name@1.0.0"
+            value={spec}
+            onChange={(e) => {
+              setSpec(e.target.value);
+              setErr('');
+            }}
+          />
+          <Notice>
+            从 npm 官方源读取包清单与声明文件并校验归档完整性，不执行 postinstall 脚本。
+          </Notice>
+          <div className="dialog-footer">
+            <Button variant="ghost" onClick={close}>
+              取消
+            </Button>
+            <Button
+              disabled={loading || !spec.trim()}
+              variant="primary"
+              onClick={() => preview('npm', spec.trim())}
+            >
+              解析并预览
+            </Button>
+          </div>
+        </>
+      )}
+      {activeTab === 2 && (
+        <>
+          <div className="panel my-2.5 space-y-1.5">
+            <b className="text-xs text-ink block">本地插件目录</b>
+            <p className="m-0 text-xs text-soft leading-relaxed">
+              选择包含 <code className="font-mono text-[11px]">package.json</code> 与{' '}
+              <code className="font-mono text-[11px]">prism-plugin.json</code> 的本地插件文件夹，适合本地开发调试与即时验证。
+            </p>
           </div>
           <div className="dialog-footer">
             <Button variant="ghost" onClick={close}>
-              关闭
+              取消
+            </Button>
+            <Button variant="primary" disabled={loading} onClick={() => preview('folder', '')}>
+              选择目录
+            </Button>
+          </div>
+        </>
+      )}
+      {activeTab === 3 && (
+        <>
+          <div className="panel my-2.5 space-y-1.5">
+            <b className="text-xs text-ink block">本地 .tgz 插件压缩包</b>
+            <p className="m-0 text-xs text-soft leading-relaxed">
+              选择 <code className="font-mono text-[11px]">npm pack</code> 生成的标准插件包或本机{' '}
+              <code className="font-mono text-[11px]">node-stdio</code> 插件包（≤ 8 MiB），自动识别格式并先预览清单与权限后再安装。
+            </p>
+          </div>
+          <div className="dialog-footer">
+            <Button variant="ghost" onClick={close}>
+              取消
+            </Button>
+            <Button variant="primary" disabled={loading} onClick={() => preview('tgz', '')}>
+              选择压缩包
             </Button>
           </div>
         </>
@@ -211,6 +243,7 @@ export function ConfirmInstallModal({
   }
 
   const item = info.item;
+  const sourceConflict = info?.sourceConflict || info?.item?.sourceConflict;
   const isSameVersion = isSamePluginVersion(info);
   const isUpgrade = Boolean(info.before && !isSameVersion);
   const isDowngrade = Boolean(
@@ -302,6 +335,27 @@ export function ConfirmInstallModal({
     </div>
   );
 
+  // 状态 0：来源冲突防劫持拦截
+  if (sourceConflict) {
+    return (
+      <>
+        {pluginHeader(true)}
+        <div className="my-2.5 rounded-panel border border-critical/50 bg-critical/10 p-3.5 space-y-2 text-xs">
+          <div className="font-semibold text-critical">来源冲突 · 已阻止安装</div>
+          <p className="m-0 text-ink leading-relaxed">{String(sourceConflict)}</p>
+          <p className="m-0 text-soft leading-relaxed">
+            请先在已安装列表中卸载原插件后再重新安装。
+          </p>
+        </div>
+        <div className="dialog-footer">
+          <Button variant="primary" onClick={close}>
+            关闭
+          </Button>
+        </div>
+      </>
+    );
+  }
+
   // 状态 A：同版本
   if (isSameVersion) {
     return (
@@ -339,24 +393,74 @@ export function ConfirmInstallModal({
 
   // 状态 B：版本升级 / 降级覆盖（聚焦本次变更）
   if (isUpgrade) {
+    const sourceBadgeLabel = item.officialOverride
+      ? '官方独立仓'
+      : item.kind === 'git'
+        ? '社区开源'
+        : item.kind === 'npm'
+          ? 'npm 社区包'
+          : item.kind === 'tgz'
+            ? '本地压缩包'
+            : '本地目录';
+    const hasSha256 = Boolean(item.bundleSha256 || item.sha256);
+    const safetyHint = item.officialOverride
+      ? '更新将独立部署并保留随包内置版，随时可一键恢复内置版且不丢失账号'
+      : isDowngrade
+        ? '目标版本低于当前已装版本；降级将自动保留当前版本快照，随时可一键回滚且不丢失账号'
+        : '升级将自动保留上一版本快照，随时可一键回滚且不丢失账号';
+
     return (
       <>
         {pluginHeader(true)}
         {unverifiedGitWarning}
         <div
           className={
-            'my-2.5 rounded-panel border px-3.5 py-2.5 flex items-center justify-between gap-2 flex-wrap text-xs ' +
-            (isDowngrade ? 'border-warning/40 bg-warning/10' : 'border-accent/35 bg-accent/10')
+            'my-2.5 rounded-panel border px-3.5 py-3 space-y-2 ' +
+            (isDowngrade ? 'border-warning/40 bg-warning/[0.08]' : 'border-accent/35 bg-accent/[0.08]')
           }
         >
-          <span className="font-mono text-ink font-medium">
-            v{info.before.version}
-            {info.before.commit ? ` (${info.before.commit.slice(0, 7)})` : ''} → v{item.version}
-            {item.commit ? ` (${item.commit.slice(0, 7)})` : ''}
-          </span>
-          <span className={isDowngrade ? 'text-warning font-medium' : 'text-soft'}>
-            {isDowngrade ? '注意：目标版本低于当前已装版本（将覆盖降级，支持回滚）' : '保留旧版本快照，支持一键回滚'}
-          </span>
+          <div className="flex items-center justify-between gap-2 flex-wrap">
+            <div className="inline-flex items-center gap-2 flex-wrap text-xs">
+              <span className="inline-flex items-center gap-1 rounded-control border border-edge bg-base/80 px-2 py-0.5 font-mono text-soft">
+                <span>当前 v{info.before.version}</span>
+                {info.before.commit && (
+                  <span className="text-[10.5px] text-muted">({info.before.commit.slice(0, 7)})</span>
+                )}
+              </span>
+              <span className="text-muted font-medium" aria-hidden="true">
+                →
+              </span>
+              <span
+                className={
+                  'inline-flex items-center gap-1 rounded-control border px-2 py-0.5 font-mono font-semibold ' +
+                  (isDowngrade
+                    ? 'border-warning/40 bg-warning/15 text-warning'
+                    : 'border-accent/40 bg-accent/15 text-accent-bright')
+                }
+              >
+                <span>{isDowngrade ? '目标版本' : '新版本'} v{item.version}</span>
+                {item.commit && (
+                  <span className="text-[10.5px] opacity-80">({item.commit.slice(0, 7)})</span>
+                )}
+              </span>
+            </div>
+            <div className="inline-flex items-center gap-1.5 flex-wrap shrink-0">
+              <Tag accent={Boolean(item.officialOverride)} className="h-5 px-1.5 text-[10.5px] leading-none">
+                {sourceBadgeLabel}
+              </Tag>
+              {hasSha256 && (
+                <span
+                  className="inline-flex items-center h-5 px-1.5 rounded-md border border-positive/30 bg-positive/10 text-[10.5px] font-medium text-positive whitespace-nowrap"
+                  title={`SHA-256: ${item.bundleSha256 || item.sha256}`}
+                >
+                  SHA-256 已校验
+                </span>
+              )}
+            </div>
+          </div>
+          <div className={'text-[11.5px] leading-relaxed ' + (isDowngrade ? 'text-warning' : 'text-soft')}>
+            {safetyHint}
+          </div>
         </div>
 
         {permDiff?.expanded && (
@@ -464,7 +568,7 @@ export function ConfirmInstallModal({
             disabled={loading}
             onClick={() => mutate('install', { ticket: info.ticket })}
           >
-            {isDowngrade ? '确认降级' : '确认升级'}
+            {isDowngrade ? '确认降级' : '立即更新'}
           </Button>
         </div>
       </>
@@ -573,7 +677,7 @@ export function ConfirmInstallModal({
           disabled={loading}
           onClick={() => mutate('install', { ticket: info.ticket })}
         >
-          确认安装
+          立即安装
         </Button>
       </div>
     </>

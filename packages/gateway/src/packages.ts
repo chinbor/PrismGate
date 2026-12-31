@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import { capabilities as allowedCapabilities, codeFiles, isCodeManifest, safeFile, readBundle, safeSvgDataUrl, safeIconDataUrl, validatePermissions, validatePrerequisites } from './code-bundle.js';
 import { diffPermissions, extractChangelogRange, fetchGitHubCompareSummary } from './changelog.js';
+import { samePluginSource } from './code-install.js';
 import { isOfficialOverridePackage } from './plugin-registry.js';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
@@ -707,16 +708,81 @@ async function bundled(input: any, load: (name: string) => Promise<string | unde
   return { ...parsed, ...await readBundle(JSON.parse(input.package), JSON.parse(input.manifest), input, load) };
 }
 
+function extractTgzFiles(raw: Buffer): Map<string, string> {
+  const chunksByFile = new Map<string, Buffer[]>();
+  const tar = list({
+    sync: true,
+    strict: true,
+    onReadEntry(entry) {
+      const lower = entry.path.toLowerCase();
+      const normalized =
+        entry.path === 'package/package.json' || entry.path === 'package/prism-plugin.json'
+          ? entry.path
+          : lower === 'package/readme.md'
+            ? 'package/README.md'
+            : lower === 'package/changelog.md'
+              ? 'package/CHANGELOG.md'
+              : lower === 'package/icon.svg'
+                ? 'package/icon.svg'
+                : entry.path.startsWith('package/') && safeFile(entry.path.slice(8))
+                  ? entry.path
+                  : '';
+      if (!normalized) return;
+      check(entry.type === 'File' && entry.size <= 262144 && !chunksByFile.has(normalized));
+      const chunks: Buffer[] = [];
+      chunksByFile.set(normalized, chunks);
+      entry.on('data', (chunk) => chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)));
+    },
+  });
+  tar.end(gunzipSync(raw, { maxOutputLength: 8388608 }));
+  const files = new Map<string, string>();
+  for (const [name, chunks] of chunksByFile) {
+    files.set(name, Buffer.concat(chunks).toString('utf8'));
+  }
+  return files;
+}
+
 async function previewCore(a: any) {
   const { kind, spec = '' } = a;
   check(typeof spec === 'string' && spec.length <= 300 && !spec.includes('..'));
-  if (kind === 'example')
-    return {
-      ...parse(pair(path.resolve(root, '../config/plugin-examples/flow-video'))),
-      kind,
-      source: '随包示例',
-    };
   if (kind === 'folder') return { ...await bundled(a, async name => a.bundleFiles?.[name]), kind, source: '本地文件夹' };
+  if (kind === 'tgz') {
+    check(typeof a.archiveBase64 === 'string' && a.archiveBase64.length > 0, '请选择有效的 .tgz 压缩包');
+    const maxBytes = 8 * 1024 * 1024;
+    check(a.archiveBase64.length <= Math.ceil((maxBytes * 4) / 3) + 64, '请选择 8 MiB 以内的 .tgz 压缩包');
+    const raw = Buffer.from(a.archiveBase64, 'base64');
+    check(raw.byteLength > 0, '请选择有效的 .tgz 压缩包');
+    check(raw.byteLength <= maxBytes, '请选择 8 MiB 以内的 .tgz 压缩包');
+    let files: Map<string, string>;
+    try {
+      files = extractTgzFiles(raw);
+    } catch (err: any) {
+      if (err instanceof Error && err.message === '插件包格式错误') throw err;
+      throw Error('无法解析 .tgz 压缩包，请确认是有效的 npm 归档');
+    }
+    const parsed = await bundled(
+      {
+        package: files.get('package/package.json'),
+        manifest: files.get('package/prism-plugin.json'),
+        readme: files.get('package/README.md'),
+        changelog: files.get('package/CHANGELOG.md'),
+        icon: files.get('package/icon.svg'),
+      },
+      async (name) => files.get('package/' + name),
+    );
+    const safeFileName = path
+      .basename(String(a.fileName || ''))
+      .replace(/[\x00-\x1f\x7f]/g, '')
+      .trim()
+      .slice(0, 120);
+    const integrity = 'sha256-' + createHash('sha256').update(raw).digest('hex');
+    return {
+      ...parsed,
+      kind: 'tgz',
+      source: safeFileName || '本地压缩包 (.tgz)',
+      integrity,
+    };
+  }
   if (kind === 'git') {
     const sub = spec.match(gitSubdirPattern);
     const m = sub ? null : spec.match(gitPattern);
@@ -735,20 +801,28 @@ async function previewCore(a: any) {
       get(base + 'CHANGELOG.md', 262144, { noCache: true }).catch(() => null),
       get(base + 'icon.svg', 16384, { noCache: true }).catch(() => null),
     ]);
-    return {
-      ...await bundled({
+    const parsed = await bundled({
         package: pkgBuf.toString(),
         manifest: manifestBuf.toString(),
         readme: readmeBuf?.toString(),
         changelog: changelogBuf?.toString(),
         icon: iconBuf?.toString('utf8'),
-      }, async name => (await get(base + name, 262144, { noCache: true })).toString()),
+      }, async name => (await get(base + name, 262144, { noCache: true })).toString());
+    if (parsed.officialOverride) {
+      const normalizedRepo = repo.replace(/\.git$/i, '').toLowerCase();
+      const isOfficialRepo =
+        normalizedRepo === `prismgate-dev/prismgate-plugin-${parsed.id}` ||
+        (normalizedRepo === 'prismgate-dev/prismgate' && subdir === `plugins/${parsed.id}`);
+      check(isOfficialRepo, '内置产品不可覆盖');
+    }
+    return {
+      ...parsed,
       kind,
       source: spec,
       commit,
     };
   }
-  check(kind === 'npm');
+  check(kind === 'npm', '不支持的安装来源类型');
   const m = spec.match(pkgPattern);
   check(m, 'npm 包名无效');
   const name = m[1],
@@ -766,30 +840,7 @@ async function previewCore(a: any) {
     'sha512-' + createHash('sha512').update(raw).digest('base64') === meta.dist.integrity,
     '归档完整性错误',
   );
-  const files = new Map<string, string>();
-  const tar = list({
-    sync: true,
-    strict: true,
-    onReadEntry(entry) {
-      const lower = entry.path.toLowerCase();
-      const normalized =
-        entry.path === 'package/package.json' || entry.path === 'package/prism-plugin.json'
-          ? entry.path
-          : lower === 'package/readme.md'
-            ? 'package/README.md'
-            : lower === 'package/changelog.md'
-              ? 'package/CHANGELOG.md'
-              : lower === 'package/icon.svg'
-                ? 'package/icon.svg'
-                : entry.path.startsWith('package/') && safeFile(entry.path.slice(8)) ? entry.path : '';
-      if (!normalized) return;
-      check(entry.type === 'File' && entry.size <= 262144 && !files.has(normalized));
-      files.set(normalized, '');
-      entry.setEncoding('utf8');
-      entry.on('data', (chunk) => files.set(normalized, files.get(normalized) + String(chunk)));
-    },
-  });
-  tar.end(gunzipSync(raw, { maxOutputLength: 8388608 }));
+  const files = extractTgzFiles(raw);
   const parsed = await bundled({
     package: files.get('package/package.json'),
     manifest: files.get('package/prism-plugin.json'),
@@ -804,6 +855,23 @@ async function previewCore(a: any) {
 export async function preview(a: any, before?: any) {
   const item: any = await previewCore(a);
   if (!before || typeof before !== 'object') return item;
+
+  const hasSourceIdentity =
+    before.packageName !== undefined ||
+    before.kind !== undefined ||
+    before.source !== undefined ||
+    before.spec !== undefined;
+  if (hasSourceIdentity) {
+    const sourceCheck = samePluginSource(before, item, {
+      allowOfficialOverride: Boolean(item.officialOverride && isOfficialOverridePackage(item.packageName, item.id, ids)),
+    });
+    if (!sourceCheck.ok) {
+      return {
+        ...item,
+        sourceConflict: sourceCheck.reason,
+      };
+    }
+  }
 
   const versionChanged = Boolean(before.version && item.version && before.version !== item.version);
   const commitChanged = Boolean(before.commit && item.commit && before.commit !== item.commit);

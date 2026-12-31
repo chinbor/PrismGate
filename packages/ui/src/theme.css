@@ -36,30 +36,30 @@
 /* 主题 2：极简浅色 */
 :root[data-theme='light'] {
   color-scheme: light;
-  --prism-bg-base: #f3f5f9;
+  --prism-bg-base: #eff2f7;
   --prism-bg-surface: #ffffff;
-  --prism-bg-raised: #f8fafc;
-  --prism-bg-hover: #eef2f8;
-  --prism-border: rgba(15, 23, 42, 0.1);
-  --prism-border-strong: rgba(15, 23, 42, 0.18);
+  --prism-bg-raised: #f7f9fc;
+  --prism-bg-hover: #eaeff6;
+  --prism-border: rgba(15, 23, 42, 0.095);
+  --prism-border-strong: rgba(15, 23, 42, 0.17);
   --prism-text: #0f172a;
   --prism-text-soft: #475569;
-  --prism-text-muted: #64748b;
+  --prism-text-muted: #5a6679;
   --prism-text-on-accent: #ffffff;
   --prism-accent: #4f5ef0;
   --prism-accent-bright: #3d4be0;
-  --prism-accent-soft: rgba(79, 94, 240, 0.11);
+  --prism-accent-soft: rgba(79, 94, 240, 0.1);
   --prism-info: #0369a1;
   --prism-success: #15803d;
   --prism-warning: #b45309;
   --prism-danger: #dc2626;
   --prism-chart: #5b6cf0;
-  --prism-tint-subtle: rgba(15, 23, 42, 0.025);
-  --prism-tint: rgba(15, 23, 42, 0.055);
-  --prism-tint-hover: rgba(15, 23, 42, 0.09);
+  --prism-tint-subtle: rgba(15, 23, 42, 0.028);
+  --prism-tint: rgba(15, 23, 42, 0.052);
+  --prism-tint-hover: rgba(15, 23, 42, 0.088);
   --prism-media-bg: rgba(15, 23, 42, 0.06);
   --prism-backdrop: rgba(15, 23, 42, 0.35);
-  scrollbar-color: rgba(15, 23, 42, 0.2) transparent;
+  scrollbar-color: rgba(15, 23, 42, 0.22) transparent;
   scrollbar-width: thin;
 }
 
@@ -178,7 +178,7 @@
     @apply px-2.5 pt-4 pb-1.5 font-medium tracking-wider uppercase;
   }
   .count {
-    @apply ml-auto font-mono text-[11px] px-1.5 py-0.5 rounded text-soft;
+    @apply ml-auto inline-flex items-center justify-center min-w-5 h-[18px] px-1.5 rounded font-mono text-[11px] leading-none tabular-nums text-soft;
     background-color: var(--prism-tint);
   }
   .menu {
@@ -217,7 +217,7 @@
     @apply px-gutter pt-6 pb-4 flex-wrap gap-3;
   }
   .toolbar {
-    @apply px-gutter pb-3.5 flex-wrap gap-2.5;
+    @apply px-gutter pb-3.5 flex-wrap gap-2;
   }
   .pad {
     @apply px-gutter pb-4;
@@ -228,7 +228,10 @@
     @apply min-h-8 rounded-control border border-edge text-xs transition-colors duration-150;
   }
   .btn {
-    @apply px-3 py-1.5 justify-center font-medium gap-1.5 whitespace-nowrap bg-raised text-ink hover:bg-hover hover:border-edge-strong;
+    @apply h-8 px-3 py-0 justify-center font-medium gap-1.5 leading-none whitespace-nowrap bg-raised text-ink hover:bg-hover hover:border-edge-strong;
+  }
+  :root[data-theme='light'] .btn:not(.primary):not(.danger):not(.ghost) {
+    box-shadow: 0 1px 1px rgba(15, 23, 42, 0.04);
   }
   .btn.primary {
     @apply text-on-accent border-transparent font-medium;
@@ -248,23 +251,26 @@
     background-color: var(--prism-tint);
   }
   .btn.sm {
-    @apply min-h-7 px-2.5 py-1 text-[11px];
+    @apply min-h-7 h-7 px-2.5 py-0 text-[11px] leading-none;
   }
   .kbd {
-    @apply inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-mono text-soft border border-edge leading-none;
+    @apply inline-flex items-center h-[18px] px-1.5 rounded text-[10px] font-mono text-soft border border-edge leading-none;
     background-color: var(--prism-tint);
   }
   .search {
-    @apply bg-base px-2.5 w-60 text-muted border-edge-strong/80;
+    @apply h-8 bg-base px-2.5 w-60 text-muted border-edge-strong/80;
   }
   .search input {
-    @apply outline-none w-full min-w-0 text-ink bg-transparent placeholder:text-muted;
+    @apply outline-none w-full min-w-0 h-full text-xs leading-none text-ink bg-transparent placeholder:text-muted;
   }
   .field {
-    @apply block w-full bg-base px-3 py-2 text-ink outline-none border-edge-strong/80 placeholder:text-muted;
+    @apply block w-full h-8 bg-base px-3 py-0 text-xs leading-none text-ink outline-none border-edge-strong/80 placeholder:text-muted;
+  }
+  textarea.field {
+    @apply h-auto min-h-[72px] py-2 leading-5;
   }
   .field.compact {
-    @apply w-auto m-0 py-1.5 bg-raised;
+    @apply w-auto m-0 bg-raised;
   }
   .search:focus-within,
   .field:focus {
@@ -287,14 +293,17 @@
     box-shadow: inset 0 -2px 0 var(--prism-accent);
   }
   .group {
-    @apply h-8 px-gutter border-y border-edge text-[11px] font-semibold tracking-wide text-soft;
+    @apply h-8 px-gutter border-y border-edge text-[11px] leading-none font-semibold tracking-wide text-soft tabular-nums;
     background-color: var(--prism-tint-subtle);
   }
   .line {
-    @apply w-full min-h-[56px] px-gutter py-2.5 gap-3.5 border-b border-edge text-left transition-colors duration-150;
+    @apply w-full min-h-[56px] px-gutter py-2.5 gap-3.5 border-b border-edge text-left transition-[background-color,border-color] duration-150 ease-out;
   }
   button.line:hover {
-    background-color: var(--prism-tint-subtle);
+    background-color: var(--prism-tint);
+  }
+  button.line:focus-visible {
+    @apply outline-2 outline-accent/80 -outline-offset-2;
   }
   .logo-box {
     @apply grid place-items-center size-9 rounded-lg border border-edge shrink-0;
@@ -304,14 +313,14 @@
     @apply w-28 lg:w-36 text-[13.5px] font-semibold text-ink tracking-tight;
   }
   .tag {
-    @apply inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-medium text-soft border border-edge whitespace-nowrap;
+    @apply inline-flex items-center h-6 px-2 rounded-md text-[11px] leading-none font-medium text-soft border border-edge whitespace-nowrap shrink-0 align-middle;
     background-color: var(--prism-tint);
   }
   .tag.accent {
     @apply bg-accent/15 text-accent-bright border-accent/25;
   }
   .status {
-    @apply inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-medium whitespace-nowrap border;
+    @apply inline-flex items-center h-6 gap-1.5 px-2.5 rounded-full text-[11px] leading-none font-medium whitespace-nowrap border shrink-0 align-middle;
   }
   .status.success {
     @apply text-positive bg-positive/10 border-positive/25;
@@ -332,23 +341,33 @@
   .status.success .dot {
     box-shadow: 0 0 6px var(--prism-success);
   }
+  :root[data-theme='light'] .status.success .dot {
+    box-shadow: 0 0 0 2px rgba(21, 128, 61, 0.16);
+  }
   .avatar {
     @apply grid place-items-center size-8 rounded-full bg-picked border border-accent/25 text-xs font-semibold text-accent-bright shrink-0;
   }
   .panel {
     @apply p-4 bg-raised border border-edge rounded-panel mb-3.5 leading-6 wrap-anywhere;
   }
+  :root[data-theme='light'] .panel,
+  :root[data-theme='light'] .stat-card {
+    box-shadow: 0 1px 2px rgba(15, 23, 42, 0.035);
+  }
   .panel-title {
-    @apply text-[13.5px] font-semibold text-ink mb-1;
+    @apply text-[13.5px] leading-5 font-semibold text-ink mb-1;
   }
   .code-bar {
-    @apply flex items-center gap-2 px-3 py-2 rounded-control bg-base border border-edge my-2;
+    @apply flex items-center gap-2 min-h-10 min-w-0 px-3 py-1.5 rounded-control bg-base border border-edge my-2;
+  }
+  .code-bar code {
+    @apply leading-5;
   }
   .stats {
     @apply grid grid-cols-1 sm:grid-cols-3 gap-3 mb-3.5;
   }
   .stat-card {
-    @apply p-4 bg-raised border border-edge rounded-panel flex flex-col gap-1;
+    @apply p-4 bg-raised border border-edge rounded-panel flex flex-col gap-1.5 min-w-0;
   }
   .stat-card b {
     @apply text-[26px] leading-8 font-semibold tracking-tight tabular-nums text-ink;
@@ -384,10 +403,10 @@
     background-color: var(--prism-tint-subtle);
   }
   .theme-switch {
-    @apply inline-flex items-center p-0.5 rounded-control border border-edge bg-base gap-0.5;
+    @apply inline-flex items-center h-8 p-0.5 rounded-control border border-edge bg-base gap-0.5;
   }
   .theme-switch button {
-    @apply inline-flex items-center gap-1 px-2.5 py-1 rounded-[5px] text-[11px] font-medium text-soft transition-colors duration-150 hover:text-ink;
+    @apply inline-flex items-center h-full gap-1 px-2.5 rounded-[5px] text-[11px] leading-none font-medium text-soft transition-colors duration-150 hover:text-ink;
   }
   .theme-switch button[aria-pressed='true'] {
     @apply bg-raised text-ink shadow-xs;
@@ -399,10 +418,10 @@
     @apply w-auto min-w-[132px];
   }
   .select-trigger {
-    @apply w-full min-h-8 px-3 py-1.5 rounded-control border border-edge-strong/80 bg-base text-xs text-ink flex items-center justify-between gap-2 text-left transition-colors duration-150 hover:border-edge-strong;
+    @apply w-full min-h-8 h-8 px-3 py-0 rounded-control border border-edge-strong/80 bg-base text-xs leading-none text-ink flex items-center justify-between gap-2 text-left transition-colors duration-150 hover:border-edge-strong;
   }
   .select-trigger.compact {
-    @apply bg-raised min-h-8 py-1 px-2.5;
+    @apply bg-raised min-h-8 h-8 py-0 px-2.5;
   }
   .select-trigger.open,
   .select-trigger:focus-visible {

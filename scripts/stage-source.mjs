@@ -22,7 +22,6 @@ include('assets', 'logo.png logo.svg logo.ico');
 include('scripts', 'stage-source.mjs plugin-dev.mjs generate-inventory.mjs daily-radar.mjs build-market.mjs sync-official-plugins.mjs');
 include('notebooks', 'MiniMax_H3_A100.ipynb');
 include('config', 'preinstalled.json plugin-market.json market-submissions.json');
-include('config/plugin-examples/flow-video', 'package.json prism-plugin.json');
 include('packages/gateway', 'package.json README.md');
 include(
   'packages/gateway/src',
@@ -52,7 +51,7 @@ include(
 );
 include(
   'tests/unit',
-  'account-benefits.test.mjs account-scheduler.test.mjs app-updater.test.mjs changelog-updates.test.mjs community-web.test.mjs flow-colab.test.mjs health-backup-diag.test.mjs media-preview.test.mjs plugin-platform-v2.test.mjs plugin-registry.test.mjs plugin-sdk.test.mjs plugins-protocol.test.mjs prerequisite-manager.test.mjs storage-manager.test.mjs storage-rpc.test.mjs ui-theme.test.mjs',
+  'account-benefits.test.mjs account-scheduler.test.mjs app-updater.test.mjs changelog-updates.test.mjs community-web.test.mjs flow-colab.test.mjs health-backup-diag.test.mjs media-preview.test.mjs plugin-install-modes.test.mjs plugin-platform-v2.test.mjs plugin-registry.test.mjs plugin-sdk.test.mjs plugins-protocol.test.mjs prerequisite-manager.test.mjs storage-manager.test.mjs storage-rpc.test.mjs ui-theme.test.mjs',
 );
 include(
   'tests/integration',

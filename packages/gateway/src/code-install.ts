@@ -16,6 +16,61 @@ type CodeInstallDependencies = {
   saveOverrideVersion?: (id: string, overrides: Record<string, any>) => void;
 };
 
+export const SOURCE_CONFLICT_REPO_ERROR =
+  '检测到同名插件来源仓库变更，为防止账号与数据被劫持，请先卸载原插件后再安装';
+export const SOURCE_CONFLICT_KIND_ERROR =
+  '检测到同名插件安装来源类型变更，为防止账号与数据被劫持，请先卸载原插件后再安装';
+export const SOURCE_CONFLICT_PKG_ERROR =
+  '检测到同名插件包名变更，为防止账号与数据被劫持，请先卸载原插件后再安装';
+
+export function extractGitHubRepo(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim().replace(/^git\+/, '');
+  if (!trimmed) return null;
+  const sub = trimmed.match(
+    /^https:\/\/github\.com\/([\w-]+\/[\w.-]+?)(?:\.git)?\/tree\/[^?#]+/i,
+  );
+  if (sub) return sub[1].replace(/\.git$/i, '').replace(/\/+$/, '').toLowerCase();
+  const base = trimmed.match(
+    /^https:\/\/github\.com\/([\w-]+\/[\w.-]+?)(?:\.git)?(?:[/?#].*)?$/i,
+  );
+  if (!base) return null;
+  return base[1].replace(/\.git$/i, '').replace(/\/+$/, '').toLowerCase();
+}
+
+export function samePluginSource(
+  before: any,
+  next: any,
+  options?: { allowOfficialOverride?: boolean },
+): { ok: boolean; reason?: string } {
+  if (!before || !next) return { ok: true };
+  if (options?.allowOfficialOverride || (before.officialOverride && next.officialOverride)) {
+    if (before.packageName && next.packageName && before.packageName !== next.packageName) {
+      return { ok: false, reason: SOURCE_CONFLICT_PKG_ERROR };
+    }
+    return { ok: true };
+  }
+  if (before.packageName !== next.packageName) {
+    return { ok: false, reason: SOURCE_CONFLICT_PKG_ERROR };
+  }
+  const beforeKind = typeof before.kind === 'string' ? before.kind : '';
+  const nextKind = typeof next.kind === 'string' ? next.kind : '';
+  const isLocalKind = (k: string) => k === 'folder' || k === 'tgz';
+  if (beforeKind && nextKind && beforeKind !== nextKind) {
+    if (!(isLocalKind(beforeKind) && isLocalKind(nextKind))) {
+      return { ok: false, reason: SOURCE_CONFLICT_KIND_ERROR };
+    }
+  }
+  if (beforeKind === 'git' || nextKind === 'git') {
+    const beforeRepo = extractGitHubRepo(before.source ?? before.spec);
+    const nextRepo = extractGitHubRepo(next.source ?? next.spec);
+    if (!beforeRepo || !nextRepo || beforeRepo !== nextRepo) {
+      return { ok: false, reason: SOURCE_CONFLICT_REPO_ERROR };
+    }
+  }
+  return { ok: true };
+}
+
 export function createCodeInstaller({
   home,
   pluginHost,
@@ -55,6 +110,10 @@ export function createCodeInstaller({
     const dir = codeDir(id);
     const prevDir = prevCodeDir(id);
     const old = installed[id];
+    if (old?.current) {
+      const sourceCheck = samePluginSource(old.current, item);
+      if (!sourceCheck.ok) throw Error(sourceCheck.reason || SOURCE_CONFLICT_REPO_ERROR);
+    }
     if (!files || Object.keys(files).length !== fileList.length || bundleDigest(fileList, files) !== item.bundleSha256)
       throw Error('安装文件与预览不一致');
     if (products.some(p => p.service === item.service) ||

@@ -791,6 +791,33 @@ function App() {
       });
       return;
     }
+    if (kind === 'tgz') {
+      work(async () => {
+        const x = await api('tgz');
+        if (!x) return;
+        if (x.importedProvider) {
+          const [, freshStatus, freshUpdates] = await Promise.all([
+            reload(),
+            api('status').catch(() => null),
+            api('checkTopicUpdates').catch(() => null),
+          ]);
+          if (freshStatus) {
+            O(true);
+            S(freshStatus);
+          }
+          if (freshUpdates) setTopicUpdates(normalizeTopicUpdates(freshUpdates));
+          M('');
+          showToast('本地代码插件已导入，请进入插件详情核对摘要并授权');
+          if (x.id) setPage(1, x.id, true);
+          else if (page === 1 && !details && !archive) refresh((n) => n + 1);
+          else setPage(1);
+          return;
+        }
+        I(x);
+        M('确认安装');
+      });
+      return;
+    }
     const seq = ++previewSeqRef.current;
     E('');
     I({ loading: true, kind, spec: value });
@@ -1128,11 +1155,11 @@ function App() {
               toggle: () => mutate('toggle', { id: product }),
               upgrade: () => availableUpdate && preview(availableUpdate.kind, availableUpdate.spec),
               reload: () =>
-                pack.kind === 'example'
-                  ? preview('example')
-                  : pack.kind === 'folder'
-                    ? preview('folder')
-                    : install(pack.kind === 'git' ? 1 : 0, pack.source),
+                pack.kind === 'folder'
+                  ? preview('folder')
+                  : pack.kind === 'tgz'
+                    ? preview('tgz')
+                    : install(pack.kind === 'npm' ? 1 : 0, pack.source),
               rollback: () =>
                 ext?.previous && confirm('回滚到 ' + ext.previous.version, 'rollback', { id: product }),
               restoreBuiltin: () =>

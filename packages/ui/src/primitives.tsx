@@ -68,6 +68,7 @@ export function Badge({
         ? 'danger'
         : value === '已停用' ||
             value === '已取消' ||
+            value === '已撤销' ||
             value === '未运行' ||
             value === '未连接' ||
             value === '未启用'
@@ -75,7 +76,7 @@ export function Badge({
           : 'warn');
   return (
     <span className={cn('status', resolved, className)}>
-      <i className="dot" />
+      <i className="dot" aria-hidden="true" />
       {value}
     </span>
   );
@@ -152,7 +153,7 @@ export function LoadingState({
   className?: string;
 }) {
   return (
-    <div className={cn('empty flex items-center justify-center gap-2.5', className)} role="status" aria-live="polite">
+    <div className={cn('blank flex items-center justify-center gap-2.5', className)} role="status" aria-live="polite">
       <Spinner size={size} className="text-accent-bright" />
       <span>{label}</span>
     </div>
@@ -220,9 +221,9 @@ export function StatCard({
 }) {
   return (
     <div className={cn('stat-card', className)}>
-      <small>{label}</small>
-      <b>{value}</b>
-      {hint ? <small>{hint}</small> : null}
+      <small className="text-xs leading-4 text-soft">{label}</small>
+      <b className="tabular-nums">{value}</b>
+      {hint ? <span className="text-[11px] leading-4 text-muted mt-auto">{hint}</span> : null}
     </div>
   );
 }
@@ -239,7 +240,7 @@ export function CodeBar({
   return (
     <div className={cn('code-bar', className)}>
       <code className="fill">{children}</code>
-      {action}
+      {action ? <div className="shrink-0">{action}</div> : null}
     </div>
   );
 }
