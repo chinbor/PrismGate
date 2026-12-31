@@ -39,7 +39,7 @@ const gitPattern = /^https:\/\/github\.com\/([\w-]+\/[\w.-]+?)(?:\.git)?(?:#([\w
 const gitSubdirPattern =
   /^https:\/\/github\.com\/([\w-]+\/[\w.-]+)\/tree\/([\w.-]+)\/([A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+){0,2})$/;
 const officialGitSpecPattern =
-  /^https:\/\/github\.com\/prismgate-dev\/PrismGate\/tree\/(?:main|[a-f0-9]{40})\/plugins\/[a-z][a-z0-9-]{1,62}$/;
+  /^https:\/\/github\.com\/prismgate-dev\/(?:prismgate-plugin-[a-z][a-z0-9-]{1,62}(?:#(?:main|[a-f0-9]{40}))?|PrismGate\/tree\/(?:main|[a-f0-9]{40})\/plugins\/[a-z][a-z0-9-]{1,62})$/;
 function check(ok: unknown, msg = '插件包格式错误'): asserts ok {
   if (!ok) throw Error(msg);
 }
@@ -483,52 +483,11 @@ export async function checkGitHubTopicUpdates(
   return results.filter((item): item is GitHubTopicUpdate => item !== null);
 }
 
-export async function discover(kind: string) {
-  if (kind === 'topic') {
-    const d = await json(
-      'https://api.github.com/search/repositories?q=topic:prismgate-plugin+archived:false&per_page=30',
-      { noCache: true },
-    );
-    const rawItems = Array.isArray(d?.items) ? d.items : [];
-    return Promise.all(
-      rawItems.map(async (x: any) => {
-        const avatar =
-          typeof x.owner?.avatar_url === 'string' &&
-          x.owner.avatar_url.startsWith('https://avatars.githubusercontent.com/')
-            ? x.owner.avatar_url
-            : undefined;
-        let icon: string | undefined;
-        const fullName = typeof x.full_name === 'string' ? x.full_name.trim() : '';
-        const branch = typeof x.default_branch === 'string' && x.default_branch.trim() ? x.default_branch.trim() : 'main';
-        if (/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(fullName)) {
-          try {
-            const rawIcon = await get(
-              `https://raw.githubusercontent.com/${fullName}/${encodeURIComponent(branch)}/icon.svg`,
-              16384,
-              { noCache: true },
-            );
-            icon = safeSvgDataUrl(rawIcon.toString('utf8'));
-          } catch {
-            // 仓库未提供 icon.svg 或网络拉取失败时静默回退默认图标
-          }
-        }
-        return {
-          kind: 'git',
-          spec: 'https://github.com/' + fullName,
-          name: x.name,
-          fullName,
-          summary: typeof x.description === 'string' ? x.description.slice(0, 240) : '',
-          author: x.owner?.login || '',
-          ...(icon ? { icon } : {}),
-          ...(avatar ? { avatarUrl: avatar } : {}),
-          stars: Number(x.stargazers_count || 0),
-          updatedAt: x.pushed_at || x.updated_at || '',
-          tier: 'unverified',
-        };
-      }),
-    );
-  }
-  check(kind === 'community');
+const OFFICIAL_ORG = 'prismgate-dev';
+const OFFICIAL_REPO_RE = /^prismgate-dev\/prismgate-plugin-([a-z][a-z0-9-]{1,62})$/i;
+const SAFE_REPO_FULLNAME_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
+
+async function fetchStaticMarketEntries() {
   const override = process.env.PRISMGATE_MARKET_URL;
   if (override) {
     const url = new URL(override);
@@ -547,6 +506,199 @@ export async function discover(kind: string) {
         noCache: true,
       }),
     );
+  }
+}
+
+function readLocalOfficialMarketEntries() {
+  const localPath = path.resolve(root, '../config/plugin-market.json');
+  if (!fs.existsSync(localPath)) return [];
+  try {
+    return marketEntries(JSON.parse(fs.readFileSync(localPath, 'utf8'))).filter((x) => x.tier === 'official');
+  } catch {
+    return [];
+  }
+}
+
+async function discoverOfficialFromGitHub() {
+  const d = await json(
+    `https://api.github.com/search/repositories?q=org:${OFFICIAL_ORG}+topic:prismgate-official-plugin+archived:false&per_page=30`,
+    { noCache: true },
+  );
+  const rawItems = Array.isArray(d?.items) ? d.items : [];
+  const resolved = await Promise.all(
+    rawItems.map(async (x: any) => {
+      const fullName = typeof x.full_name === 'string' ? x.full_name.trim() : '';
+      const repoMatch = OFFICIAL_REPO_RE.exec(fullName);
+      if (!repoMatch) return null;
+      const repoName = fullName.split('/')[1];
+      const branch =
+        typeof x.default_branch === 'string' && x.default_branch.trim() ? x.default_branch.trim() : 'main';
+      try {
+        const commitMeta = await json(
+          `https://api.github.com/repos/${fullName}/commits/${encodeURIComponent(branch)}`,
+          { noCache: true },
+        );
+        const commit = typeof commitMeta?.sha === 'string' ? commitMeta.sha.trim() : '';
+        if (!/^[a-f0-9]{40}$/.test(commit)) return null;
+        const rawBase = `https://raw.githubusercontent.com/${fullName}/${commit}/`;
+        const [pkgBuf, manifestBuf, iconBuf, changelogBuf] = await Promise.all([
+          get(rawBase + 'package.json', 262144, { noCache: true }),
+          get(rawBase + 'prism-plugin.json', 262144, { noCache: true }),
+          get(rawBase + 'icon.svg', 16384, { noCache: true }).catch(() => null),
+          get(rawBase + 'CHANGELOG.md', 65536, { noCache: true }).catch(() => null),
+        ]);
+        const pkg = JSON.parse(pkgBuf.toString('utf8'));
+        const m = JSON.parse(manifestBuf.toString('utf8'));
+        const id = typeof m.id === 'string' ? m.id.trim() : '';
+        const version = typeof m.version === 'string' ? m.version.trim() : '';
+        if (!id || !/^[a-z][a-z0-9-]{1,62}$/.test(id) || !/^\d+\.\d+\.\d+$/.test(version)) return null;
+        if (typeof pkg.version === 'string' && pkg.version !== version) return null;
+        const capabilities = Array.isArray(m.capabilities)
+          ? m.capabilities.filter((c: unknown) => typeof c === 'string' && allowedCapabilities.includes(c))
+          : undefined;
+        const icon = safeSvgDataUrl(iconBuf?.toString('utf8'));
+        const recentChangelog =
+          changelogBuf && changelogBuf.byteLength <= 65536
+            ? extractChangelogRange(changelogBuf.toString('utf8')) || undefined
+            : undefined;
+        let permissions: any;
+        let prerequisites: any;
+        try { permissions = validatePermissions(m.permissions); } catch {}
+        try { prerequisites = validatePrerequisites(m.prerequisites); } catch {}
+        const summary =
+          (typeof m.summary === 'string' && m.summary.trim()) ||
+          (typeof pkg.description === 'string' && pkg.description.trim()) ||
+          (typeof x.description === 'string' && x.description.trim()) ||
+          m.name ||
+          id;
+        return {
+          id,
+          name: typeof m.name === 'string' && m.name.trim() ? m.name.trim().slice(0, 48) : id,
+          version,
+          packageName: typeof pkg.name === 'string' ? pkg.name : `@prismgate/plugin-${id}`,
+          family: typeof m.family === 'string' ? m.family.trim().slice(0, 64) : '',
+          summary: String(summary).slice(0, 400),
+          ...(capabilities?.length ? { capabilities } : {}),
+          ...(typeof m.accountDriver === 'string' ? { accountDriver: m.accountDriver } : {}),
+          ...(typeof pkg.license === 'string' ? { license: pkg.license.slice(0, 64) } : {}),
+          ...(typeof m.riskNote === 'string' ? { riskNote: m.riskNote.slice(0, 48) } : {}),
+          ...(permissions ? { permissions } : {}),
+          ...(prerequisites ? { prerequisites } : {}),
+          tier: 'official',
+          kind: 'git',
+          spec: `https://github.com/${OFFICIAL_ORG}/${repoName}#${commit}`,
+          repository: `https://github.com/${fullName}`,
+          commit,
+          ...(isCodeManifest(m) ? { codePlugin: true } : {}),
+          ...(icon ? { icon } : {}),
+          ...(recentChangelog ? { recentChangelog } : {}),
+          updatedAt: x.pushed_at || x.updated_at || '',
+        };
+      } catch {
+        return null;
+      }
+    }),
+  );
+  return resolved.filter((item): item is NonNullable<typeof item> => item !== null).sort((a, b) => a.id.localeCompare(b.id));
+}
+
+export async function discover(kind: string) {
+  if (kind === 'official') {
+    try {
+      const live = await discoverOfficialFromGitHub();
+      if (live.length > 0) return live;
+    } catch {
+      // GitHub API 不可达或限流时自动回退静态官方清单
+    }
+    try {
+      const fallback = (await fetchStaticMarketEntries()).filter((x) => x.tier === 'official');
+      if (fallback.length > 0) return fallback;
+    } catch {
+      // 远端静态市场不可达时回退本地随包静态清单
+    }
+    return readLocalOfficialMarketEntries();
+  }
+  if (kind === 'topic') {
+    const d = await json(
+      'https://api.github.com/search/repositories?q=topic:prismgate-plugin+archived:false&per_page=30',
+      { noCache: true },
+    );
+    const rawItems = Array.isArray(d?.items) ? d.items : [];
+    const entries = await Promise.all(
+      rawItems.map(async (x: any) => {
+        const topics = Array.isArray(x.topics) ? x.topics.map((t: unknown) => String(t).toLowerCase()) : [];
+        if (topics.includes('prismgate-official-plugin')) return null;
+        const fullName = typeof x.full_name === 'string' ? x.full_name.trim() : '';
+        const officialRepoMatch = OFFICIAL_REPO_RE.exec(fullName);
+        if (officialRepoMatch && ids.includes(officialRepoMatch[1].toLowerCase())) return null;
+        const avatar =
+          typeof x.owner?.avatar_url === 'string' &&
+          x.owner.avatar_url.startsWith('https://avatars.githubusercontent.com/')
+            ? x.owner.avatar_url
+            : undefined;
+        let icon: string | undefined;
+        let manifestMeta: any = null;
+        const branch =
+          typeof x.default_branch === 'string' && x.default_branch.trim() ? x.default_branch.trim() : 'main';
+        if (SAFE_REPO_FULLNAME_RE.test(fullName)) {
+          const rawBase = `https://raw.githubusercontent.com/${fullName}/${encodeURIComponent(branch)}/`;
+          const [rawIcon, rawManifest] = await Promise.all([
+            get(rawBase + 'icon.svg', 16384, { noCache: true }).catch(() => null),
+            get(rawBase + 'prism-plugin.json', 65536, { noCache: true }).catch(() => null),
+          ]);
+          if (rawIcon) icon = safeSvgDataUrl(rawIcon.toString('utf8'));
+          if (rawManifest) {
+            try {
+              const parsed = JSON.parse(rawManifest.toString('utf8'));
+              if (parsed && typeof parsed === 'object') manifestMeta = parsed;
+            } catch {}
+          }
+        }
+        const manifestId =
+          typeof manifestMeta?.id === 'string' && /^[a-z][a-z0-9-]{1,62}$/.test(manifestMeta.id.trim())
+            ? manifestMeta.id.trim()
+            : undefined;
+        if (manifestId && ids.includes(manifestId)) return null;
+        const manifestName =
+          typeof manifestMeta?.name === 'string' && manifestMeta.name.trim()
+            ? manifestMeta.name.trim().slice(0, 48)
+            : undefined;
+        const manifestVersion =
+          typeof manifestMeta?.version === 'string' && /^\d+\.\d+\.\d+$/.test(manifestMeta.version.trim())
+            ? manifestMeta.version.trim()
+            : undefined;
+        const manifestCaps = Array.isArray(manifestMeta?.capabilities)
+          ? manifestMeta.capabilities.filter((c: unknown) => typeof c === 'string' && allowedCapabilities.includes(c))
+          : undefined;
+        const manifestSummary =
+          typeof manifestMeta?.summary === 'string' && manifestMeta.summary.trim()
+            ? manifestMeta.summary.trim().slice(0, 240)
+            : undefined;
+        return {
+          kind: 'git',
+          spec: 'https://github.com/' + fullName,
+          ...(manifestId ? { id: manifestId } : {}),
+          name: manifestName || x.name,
+          fullName,
+          ...(manifestVersion ? { version: manifestVersion } : {}),
+          ...(manifestCaps?.length ? { capabilities: manifestCaps } : {}),
+          summary: manifestSummary || (typeof x.description === 'string' ? x.description.slice(0, 240) : ''),
+          author: x.owner?.login || '',
+          ...(icon ? { icon } : {}),
+          ...(avatar ? { avatarUrl: avatar } : {}),
+          stars: Number(x.stargazers_count || 0),
+          updatedAt: x.pushed_at || x.updated_at || '',
+          tier: 'unverified',
+        };
+      }),
+    );
+    return entries.filter((item): item is NonNullable<typeof item> => item !== null);
+  }
+  check(kind === 'community');
+  try {
+    return await fetchStaticMarketEntries();
+  } catch {
+    return discover('official');
   }
 }
 async function bundled(input: any, load: (name: string) => Promise<string | undefined>) {

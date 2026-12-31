@@ -176,8 +176,10 @@ function App() {
       products: [],
       installed: [],
       settings: { refresh: 10, start: 1, theme: 'dark', enableTray: true, closeToBackground: true, autoLaunch: false },
+      official: [],
       community: [],
       topic: [],
+      officialUpdatedAt: null,
       communityUpdatedAt: null,
       topicUpdatedAt: null,
     }),
@@ -313,8 +315,16 @@ function App() {
   };
 
   const busyRef = useRef(false);
-  const marketSyncingRef = useRef<{ community: boolean; topic: boolean }>({ community: false, topic: false });
-  const marketSyncAttemptRef = useRef<{ community: number; topic: number }>({ community: 0, topic: 0 });
+  const marketSyncingRef = useRef<{ official: boolean; community: boolean; topic: boolean }>({
+    official: false,
+    community: false,
+    topic: false,
+  });
+  const marketSyncAttemptRef = useRef<{ official: number; community: number; topic: number }>({
+    official: 0,
+    community: 0,
+    topic: 0,
+  });
   const setPage = (n: number, id = '', detail = false) => {
     if (n === page && id === product && detail === details && !archive) return;
     P(n);
@@ -345,9 +355,14 @@ function App() {
     setCatalogLoaded(true);
     return c;
   };
-  const syncMarketInBackground = async (kind: 'community' | 'topic') => {
+  const syncMarketInBackground = async (kind: 'official' | 'community' | 'topic') => {
     if (isTestRuntime() || !online || !catalogLoaded || marketSyncingRef.current[kind]) return;
-    const updatedAt = kind === 'community' ? cat.communityUpdatedAt : cat.topicUpdatedAt;
+    const updatedAt =
+      kind === 'official'
+        ? cat.officialUpdatedAt
+        : kind === 'community'
+          ? cat.communityUpdatedAt
+          : cat.topicUpdatedAt;
     const now = Date.now();
     if (typeof updatedAt === 'number' && Number.isFinite(updatedAt) && now - updatedAt < MARKET_SYNC_TTL_MS) {
       return;
@@ -361,16 +376,20 @@ function App() {
     try {
       await api('discover', { kind });
       await reload();
-      api('checkTopicUpdates')
-        .then((res) => {
-          if (res) setTopicUpdates(normalizeTopicUpdates(res));
-        })
-        .catch(() => {});
+      if (kind === 'topic') {
+        api('checkTopicUpdates')
+          .then((res) => {
+            if (res) setTopicUpdates(normalizeTopicUpdates(res));
+          })
+          .catch(() => {});
+      }
     } catch {
       // 后台静默同步失败不打扰用户
     } finally {
       marketSyncingRef.current[kind] = false;
-      setMarketSyncing(marketSyncingRef.current.community || marketSyncingRef.current.topic);
+      setMarketSyncing(
+        marketSyncingRef.current.official || marketSyncingRef.current.community || marketSyncingRef.current.topic,
+      );
     }
   };
   useEffect(() => window.gate.loginState((id, status) => {
@@ -505,11 +524,11 @@ function App() {
   const mode = details ? ['accounts', 'models', 'about'][tab] : pages[page][0];
   useEffect(() => {
     if (!online || !catalogLoaded || isTestRuntime()) return;
-    void syncMarketInBackground('community');
+    void syncMarketInBackground('official');
     if (mode === 'plugins' && tab === 1) {
       void syncMarketInBackground('topic');
     }
-  }, [online, catalogLoaded, mode, tab, cat.communityUpdatedAt, cat.topicUpdatedAt]);
+  }, [online, catalogLoaded, mode, tab, cat.officialUpdatedAt, cat.topicUpdatedAt]);
   useEffect(() => {
     let live = true;
     if (mode !== 'tasks') U(null);
@@ -946,8 +965,10 @@ function App() {
             onCapFilterChange={setCapFilter}
             products={products}
             installed={cat.installed || []}
+            official={cat.official || []}
             community={cat.community || []}
             topic={cat.topic || []}
+            officialUpdatedAt={cat.officialUpdatedAt ?? null}
             communityUpdatedAt={cat.communityUpdatedAt ?? null}
             topicUpdatedAt={cat.topicUpdatedAt ?? null}
             marketSyncing={marketSyncing}
@@ -972,16 +993,21 @@ function App() {
             onDiscover={(kind, silent) =>
               silent
                 ? void syncMarketInBackground(kind)
-                : work(async () => {
-                    await api('discover', { kind });
-                    await reload();
-                    api('checkTopicUpdates')
-                      .then((res) => {
-                        if (res) setTopicUpdates(normalizeTopicUpdates(res));
-                      })
-                      .catch(() => {});
-                    showToast('目录已同步');
-                  }, 'discover')
+                : work(
+                    async () => {
+                      await api('discover', { kind });
+                      await reload();
+                      if (kind === 'topic') {
+                        api('checkTopicUpdates')
+                          .then((res) => {
+                            if (res) setTopicUpdates(normalizeTopicUpdates(res));
+                          })
+                          .catch(() => {});
+                      }
+                      showToast(kind === 'official' ? '官方插件更新已检查' : '社区插件目录已同步');
+                    },
+                    kind === 'official' ? 'discover-official' : 'discover',
+                  )
             }
           />
         );
@@ -1050,9 +1076,20 @@ function App() {
           />
         );
       case 'about': {
+        const officialCatalog = [
+          ...(cat.official || []),
+          ...(cat.community || []).filter(
+            (item: any) =>
+              item.tier === 'official' && !(cat.official || []).some((o: any) => o.id && o.id === item.id),
+          ),
+        ];
+        const extTopicUpdate = ext?.current?.id ? topicUpdates?.[ext.current.id] : undefined;
+        const hasExtTopicUpdate = Boolean(extTopicUpdate && extTopicUpdate.latestCommit !== ext?.current?.commit);
         const availableUpdate = ext
-          ? findCommunityUpdate(ext.current, cat.community || [])
-          : findOfficialUpdate(p, cat.community || []);
+          ? hasExtTopicUpdate
+            ? { kind: 'git', spec: extTopicUpdate!.latestSpec }
+            : findCommunityUpdate(ext.current, [...(cat.topic || []), ...(cat.community || [])])
+          : findOfficialUpdate(p, officialCatalog);
         return (
           <PluginAboutView
             key={[target.id, pack.version, pack.bundleSha256, pack.commit].join(':')}

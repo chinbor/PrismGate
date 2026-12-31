@@ -2,7 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { fork } from 'node:child_process';
 import { once } from 'node:events';
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { DatabaseSync } from 'node:sqlite';
 import { tmpdir } from 'node:os';
 import { createRequire } from 'node:module';
 import { join, resolve } from 'node:path';
@@ -546,4 +547,202 @@ test('resolveDiscoverVersionDisplay 与 formatSyncTime 正确区分本地与目�
   assert.equal(formatSyncTime(now - 10_000, now), '刚刚同步');
   assert.equal(formatSyncTime(now - 3 * 60_000, now), '3 分钟前同步');
   assert.equal(formatSyncTime(now - 2 * 3_600_000, now), '2 小时前同步');
+});
+
+test('discover(official) 拉取官方独立仓库并识别 muse 新版，异常时回退静态清单', async (t) => {
+  const museSha = 'b'.repeat(40);
+  const svgIcon = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/></svg>';
+  t.mock.method(globalThis, 'fetch', async (url) => {
+    const u = String(url);
+    if (u.includes('org:prismgate-dev+topic:prismgate-official-plugin')) {
+      return Response.json({
+        items: [
+          {
+            name: 'prismgate-plugin-muse',
+            full_name: 'prismgate-dev/prismgate-plugin-muse',
+            description: 'Muse official plugin',
+            default_branch: 'main',
+            pushed_at: '2026-06-01T00:00:00Z',
+            topics: ['prismgate-official-plugin'],
+          },
+        ],
+      });
+    }
+    if (u === 'https://api.github.com/repos/prismgate-dev/prismgate-plugin-muse/commits/main') {
+      return Response.json({ sha: museSha });
+    }
+    if (u === `https://raw.githubusercontent.com/prismgate-dev/prismgate-plugin-muse/${museSha}/package.json`) {
+      return Response.json({
+        name: '@prismgate/plugin-muse',
+        version: '1.0.1',
+        license: 'MIT',
+        prismGate: { manifest: './prism-plugin.json', entry: './index.mjs' },
+        files: ['prism-plugin.json', 'index.mjs', 'README.md', 'icon.svg', 'CHANGELOG.md'],
+      });
+    }
+    if (u === `https://raw.githubusercontent.com/prismgate-dev/prismgate-plugin-muse/${museSha}/prism-plugin.json`) {
+      return Response.json({
+        id: 'muse',
+        name: 'Muse',
+        version: '1.0.1',
+        protocolVersion: 1,
+        adapter: 'muse',
+        entry: 'index.mjs',
+        capabilities: ['image', 'video'],
+        accountDriver: 'web',
+        summary: 'Muse 官方插件热更测试版',
+      });
+    }
+    if (u === `https://raw.githubusercontent.com/prismgate-dev/prismgate-plugin-muse/${museSha}/icon.svg`) {
+      return new Response(svgIcon, { status: 200 });
+    }
+    if (u === `https://raw.githubusercontent.com/prismgate-dev/prismgate-plugin-muse/${museSha}/CHANGELOG.md`) {
+      return new Response('# Changelog\n\n## [1.0.1]\n- 修复图片导出\n\n## [1.0.0]\n- 初始版本\n', { status: 200 });
+    }
+    throw Error('unexpected url: ' + u);
+  });
+
+  const official = await discover('official');
+  assert.equal(official.length, 1);
+  assert.equal(official[0].id, 'muse');
+  assert.equal(official[0].tier, 'official');
+  assert.equal(official[0].version, '1.0.1');
+  assert.equal(official[0].commit, museSha);
+  assert.equal(official[0].spec, `https://github.com/prismgate-dev/prismgate-plugin-muse#${museSha}`);
+  assert.ok(official[0].icon?.startsWith('data:image/svg+xml;base64,'));
+  assert.match(official[0].recentChangelog || '', /修复图片导出/);
+
+  const hit = pluginsPageMod.findOfficialUpdate({ id: 'muse', version: '1.0.0' }, official);
+  assert.ok(hit);
+  assert.equal(hit.version, '1.0.1');
+});
+
+test('discover(topic) 过滤官方插件并解析社区仓库 icon.svg 与 prism-plugin.json', async (t) => {
+  const svgIcon = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><rect width="20" height="20"/></svg>';
+  t.mock.method(globalThis, 'fetch', async (url) => {
+    const u = String(url);
+    if (u.startsWith('https://api.github.com/search/repositories?q=topic:prismgate-plugin')) {
+      return Response.json({
+        items: [
+          {
+            name: 'prismgate-plugin-muse',
+            full_name: 'prismgate-dev/prismgate-plugin-muse',
+            description: 'Official muse repo should be filtered out',
+            default_branch: 'main',
+            topics: ['prismgate-plugin', 'prismgate-official-plugin'],
+            stargazers_count: 99,
+            owner: { login: 'prismgate-dev' },
+          },
+          {
+            name: 'community-cool-tool',
+            full_name: 'alice/community-cool-tool',
+            description: 'Fallback repo description',
+            default_branch: 'main',
+            topics: ['prismgate-plugin'],
+            stargazers_count: 42,
+            pushed_at: '2026-06-02T00:00:00Z',
+            owner: { login: 'alice' },
+          },
+        ],
+      });
+    }
+    if (u === 'https://raw.githubusercontent.com/alice/community-cool-tool/main/icon.svg') {
+      return new Response(svgIcon, { status: 200 });
+    }
+    if (u === 'https://raw.githubusercontent.com/alice/community-cool-tool/main/prism-plugin.json') {
+      return Response.json({
+        id: 'cool-tool',
+        name: 'Cool Tool',
+        version: '2.1.0',
+        capabilities: ['text', 'image'],
+        summary: '社区开源工具插件',
+      });
+    }
+    throw Error('unexpected url: ' + u);
+  });
+
+  const list = await discover('topic');
+  assert.equal(list.length, 1);
+  assert.equal(list[0].id, 'cool-tool');
+  assert.equal(list[0].name, 'Cool Tool');
+  assert.equal(list[0].version, '2.1.0');
+  assert.deepEqual(list[0].capabilities, ['text', 'image']);
+  assert.equal(list[0].summary, '社区开源工具插件');
+  assert.ok(list[0].icon?.startsWith('data:image/svg+xml;base64,'));
+  assert.equal(list[0].tier, 'unverified');
+});
+
+test('旧社区 colab 记录在升级为官方内置插件后平滑接管且保留账号不冲突', { timeout: 15000 }, async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'prism-colab-migrate-'));
+  const home = join(dir, 'backend');
+  mkdirSync(home, { recursive: true });
+
+  // 预先写入旧版社区 colab 记录和已有账号数据
+  const db = new DatabaseSync(join(home, 'gate.sqlite'));
+  try {
+    db.exec('CREATE TABLE IF NOT EXISTS config(id TEXT PRIMARY KEY, value TEXT NOT NULL)');
+    db.prepare('INSERT OR REPLACE INTO config VALUES(?, ?)').run(
+      'plugins',
+      JSON.stringify({
+        colab: {
+          enabled: true,
+          current: {
+            id: 'colab',
+            name: 'Google Colab (Legacy Community)',
+            version: '1.0.3',
+            codePlugin: true,
+            adapter: 'colab',
+            packageName: 'prismgate-plugin-colab',
+          },
+        },
+      }),
+    );
+    db.prepare('INSERT OR REPLACE INTO config VALUES(?, ?)').run(
+      'ext-accounts/colab',
+      JSON.stringify([{ id: 'acc-1', label: 'Legacy Colab Account', enabled: true }]),
+    );
+  } finally {
+    db.close();
+  }
+
+  const child = fork(resolve(root, 'desktop/dist/service.cjs'), [], {
+    env: { ...process.env, NODE_ENV: 'test', PRISMGATE_NEXT_HOME: home },
+  });
+  const exited = once(child, 'exit');
+  t.after(async () => {
+    if (child.exitCode === null && !child.signalCode) child.kill();
+    await exited;
+    rmSync(dir, { recursive: true, force: true, maxRetries: 4 });
+  });
+
+  const file = join(home, 'runtime.json');
+  for (let i = 0; i < 200 && !existsSync(file); i++) await wait(25);
+  const { port, token } = JSON.parse(readFileSync(file, 'utf8'));
+  const res = await fetch('http://127.0.0.1:' + port + '/rpc', {
+    method: 'POST',
+    headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json' },
+    body: JSON.stringify({ action: 'catalog', args: {} }),
+  });
+  const body = await res.json();
+  assert.equal(body.error, undefined);
+  const catalog = body.data;
+  assert.equal(catalog.products.length, 8);
+  assert.ok(catalog.products.some((p) => p.id === 'colab' && p.version === '1.0.4'));
+  assert.equal(
+    catalog.installed.some((item) => item?.current?.id === 'colab'),
+    false,
+    '旧社区 colab 记录不应在 installed 中重复显示',
+  );
+  assert.ok(Array.isArray(catalog.official));
+  assert.equal(catalog.officialUpdatedAt, null);
+
+  // 校验原账号数据完整保留
+  const verifyDb = new DatabaseSync(join(home, 'gate.sqlite'), { readOnly: true });
+  try {
+    const saved = JSON.parse(String(verifyDb.prepare('SELECT value FROM config WHERE id=?').get('ext-accounts/colab')?.value));
+    assert.equal(saved.length, 1);
+    assert.equal(saved[0].id, 'acc-1');
+  } finally {
+    verifyDb.close();
+  }
 });

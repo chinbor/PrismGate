@@ -6,6 +6,7 @@
   "files": [
     "prism-plugin.json",
     "README.md",
+    "CHANGELOG.md",
     "icon.svg",
     "index.mjs"
   ],
@@ -14,5 +15,8 @@
     "entry": "./index.mjs"
   },
   "type": "module",
-  "main": "./index.mjs"
+  "main": "./index.mjs",
+  "author": "prismgate-dev",
+  "repository": "https://github.com/prismgate-dev/prismgate-plugin-muse",
+  "description": "Muse web chat, image (incl. 2.0) & async video plugin for PrismGate"
 }

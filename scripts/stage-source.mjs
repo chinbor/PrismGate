@@ -1,5 +1,5 @@
 // 从明确列出的文件生成独立源码树，不遍历临时产物、安装目录或账号数据。
-import { copyFileSync, mkdirSync, lstatSync, realpathSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, lstatSync, readFileSync, realpathSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import plugins from '../config/preinstalled.json' with { type: 'json' };
 
@@ -19,9 +19,9 @@ function include(dir, names) {
 include('', 'package.json README.md LICENSE THIRD_PARTY_NOTICES.md AGENTS.md CONTRIBUTING.md CHANGELOG.md biome.json');
 include('docs', 'architecture.md inventory.md plugin-development.md');
 include('assets', 'logo.png logo.svg logo.ico');
-include('scripts', 'stage-source.mjs plugin-dev.mjs generate-inventory.mjs daily-radar.mjs build-market.mjs');
+include('scripts', 'stage-source.mjs plugin-dev.mjs generate-inventory.mjs daily-radar.mjs build-market.mjs sync-official-plugins.mjs');
 include('notebooks', 'MiniMax_H3_A100.ipynb');
-include('config', 'preinstalled.json plugin-market.json');
+include('config', 'preinstalled.json plugin-market.json market-submissions.json');
 include('config/plugin-examples/flow-video', 'package.json prism-plugin.json');
 include('packages/gateway', 'package.json README.md');
 include(
@@ -59,7 +59,22 @@ include(
   'contract.test.mjs native-gateway.test.mjs process-isolation.test.mjs session-isolation.test.mjs',
 );
 include('tests/e2e', 'desktop.test.mjs portable.test.mjs');
+const SAFE_PLUGIN_FILE = /^[A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)*$/;
 for (const id of plugins) {
   if (!/^[a-z][a-z0-9-]*$/.test(id)) throw Error('无效插件 ID');
-  include('plugins/' + id, 'icon.svg index.mjs package.json prism-plugin.json');
+  const pkgPath = join(root, 'plugins', id, 'package.json');
+  const pkg = JSON.parse(readFileSync(pkgPath, 'utf8'));
+  const declared = Array.isArray(pkg.files) && pkg.files.length
+    ? pkg.files
+    : ['icon.svg', 'index.mjs', 'prism-plugin.json'];
+  const fileSet = new Set(['package.json']);
+  for (const raw of declared) {
+    if (typeof raw !== 'string') continue;
+    const rel = raw.replace(/^\.\//, '').replace(/\\/g, '/').trim();
+    if (!rel || rel.includes('..') || !SAFE_PLUGIN_FILE.test(rel)) {
+      throw Error('无效插件文件路径 ' + raw);
+    }
+    if (existsSync(join(root, 'plugins', id, rel))) fileSet.add(rel);
+  }
+  include('plugins/' + id, Array.from(fileSet).join(' '));
 }
