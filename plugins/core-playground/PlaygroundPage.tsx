@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Badge, Button, Panel, Spinner, Tag } from '../../desktop/src/components.js';
+import { Badge, Button, Panel, Select, Spinner, Tag } from '../../desktop/src/components.js';
 import { MarkdownView } from '../../desktop/src/pages/MarkdownView.js';
 import { type FetchMediaPreview, MediaPreview } from '../../desktop/src/pages/MediaPreview.js';
 
@@ -524,24 +524,20 @@ export function PlaygroundPage({
               </div>
             ) : (
               <div className="space-y-1.5">
-                <select
-                  id="playground-model-select"
+                <Select
+                  aria-label="目标模型"
                   value={selectedId}
                   disabled={isBusy}
+                  placeholder="请选择模型"
                   onChange={(e) => setSelectedId(e.target.value)}
-                  className="field h-9 pr-7 cursor-pointer"
-                >
-                  {groupedOptions.map(([groupName, groupItems]) => (
-                    <optgroup key={groupName} label={groupName}>
-                      {groupItems.map((opt) => (
-                        <option key={opt.id} value={opt.id} disabled={opt.offline}>
-                          [{opt.kindLabel}] {opt.label}
-                          {opt.offline ? '（未就绪）' : ''}
-                        </option>
-                      ))}
-                    </optgroup>
-                  ))}
-                </select>
+                  options={groupedOptions.flatMap(([groupName, groupItems]) =>
+                    groupItems.map((opt) => ({
+                      value: opt.id,
+                      disabled: opt.offline,
+                      label: `${groupName} · [${opt.kindLabel}] ${opt.label}${opt.offline ? '（未就绪）' : ''}`,
+                    })),
+                  )}
+                />
                 {selectedOption && (
                   <div className="flex items-center justify-between gap-2 text-[11px] text-muted min-w-0">
                     <span className="truncate font-mono" title={`${selectedOption.product}/${selectedOption.model}`}>

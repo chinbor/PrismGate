@@ -55,8 +55,12 @@ copyFileSync(resolve(desktop, '../assets/logo.png'), join(dest, 'assets/logo.png
 for (const file of ['README.md', 'LICENSE', 'THIRD_PARTY_NOTICES.md']) {
   copyFileSync(resolve(desktop, '..', file), join(dest, file));
 }
-mkdirSync(join(dest, 'config'), { recursive: true });
-copyFileSync(resolve(desktop, '../config/preinstalled.json'), join(dest, 'config/preinstalled.json'));
+const preinstallPath = resolve(desktop, '../config/preinstalled.json');
+const preinstalled = existsSync(preinstallPath) ? JSON.parse(readFileSync(preinstallPath, 'utf8')) : [];
+if (existsSync(preinstallPath)) {
+  mkdirSync(join(dest, 'config'), { recursive: true });
+  copyFileSync(preinstallPath, join(dest, 'config/preinstalled.json'));
+}
 const pluginsDir = resolve(desktop, '../plugins');
 const sdk = 'packages/plugin-sdk';
 mkdirSync(join(dest, sdk), { recursive: true });
@@ -81,7 +85,7 @@ for (const dir of CORE_PLUGIN_DIRS) {
   copyFileSync(srcFile, dstFile);
 }
 const SAFE_PLUGIN_FILE = /^[A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)*$/;
-for (const id of JSON.parse(readFileSync(resolve(desktop, '../config/preinstalled.json'), 'utf8'))) {
+for (const id of preinstalled) {
   const pluginDir = join(pluginsDir, id);
   const pkgPath = join(pluginDir, 'package.json');
   if (!existsSync(join(pluginDir, 'prism-plugin.json')) || !existsSync(pkgPath)) continue;

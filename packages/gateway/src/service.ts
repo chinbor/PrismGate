@@ -13,6 +13,7 @@ import {
 } from './prerequisite-manager.js';
 import {
   products,
+  migrateLegacyOfficialPlugins,
   preview,
   discover,
   checkGitHubTopicUpdates,
@@ -1623,6 +1624,16 @@ async function start() {
   }
   const timers: NodeJS.Timeout[] = [];
   if (process.env.NODE_ENV !== 'test') {
+    void migrateLegacyOfficialPlugins({
+      home, db, pluginHost,
+      serialize(install) {
+        const task = changes.then(install);
+        changes = task.catch(() => {});
+        return task;
+      },
+    }).catch(() => {
+      console.warn('旧版官方插件迁移失败，将在下次启动时重试');
+    });
     timers.push(setTimeout(autoMaintenance, 60_000).unref(), setInterval(autoMaintenance, 86_400_000).unref());
   }
   let closing = false;

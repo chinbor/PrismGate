@@ -1,3 +1,4 @@
+import { useProviders } from '../protocol-fixtures.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
@@ -6,6 +7,8 @@ import { join, resolve } from 'node:path';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { setTimeout as wait } from 'node:timers/promises';
+
+useProviders({ flow: {}, grok: {}, muse: {} });
 
 const root = resolve(import.meta.dirname, '../..');
 const desktopDir = resolve(root, 'desktop');

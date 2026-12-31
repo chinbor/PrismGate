@@ -1773,7 +1773,7 @@ function App() {
             <button
               type="button"
               onClick={() => setAppUpdateOpen(true)}
-              className="inline-flex items-center gap-1.5 rounded-full border border-accent/40 bg-accent/15 px-2.5 py-1 text-xs font-medium text-accent-bright hover:bg-accent/25 transition-colors cursor-pointer"
+              className="inline-flex items-center gap-1.5 rounded-full border border-accent/40 bg-accent/15 px-2.5 py-1 text-xs font-medium text-accent-bright hover:bg-accent/25 transition-colors cursor-pointer whitespace-nowrap shrink-0"
               title={`点击查看 PrismGate v${appUpdate.latestVersion} 更新详情`}
             >
               <span
@@ -1804,7 +1804,7 @@ function App() {
               Q('');
               M('快速前往');
             }}
-            className="inline-flex items-center justify-between gap-2.5 h-8 px-3 rounded-full border border-edge-strong/75 bg-base/85 hover:bg-raised hover:border-edge-strong text-xs text-muted hover:text-ink transition-colors duration-150 shrink-0 min-w-[144px] sm:min-w-[196px] cursor-pointer"
+            className="inline-flex items-center justify-between gap-2 h-8 px-2.5 sm:px-3 rounded-full border border-edge-strong/75 bg-base/85 hover:bg-raised hover:border-edge-strong text-xs text-muted hover:text-ink transition-colors duration-150 shrink-0 whitespace-nowrap min-w-[96px] sm:min-w-[144px] lg:min-w-[188px] cursor-pointer"
           >
             <span className="inline-flex items-center gap-1.5 min-w-0">
               <Icon i={6} size={13} />

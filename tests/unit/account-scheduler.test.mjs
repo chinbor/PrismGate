@@ -1,13 +1,16 @@
+import { useProviders } from '../protocol-fixtures.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { randomUUID } from 'node:crypto';
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { createRequire } from 'node:module';
 import { setImmediate as tick } from 'node:timers/promises';
 import { webProvider } from '../../packages/plugin-sdk/web-provider.mjs';
+
+const pluginsRoot = useProviders({ slowrpc: {} });
 
 const desktop = resolve(import.meta.dirname, '../../desktop');
 const gatewaySrc = resolve(import.meta.dirname, '../../packages/gateway/src');
@@ -209,19 +212,16 @@ test('执行器区分模型拒绝与验证，保护在途生成，未知提交�
 });
 
 test('单个 RPC 超时及迟到响应不连带终止其他任务，连续三次超时才关闭', async t => {
-  const root = mkdtempSync(join(tmpdir(), 'pg-timeout-'));
-  const dir = join(root, 'flow');
-  mkdirSync(dir);
-  writeFileSync(join(dir, 'prism-plugin.json'), JSON.stringify({ id: 'flow', protocolVersion: 1, entry: 'index.mjs' }));
+  const dir = join(pluginsRoot, 'slowrpc');
   writeFileSync(join(dir, 'index.mjs'), `
-    export default { id: 'flow', status: () => ({}), async testModel(_, args) {
+    export default { id: 'slowrpc', status: () => ({}), async testModel(_, args) {
       await new Promise(resolve => setTimeout(resolve, args.ms));
       return process.pid;
     }};
   `);
-  const host = new PluginHost({ pluginsRoot: root, read: () => null, save: () => {} });
-  t.after(async () => { await host.close(); rmSync(root, { recursive: true, force: true }); });
-  const process = await host.loadOne('flow');
+  const host = new PluginHost({ pluginsRoot, read: () => null, save: () => {} });
+  t.after(() => host.close());
+  const process = await host.loadOne('slowrpc');
   const original = globalThis.setTimeout;
   const deadlines = [];
   t.mock.method(globalThis, 'setTimeout', (fn, ms, ...args) => {

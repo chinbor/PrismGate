@@ -48,7 +48,6 @@ jobs:
       - run: npm run lint
       - run: npm run typecheck --prefix desktop
       - run: npm run inventory:check
-      - run: node scripts/build-market.mjs --check
       - run: npm run build
       - run: npm run test:unit
 

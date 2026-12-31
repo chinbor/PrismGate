@@ -46,8 +46,9 @@ if (cmd === 'dev') {
   }
   const dir = path.resolve(process.cwd(), target);
   const memoryStore = new Map();
-  const internal = path.dirname(fs.realpathSync(dir)) === fs.realpathSync(path.resolve(import.meta.dirname, '../plugins')) &&
-    JSON.parse(fs.readFileSync(path.resolve(import.meta.dirname, '../config/preinstalled.json'), 'utf8')).includes(path.basename(dir));
+  const preinstallPath = path.resolve(import.meta.dirname, '../config/preinstalled.json');
+  const internal = fs.existsSync(preinstallPath) && path.dirname(fs.realpathSync(dir)) === fs.realpathSync(path.resolve(import.meta.dirname, '../plugins')) &&
+    JSON.parse(fs.readFileSync(preinstallPath, 'utf8')).includes(path.basename(dir));
 
   async function verifyOnce() {
     if (!internal) {

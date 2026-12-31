@@ -1,8 +1,10 @@
 import { readFile, writeFile } from 'node:fs/promises';
 import { instantiate } from '../packages/plugin-sdk/instantiate.mjs';
-import ids from '../config/preinstalled.json' with { type: 'json' };
+import { existsSync } from 'node:fs';
 import tools from '../desktop/mcp-tools.json' with { type: 'json' };
 
+const preinstallPath = new URL('../config/preinstalled.json', import.meta.url);
+const ids = existsSync(preinstallPath) ? JSON.parse(await readFile(preinstallPath, 'utf8')) : [];
 const root = new URL('../plugins/', import.meta.url);
 const rows = [
   '# PrismGate 离线能力清单',

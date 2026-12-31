@@ -1,3 +1,4 @@
+import { useProviders } from '../protocol-fixtures.mjs';
 import { createHash } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
@@ -12,7 +13,23 @@ process.chdir(desktopDir);
 import { spawn } from 'node:child_process';
 import { setTimeout as wait } from 'node:timers/promises';
 
-test('生产模式下的内置插件、幂等提交、账号隔离、重启恢复和撤销', async (t) => {
+useProviders({
+  hybrid: { driver: 'web+api-key', capabilities: ['text', 'image', 'video'] },
+  dormant: {},
+  cinema: {
+    capabilities: ['video'],
+    spec: `
+      discoverModels: () => [{ id: 'render', category: 'video' }],
+      execute: (ctx, req) => ctx.webEval(req.account.profileId, 'https://example.invalid/', JSON.stringify({ remote: req.remote })),
+      async testModel(ctx, req) {
+        const result = await this.execute(ctx, req);
+        return { ok: result.status === 200, pending: result.state === 'processing' };
+      },
+    `,
+  },
+});
+
+test('生产模式下的协议插件、幂等提交、账号隔离、重启恢复和撤销', async (t) => {
   const home = mkdtempSync(join(tmpdir(), 'Gate 原生 '));
   let proc,
     runtime,
@@ -119,13 +136,13 @@ test('生产模式下的内置插件、幂等提交、账号隔离、重启恢�
     base = 'http://127.0.0.1:' + (await rpc('catalog')).apiPort + '/v1/';
   }
   await start();
-  const product = 'aistudio',
-    model = 'aistudio/test/m',
+  const product = 'hybrid',
+    model = 'hybrid/test/m',
     baseUrl = 'http://127.0.0.1:' + upstream.address().port + '/v1';
   await rpc('login', { product, label: 'demo', apiKey: 'sample-key', baseUrl });
   const accounts = await rpc('accounts', { product });
   assert.equal(accounts[0].apiKey, undefined);
-  assert.deepEqual(await rpc('accounts', { product: 'grok' }), []);
+  assert.deepEqual(await rpc('accounts', { product: 'dormant' }), []);
   const key = await rpc('issueKey', { name: 'first' }),
     other = await rpc('issueKey', { name: 'second' });
   function request(path, body, token = key, requestId = '', scope = '') {
@@ -211,7 +228,7 @@ test('生产模式下的内置插件、幂等提交、账号隔离、重启恢�
   assert.equal(stats.summary.window.total, 5);
   assert.equal(stats.summary.last_7d.cancelled, 1);
   assert.equal(stats.summary.window.success_rate, 100);
-  assert.equal(stats.by_gateway.aistudio.total, 5);
+  assert.equal(stats.by_gateway.hybrid.total, 5);
   assert.equal(stats.by_kind.video, 2);
   assert.equal(stats.top_models[0].total, 5);
   const empty = await (await request('../api/v1-gateway/analytics', null, other)).json();
@@ -333,22 +350,9 @@ test('生产模式下的内置插件、幂等提交、账号隔离、重启恢�
   assert.equal((await request('models')).status, 401);
   assert.equal((await byKey('never')).status, 401);
 
-  // 验证全部 8 个内置插件支持网页登录态同步（不泄露明文 Cookie），且未连上游时不回退写死默认模型清单
-  const sbToken =
-    'base64-' +
-    Buffer.from(JSON.stringify({ access_token: 'jwt-demo', user: { email: 'm@example.invalid' } })).toString(
-      'base64',
-    );
-  const webCases = [
-    ['flowmusic', [{ name: 'sb-sb-auth-token.0', value: sbToken }], null],
-    ['vids', [{ name: 'SAPISID', value: 'sapi-demo' }], null],
-    ['grok', [{ name: 'sso', value: 'sso-demo' }], null],
-    ['muse', [{ name: 'hatch_sess', value: 'hatch-demo' }], null],
-    ['gemini', [{ name: '__Secure-1PSID', value: 'psid-demo' }], null],
-    ['flow', [{ name: '__Secure-1PSID', value: 'psid-demo' }], null],
-    ['aistudio', [{ name: 'SAPISID', value: 'sapi-demo' }], null],
-  ];
-  for (const [product, cookies, expectedOfflineModel] of webCases) {
+  // 无模型发现能力的网页账号不得回退到静态模型。
+  for (const product of ['hybrid', 'cinema']) {
+    const cookies = [{ name: 'sid', value: 'offline' }];
     const cfg = await rpc('webAuthConfig', { product });
     assert.ok(cfg.webUrl.startsWith('https://'), product + ' 缺少网页入口');
     await rpc('syncWebAccount', {
@@ -362,37 +366,22 @@ test('生产模式下的内置插件、幂等提交、账号隔离、重启恢�
     assert.ok(webAcc, product + ' 未生成网页账号');
     assert.equal(webAcc.session, undefined, product + ' 泄露了 session 凭据');
     const models = await rpc('models', { product, accountId: webAcc.id });
-    if (expectedOfflineModel) {
-      assert.ok(
-        models.some((m) => m.id === expectedOfflineModel && m.offline),
-        `${product} 离线算力声明缺少 ${expectedOfflineModel}`,
-      );
-    } else {
-      assert.equal(models.length, 0, `${product} 未通过上游验证不应回退写死模型清单`);
-    }
+    assert.deepEqual(models.map(m => m.id), product === 'cinema' ? ['render'] : []);
   }
-  const operation = '11111111-1111-4111-a111-111111111111';
-  const media = '22222222-2222-4222-a222-222222222222';
-  const project = '33333333-3333-4333-a333-333333333333';
-  const video = 'https://flow-content.google/video/demo';
+  const operation = 'remote-render-1';
+  const video = 'https://example.invalid/video/demo';
   const calls = [];
   const bridge = createServer(async (req, res) => {
     const parts = [];
     for await (const part of req) parts.push(part);
-    if (req.url === '/web-fetch') return res.writeHead(404).end();
+    if (req.url !== '/web-eval') return res.writeHead(404).end();
     const payload = JSON.parse(Buffer.concat(parts));
-    if (String(payload.script || '').includes('nzlxg')) {
-      return res.end(JSON.stringify({ value: { status: 200, text: ")]}'\n" + JSON.stringify([['wrb.fr', 'nzlxg', '[100]']]) } }));
-    }
-    if (String(payload.script || '').includes('jHPbke')) {
-      return res.end(JSON.stringify({ value: { status: 200, text: ")]}'\n" + JSON.stringify([['wrb.fr', 'jHPbke', JSON.stringify([project])]]) } }));
-    }
     calls.push(payload);
-    const poll = String(payload.script || '').includes('jwpduf');
-    const record = [operation, project, media, poll ? video : 'https://flow-content.google/image/poster'];
-    const text =
-      ")]}'\n123\n" + JSON.stringify([['wrb.fr', poll ? 'jwpduf' : 'YhhmEf', JSON.stringify([record])]]);
-    res.end(JSON.stringify({ value: { status: 200, text } }));
+    const { remote } = JSON.parse(payload.script);
+    const value = remote
+      ? { status: 200, state: 'succeeded', body: { videos: [video] } }
+      : { status: 200, state: 'processing', remote: operation };
+    res.end(JSON.stringify({ value }));
   });
   bridge.listen(0, '127.0.0.1');
   await once(bridge, 'listening');
@@ -407,12 +396,12 @@ test('生产模式下的内置插件、幂等提交、账号隔离、重启恢�
   );
   old.close();
   assert.equal(await rpc('attachArchive', { folder: home }), true);
-  const flowJob = await (
-    await request('videos', { model: 'flow/veo_3_1_t2v', prompt: 'demo' }, other)
+  const videoJob = await (
+    await request('videos', { model: 'cinema/render', prompt: 'demo' }, other)
   ).json();
-  assert.equal(flowJob.status, 'processing');
-  assert.notEqual(flowJob.id, operation);
-  assert.equal(calls[0].product, 'flow');
+  assert.equal(videoJob.status, 'processing');
+  assert.notEqual(videoJob.id, operation);
+  assert.equal(calls[0].product, 'cinema');
   await stop();
   await start();
   assert.equal((await rpc('catalog')).hasArchive, true);
@@ -420,20 +409,20 @@ test('生产模式下的内置插件、幂等提交、账号隔离、重启恢�
   assert.equal((await rpc('archiveUsage')).summary.window.total, 0);
   assert.equal((await rpc('archiveDetail', { id: 'old-task' })).prompt, 'prompt');
   await rpc('detachArchive');
-  await rpc('refreshTask', { id: flowJob.id });
-  assert.ok(calls[1].script.includes(operation));
+  await rpc('refreshTask', { id: videoJob.id });
+  assert.equal(JSON.parse(calls[1].script).remote, operation);
   assert.equal(calls[1].profileId, calls[0].profileId);
-  const completed = await (await request('videos/' + flowJob.id, null, other)).json();
+  const completed = await (await request('videos/' + videoJob.id, null, other)).json();
   assert.equal(completed.status, 'succeeded');
   assert.deepEqual(completed.videos, [video]);
   assert.equal(calls.length, 2);
-  const trial = await rpc('testModel', { product: 'flow', model: 'veo_3_1_t2v', prompt: 'test' });
+  const trial = await rpc('testModel', { product: 'cinema', model: 'render', prompt: 'test' });
   assert.equal(trial.pending, true);
   assert.equal(trial.ok, true);
   assert.equal(calls.length, 3);
   const options = await rpc('options');
   assert.equal(
-    options.some((m) => m.id.startsWith('colab/')),
+    options.some((m) => m.id.startsWith('dormant/')),
     false,
   );
   await rpc('login', {
@@ -446,9 +435,9 @@ test('生产模式下的内置插件、幂等提交、账号隔离、重启恢�
   const web = mixed.find((a) => a.mode === 'web');
   const secondApi = mixed.find((a) => a.label === 'second');
   const publicModels = await (await request('models', null, other)).json();
-  assert.ok(publicModels.data.some((m) => m.id === 'aistudio/unique'));
+  assert.ok(publicModels.data.some((m) => m.id === 'hybrid/unique'));
   assert.ok(publicModels.data.every((m) => !('accountId' in m)));
-  const chat = () => request('chat/completions', { model: 'aistudio/unique', messages: [] }, other);
+  const chat = () => request('chat/completions', { model: 'hybrid/unique', messages: [] }, other);
   assert.equal((await (await chat()).json()).choices[0].message.content, 'second');
   assert.equal((await rpc('testModel', { product, model: 'unique', prompt: 'test' })).text, 'second');
   await rpc('toggleAccount', { product, id: secondApi.id, enabled: false });

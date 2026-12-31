@@ -1,3 +1,4 @@
+import { useProviders } from '../protocol-fixtures.mjs';
 import assert from 'node:assert/strict';
 import { fork } from 'node:child_process';
 import { createHash, generateKeyPairSync, sign } from 'node:crypto';
@@ -17,6 +18,8 @@ import {
   scanPluginSecurity,
   validateMinHostVersion,
 } from '../../packages/plugin-sdk/validation.mjs';
+
+const fixtureRoot = useProviders({ muse: {}, colab: {} });
 
 const root = resolve(import.meta.dirname, '../..');
 const desktopDir = resolve(root, 'desktop');
@@ -223,12 +226,12 @@ test('1. SAST 静态安全扫描：高危拦截、中危告警与正常/官方�
   assert.equal(obfWarn.level, 'warn');
   assert.ok(obfWarn.findings.some((f) => f.code === 'OBFUSCATED_PAYLOAD'));
 
-  // 真实读取仓库内官方插件（muse、colab）必须 pass
-  const museInspected = inspect(resolve(root, 'plugins/muse'));
+  // 扫描临时官方协议包必须 pass
+  const museInspected = inspect(resolve(fixtureRoot, 'muse'));
   assert.equal(museInspected.security.level, 'pass');
   assert.deepEqual(museInspected.security.findings, []);
 
-  const colabInspected = inspect(resolve(root, 'plugins/colab'));
+  const colabInspected = inspect(resolve(fixtureRoot, 'colab'));
   assert.equal(colabInspected.security.level, 'pass');
   assert.deepEqual(colabInspected.security.findings, []);
 });
@@ -549,7 +552,7 @@ test('5. 官方插件自由卸载/重装（零损账号）与免发版安装新�
   assert.equal(museAccs.length, 1);
   assert.equal(museAccs[0].label, 'MuseKeepUser');
 
-  // 免发版安装未在 preinstalled.json 中的全新官方插件 @prismgate/plugin-kling
+  // 免发版安装未随包提供的全新官方插件 @prismgate/plugin-kling
   const pKling = await rpc('preview', {
     kind: 'git',
     spec: 'https://github.com/prismgate-dev/prismgate-plugin-kling',
