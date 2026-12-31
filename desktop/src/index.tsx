@@ -204,6 +204,7 @@ function App() {
     [mcpInfo, setMcpInfo] = useState<any>(null),
     [overviewStats, setOverviewStats] = useState<any>(null),
     [overviewQuotas, setOverviewQuotas] = useState<any[]>([]),
+    [overviewQuotasLoading, setOverviewQuotasLoading] = useState(false),
     [activePanelId, setActivePanelId] = useState(''),
     [page, P] = useState(1),
     [services, S] = useState<any[]>([]),
@@ -596,6 +597,10 @@ function App() {
         M('快速前往');
         Q('');
       }
+      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'b') {
+        e.preventDefault();
+        setSidebarCollapsed((v) => !v);
+      }
     };
     document.addEventListener('keydown', key);
     return () => document.removeEventListener('keydown', key);
@@ -699,43 +704,64 @@ function App() {
           .filter((c: any) => c?.id && !products.some((p) => p.id === c.id))
           .map((c: any) => ({ id: c.id, name: c.name || c.id })),
       ];
+      setOverviewQuotasLoading(true);
       Promise.all(
         activeList.map(async (item) => {
           try {
-            const accs = await api('accounts', { product: item.id, includeBenefits: true });
+            const accs = await api('accounts', { product: item.id, includeIdentity: true, includeBenefits: true });
             if (!Array.isArray(accs)) return null;
-            const withInfo = accs.find((a: any) => {
-              const info = a?.accountInfo;
-              if (!info || a?.enabled === false) return false;
-              return Boolean(
-                info.tier ||
-                  typeof info.credits === 'number' ||
-                  typeof info.computeUnits === 'number' ||
-                  typeof info.runtimeCount === 'number' ||
-                  (Array.isArray(info.eligibleGpus) && info.eligibleGpus.length > 0) ||
-                  (Array.isArray(info.quotas) && info.quotas.length > 0),
-              );
-            });
-            if (!withInfo?.accountInfo) return null;
-            const info = withInfo.accountInfo;
+            const matched = accs
+              .filter((a: any) => {
+                const info = a?.accountInfo;
+                if (!info || a?.enabled === false) return false;
+                return Boolean(
+                  info.tier ||
+                    typeof info.credits === 'number' ||
+                    typeof info.computeUnits === 'number' ||
+                    typeof info.runtimeCount === 'number' ||
+                    (Array.isArray(info.eligibleGpus) && info.eligibleGpus.length > 0) ||
+                    (Array.isArray(info.quotas) && info.quotas.length > 0),
+                );
+              })
+              .map((a: any, idx: number) => {
+                const info = a.accountInfo;
+                return {
+                  accountId: String(a.id || a.profileId || idx),
+                  label: String(a.identity || a.label || a.name || `账号 ${idx + 1}`),
+                  tier: info.tier ?? null,
+                  credits: typeof info.credits === 'number' ? info.credits : null,
+                  computeUnits: typeof info.computeUnits === 'number' ? info.computeUnits : null,
+                  unitsPerHour: typeof info.unitsPerHour === 'number' ? info.unitsPerHour : null,
+                  runtimeCount: typeof info.runtimeCount === 'number' ? info.runtimeCount : null,
+                  eligibleGpus: Array.isArray(info.eligibleGpus) ? info.eligibleGpus : undefined,
+                  quotas: Array.isArray(info.quotas) ? info.quotas : undefined,
+                  note: typeof info.note === 'string' ? info.note : undefined,
+                };
+              });
+            if (!matched.length) return null;
+            const first = matched[0];
             return {
               pluginId: item.id,
               pluginName: item.name,
-              tier: info.tier ?? null,
-              credits: typeof info.credits === 'number' ? info.credits : null,
-              computeUnits: typeof info.computeUnits === 'number' ? info.computeUnits : null,
-              unitsPerHour: typeof info.unitsPerHour === 'number' ? info.unitsPerHour : null,
-              runtimeCount: typeof info.runtimeCount === 'number' ? info.runtimeCount : null,
-              eligibleGpus: Array.isArray(info.eligibleGpus) ? info.eligibleGpus : undefined,
-              quotas: Array.isArray(info.quotas) ? info.quotas : undefined,
-              note: typeof info.note === 'string' ? info.note : undefined,
+              tier: first.tier,
+              credits: first.credits,
+              computeUnits: first.computeUnits,
+              unitsPerHour: first.unitsPerHour,
+              runtimeCount: first.runtimeCount,
+              eligibleGpus: first.eligibleGpus,
+              quotas: first.quotas,
+              note: first.note,
+              accounts: matched,
             };
           } catch {
             return null;
           }
         }),
       ).then((results) => {
-        if (live) setOverviewQuotas(results.filter(Boolean));
+        if (live) {
+          setOverviewQuotas(results.filter(Boolean));
+          setOverviewQuotasLoading(false);
+        }
       });
     }
     if (mode === 'mcp') {
@@ -1180,6 +1206,7 @@ function App() {
             todaySummary={overviewStats?.summary?.today}
             dailySeries={overviewStats?.daily_series}
             accountQuotas={overviewQuotas}
+            quotasLoading={overviewQuotasLoading}
             onOpenPlayground={workbench.isPageEnabled('playground') ? () => setPage(7) : undefined}
             onOpenDiagnostics={() => {
               setSettingsSectionReq((prev) => ({ section: 'diag', seq: (prev?.seq ?? 0) + 1 }));
@@ -1283,6 +1310,28 @@ function App() {
                     },
                     kind === 'official' ? 'discover-official' : 'discover',
                   )
+            }
+            headerActions={
+              <>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  onClick={() =>
+                    work(async () => {
+                      await api('openUrl', {
+                        url: 'https://github.com/prismgate-dev/PrismGate/blob/main/docs/plugin-development.md',
+                      });
+                      showToast('已在浏览器打开插件开发指南');
+                    })
+                  }
+                >
+                  开发指南 ↗
+                </Button>
+                <Button variant="primary" size="sm" onClick={() => install()}>
+                  <Icon i={5} size={14} />
+                  安装插件
+                </Button>
+              </>
             }
           />
         );
@@ -1713,30 +1762,21 @@ function App() {
   }
   return (
     <section className={'app' + (sidebarCollapsed ? ' sidebar-collapsed' : '')}>
+      <div className="sidebar-wrap relative flex shrink-0">
       <aside>
-        <div className="sidebar-top flex items-center justify-between gap-1 shrink-0">
+        <div className="sidebar-top flex items-center shrink-0">
           <Button
             variant="brand"
-            className="group/brand flex-1 min-w-0 justify-start !px-1.5"
+            title="返回首页"
+            aria-label="PrismGate"
+            className="group/brand min-w-0 flex-1"
             onClick={() => setPage(workbench.isPageEnabled(pages[0][0]) ? 0 : 1)}
           >
             <span className="inline-flex size-7 items-center justify-center rounded-[8px] bg-raised/90 border border-edge-strong/60 shadow-xs overflow-hidden shrink-0 transition-transform duration-150 group-hover/brand:scale-[1.03]">
               <img width="22" height="22" src="logo.svg" alt="PrismGate" className="size-[22px] object-contain" />
             </span>
-            <span className="font-semibold tracking-tight text-[15px] text-ink truncate">PrismGate</span>
+            <span className="sidebar-label font-semibold tracking-tight text-[15px] text-ink truncate">PrismGate</span>
           </Button>
-          <button
-            type="button"
-            title="收起侧边栏"
-            aria-label="收起侧边栏"
-            onClick={() => setSidebarCollapsed(true)}
-            className="inline-flex size-7 items-center justify-center rounded-[7px] text-muted hover:text-ink hover:bg-raised/80 transition-colors cursor-pointer shrink-0"
-          >
-            <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
-              <rect x="2" y="2.5" width="12" height="11" rx="2" />
-              <line x1="6" y1="2.5" x2="6" y2="13.5" />
-            </svg>
-          </button>
         </div>
         {(() => {
           const workspaceIndices = [0, 1, 7, 2, 3].filter((i) => workbench.isPageEnabled(pages[i][0]));
@@ -1745,7 +1785,13 @@ function App() {
             <>
               {workspaceIndices.length > 0 && <div className="caption">工作区</div>}
               {workspaceIndices.map((i) => (
-                <NavItem key={i} active={!activePanel && page === i} onClick={() => setPage(i)}>
+                <NavItem
+                  key={i}
+                  active={!activePanel && page === i}
+                  title={nav[i]}
+                  aria-label={nav[i]}
+                  onClick={() => setPage(i)}
+                >
                   <Icon i={glyph[i]} />
                   <span>{nav[i]}</span>
                   {i === 1 && <span className="count">{products.length + cat.installed.length}</span>}
@@ -1758,6 +1804,8 @@ function App() {
                     <NavItem
                       key={panelItem.id}
                       active={activePanel?.id === panelItem.id}
+                      title={panelItem.label}
+                      aria-label={panelItem.label}
                       onClick={() => {
                         setActivePanelId(panelItem.id);
                         D(false);
@@ -1781,7 +1829,13 @@ function App() {
                 </>
               )}
               {manageIndices.map((i) => (
-                <NavItem key={i} active={!activePanel && page === i} onClick={() => setPage(i)}>
+                <NavItem
+                  key={i}
+                  active={!activePanel && page === i}
+                  title={nav[i]}
+                  aria-label={nav[i]}
+                  onClick={() => setPage(i)}
+                >
                   <Icon i={glyph[i]} />
                   <span>{nav[i]}</span>
                 </NavItem>
@@ -1796,11 +1850,16 @@ function App() {
               setSettingsSectionReq((prev) => ({ section: 'diag', seq: (prev?.seq ?? 0) + 1 }));
               setPage(6);
             }}
-            title="点击查看服务诊断与日志"
-            className="w-full text-left rounded-[var(--prism-radius-panel)] border border-edge bg-surface/85 hover:bg-raised hover:border-edge-strong px-2.5 py-2 transition-colors duration-150 shadow-xs cursor-pointer group/pulse"
+            title={
+              online
+                ? `网关在线 · ${runningCount}/${totalActivePlugins} 服务 · ${totalReadyAccounts} 可用账号（点击查看诊断）`
+                : '网关离线 · 点击查看服务诊断与日志'
+            }
+            aria-label={online ? '网关在线，点击查看诊断' : '网关离线，点击查看诊断'}
+            className="pulse-card w-full text-left rounded-[var(--prism-radius-panel)] border border-edge bg-surface/85 hover:bg-raised hover:border-edge-strong transition-colors duration-150 shadow-xs cursor-pointer group/pulse"
           >
-            <div className="flex items-center justify-between gap-1.5 min-w-0">
-              <span className="inline-flex items-center gap-1.5 min-w-0">
+            <div className="flex items-center justify-between gap-1.5 min-w-0 w-full">
+              <span className="inline-flex items-center gap-2.5 min-w-0">
                 <span
                   aria-hidden="true"
                   className={
@@ -1810,15 +1869,15 @@ function App() {
                       : 'bg-critical')
                   }
                 />
-                <span className="text-[11.5px] font-semibold text-ink truncate">
+                <span className="pulse-meta text-[12px] font-semibold text-ink truncate">
                   {online ? '网关在线' : '网关离线'}
                 </span>
               </span>
-              <span className="text-[10px] text-muted group-hover/pulse:text-accent-bright transition-colors shrink-0">
+              <span className="pulse-meta text-[11px] text-muted group-hover/pulse:text-accent-bright transition-colors shrink-0">
                 诊断 ↗
               </span>
             </div>
-            <div className="mt-1 text-[10.5px] leading-4 text-muted font-mono tabular-nums truncate">
+            <div className="pulse-meta mt-1 text-[11px] leading-4 text-muted font-mono tabular-nums truncate">
               {online
                 ? `${runningCount}/${totalActivePlugins} 服务 · ${totalReadyAccounts} 可用账号`
                 : '等待后台服务连接'}
@@ -1826,56 +1885,47 @@ function App() {
           </button>
         </div>
       </aside>
+      <button
+        type="button"
+        title={sidebarCollapsed ? '展开侧边栏 (Ctrl+B)' : '收起侧边栏 (Ctrl+B)'}
+        aria-label={sidebarCollapsed ? '展开侧边栏' : '收起侧边栏'}
+        aria-expanded={!sidebarCollapsed}
+        onClick={() => setSidebarCollapsed((v) => !v)}
+        className="sidebar-rail-handle"
+      >
+        <svg
+          width="13"
+          height="13"
+          viewBox="0 0 16 16"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          className={'transition-transform duration-200 ' + (sidebarCollapsed ? 'rotate-180' : '')}
+        >
+          <path d="M10 3.5L5.5 8 10 12.5" />
+        </svg>
+      </button>
+      </div>
       <div className="main">
         <header>
-          {sidebarCollapsed && (
-            <div className="inline-flex items-center gap-1.5 mr-1.5 pr-2 border-r border-edge shrink-0">
-              <button
-                type="button"
-                title="返回首页"
-                onClick={() => setPage(workbench.isPageEnabled(pages[0][0]) ? 0 : 1)}
-                className="inline-flex items-center gap-1.5 rounded-[7px] px-1 py-0.5 hover:bg-raised/80 transition-colors cursor-pointer"
-              >
-                <span className="inline-flex size-6 items-center justify-center rounded-[7px] bg-raised/90 border border-edge-strong/60 shadow-xs overflow-hidden shrink-0">
-                  <img width="18" height="18" src="logo.svg" alt="PrismGate" className="size-[18px] object-contain" />
-                </span>
-                <span className="font-semibold tracking-tight text-[13.5px] text-ink">PrismGate</span>
-              </button>
-              <button
-                type="button"
-                title="展开侧边栏"
-                aria-label="展开侧边栏"
-                onClick={() => setSidebarCollapsed(false)}
-                className="inline-flex size-7 items-center justify-center rounded-[7px] text-muted hover:text-ink hover:bg-raised/80 transition-colors cursor-pointer shrink-0"
-              >
-                <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
-                  <rect x="2" y="2.5" width="12" height="11" rx="2" />
-                  <line x1="6" y1="2.5" x2="6" y2="13.5" />
-                </svg>
-              </button>
-            </div>
-          )}
-          <span className="text-muted">
-            <Icon i={activePanel ? 0 : glyph[page]} size={15} />
-          </span>
           {activePanel ? (
             <>
-              <span className="text-soft text-xs font-medium">扩展面板</span>
+              <span className="text-soft text-[13px] font-medium">扩展面板</span>
               <span className="text-muted">/</span>
-              <span className="text-ink font-medium truncate">{activePanel.label}</span>
+              <span className="text-[14px] text-ink font-semibold truncate">{activePanel.label}</span>
             </>
-          ) : (
+          ) : details ? (
             <>
               <Button variant="ghost" size="sm" onClick={() => setPage(page)}>
                 {nav[page]}
               </Button>
-              {details && (
-                <>
-                  <span className="text-muted">/</span>
-                  <span className="text-ink font-medium">{title}</span>
-                </>
-              )}
+              <span className="text-muted">/</span>
+              <span className="text-[14px] text-ink font-semibold truncate">{title}</span>
             </>
+          ) : (
+            <h1 className="sr-only">{mode === 'plugins' ? '产品插件' : nav[page]}</h1>
           )}
           <span className="fill" />
           {appUpdate?.hasUpdate && (
@@ -1923,6 +1973,8 @@ function App() {
           </button>
         </header>
         <div className="scroll" key={activePanel ? `panel:${activePanel.id}` : page + product + details}>
+          <div className={'scroll-inner' + (!activePanel && !details ? ' pt-3.5' : '')}>
+          {!activePanel && details && (
           <PageHeader>
             {!activePanel && details && (
               <Button variant="ghost" size="sm" onClick={() => setPage(1)}>
@@ -2009,6 +2061,7 @@ function App() {
               </div>
             )}
           </PageHeader>
+          )}
           {!activePanel && details && (
             <Tabs
               items={['登录账号', '模型能力', '使用说明']}
@@ -2042,6 +2095,7 @@ function App() {
           ) : (
             body()
           )}
+          </div>
         </div>
         <footer>
           <span className="fill truncate">

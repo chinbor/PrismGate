@@ -241,10 +241,12 @@ export function webProvider(spec) {
   }
 
   function sanitizeAccount(a) {
+    const resolvedIdentity =
+      a.mode === 'web' && a.enabled !== false ? maskedEmail(a.label) || a.cachedIdentity || undefined : undefined;
     return {
       id: a.id,
       label: maskedEmail(a.label) || a.label,
-      ...(a.mode === 'web' && a.enabled !== false && maskedEmail(a.label) ? { identity: maskedEmail(a.label) } : {}),
+      ...(resolvedIdentity ? { identity: resolvedIdentity } : {}),
       mode: a.mode || (a.apiKey ? 'api-key' : 'web'),
       profileId: a.profileId || undefined,
       baseUrl: a.baseUrl || undefined,
@@ -362,11 +364,12 @@ export function webProvider(spec) {
         ? await extractSession(ctx, { cookies, currentUrl, profileId, label })
         : { session: { cookies, currentUrl } };
       let accountInfo;
+      let resolvedIdentity = null;
       if (args.interactive || args.refreshInfo) {
         const labelReady = identity(ctx, profileId, true);
         benefits.delete(profileId);
         accountInfo = await readBenefits(ctx, profileId, extracted.session);
-        await labelReady;
+        resolvedIdentity = (await labelReady) || null;
       }
       const items = listRaw(ctx);
       const existing = items.find((x) => x.profileId === profileId);
@@ -380,6 +383,7 @@ export function webProvider(spec) {
       if (existing) {
         existing.label = accountLabel;
         existing.mode = 'web';
+        if (resolvedIdentity) existing.cachedIdentity = resolvedIdentity;
         if (accountInfo) existing.accountInfo = accountInfo;
         {
           delete existing.cachedModels;
@@ -395,6 +399,7 @@ export function webProvider(spec) {
           id: 'web-' + randomUUID().slice(0, 8),
           profileId,
           label: accountLabel,
+          ...(resolvedIdentity ? { cachedIdentity: resolvedIdentity } : {}),
           mode: 'web',
           enabled: true,
           status: 'ok',
@@ -431,12 +436,22 @@ export function webProvider(spec) {
           for (const row of rows) delete row.accountInfo;
         }
         if (args.includeIdentity && (pageIdentity || spec.externalIdentity)) {
-          await Promise.all(rows.map(async row => {
+          let identityChanged = false;
+          await Promise.all(rows.map(async (row, idx) => {
             if (row.mode === 'web' && usable(row) && !args.pausedAccountIds?.includes(row.id)) {
               const current = await identity(ctx, row.profileId);
-              if (current || spec.googleIdentity) row.identity = current;
+              if (current) {
+                row.identity = current;
+                if (items[idx] && items[idx].cachedIdentity !== current) {
+                  items[idx].cachedIdentity = current;
+                  identityChanged = true;
+                }
+              } else if (!row.identity && spec.googleIdentity) {
+                row.identity = null;
+              }
             }
           }));
+          if (identityChanged) saveRaw(ctx, items);
         }
         if (args.includeBenefits && readAccountInfo) {
           await Promise.all(rows.map(async (row, i) => {

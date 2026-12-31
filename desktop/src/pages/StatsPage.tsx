@@ -1,5 +1,5 @@
 import React from 'react';
-import { Button, Empty, Panel, StatCard, Toolbar } from '../components.js';
+import { Button, EmptyState, Panel, StatCard, Toolbar } from '../components.js';
 
 export type StatsPageProps = {
   days: number;
@@ -28,9 +28,27 @@ type ErrorCount = { error: string; count: number };
 
 const percent = (value?: number | null) => (value == null ? '—' : `${value}%`);
 const seconds = (value?: number | null) => (value == null ? '—' : `${value} 秒`);
+const kindFallback: Record<string, string> = {
+  chat: '对话',
+  text: '对话',
+  generate: '生成',
+  image: '图像',
+  video: '视频',
+  speech: '语音',
+  audio: '音频',
+  music: '音乐',
+  transcribe: '转写',
+};
+const formatKind = (kind: string, tr: (v: string) => string) => {
+  const translated = tr(kind);
+  if (translated && translated !== kind) return translated;
+  return kindFallback[kind.toLowerCase()] ?? kind;
+};
 
 function DailyTrend({ series }: { series?: DailyCalls[] }) {
-  if (!series?.length) return <Empty>所选时间内暂无每日调用数据</Empty>;
+  if (!series?.length) {
+    return <EmptyState compact title="暂无每日调用数据" description="在所选时间窗口内还没有记录到网关调用。" />;
+  }
 
   const days = series.toSorted((a, b) => a.date.localeCompare(b.date));
   const max = Math.max(1, ...days.map((day) => day.total));
@@ -51,7 +69,7 @@ function DailyTrend({ series }: { series?: DailyCalls[] }) {
       <svg
         viewBox={`0 0 ${days.length * 10} 100`}
         preserveAspectRatio="none"
-        className="block h-36 w-full rounded-control bg-base"
+        className="block h-40 xl:h-52 w-full rounded-control bg-base"
         role="img"
         aria-label="每日调用趋势，按成功与失败堆叠"
       >
@@ -89,7 +107,7 @@ export function StatsPage({ days, archive, hasArchive, data, tr, onDays, onToggl
   const rowClasses = 'grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1 px-3 py-2 text-xs';
 
   return (
-    <div className="pad min-w-0 space-y-3.5">
+    <div className="pad min-w-0 flex flex-col gap-4 lg:gap-5">
       <Toolbar className="px-0 pb-0">
         {[1, 7, 30, 90, 365].map((n) => (
           <Button key={n} size="sm" variant={days === n ? 'primary' : 'default'} onClick={() => onDays(n)}>
@@ -103,7 +121,7 @@ export function StatsPage({ days, archive, hasArchive, data, tr, onDays, onToggl
           </Button>
         )}
       </Toolbar>
-      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
+      <div className="grid grid-cols-1 gap-3.5 lg:gap-4 sm:grid-cols-2 xl:grid-cols-4">
         <StatCard
           label={`近 ${days} 天任务`}
           value={summary?.total ?? '—'}
@@ -121,7 +139,7 @@ export function StatsPage({ days, archive, hasArchive, data, tr, onDays, onToggl
         <h2 className="panel-title mb-2">每日调用趋势</h2>
         <DailyTrend series={data?.daily_series} />
       </Panel>
-      <div className="grid min-w-0 grid-cols-1 gap-3.5 lg:grid-cols-2">
+      <div className="grid min-w-0 grid-cols-1 gap-4 lg:grid-cols-2">
         <Panel className="mb-0 min-w-0">
           <h2 className="panel-title mb-3">按插件平台分布</h2>
           {gateways.length ? (
@@ -142,7 +160,7 @@ export function StatsPage({ days, archive, hasArchive, data, tr, onDays, onToggl
                 ))}
             </div>
           ) : (
-            <Empty>所选时间内暂无插件调用数据</Empty>
+            <EmptyState compact title="暂无插件调用数据" description="所选时间范围内尚未产生平台调用记录。" />
           )}
         </Panel>
         <Panel className="mb-0 min-w-0">
@@ -151,7 +169,7 @@ export function StatsPage({ days, archive, hasArchive, data, tr, onDays, onToggl
             kinds.map(([kind, count]) => (
               <div key={kind} className="mb-3 last:mb-0">
                 <div className="flex flex-wrap justify-between gap-x-2 text-xs">
-                  <span className="font-medium text-ink">{tr(kind)}</span>
+                  <span className="font-medium text-ink">{formatKind(kind, tr)}</span>
                   <span className="font-mono tabular-nums text-soft">{count} 次</span>
                 </div>
                 <div className="bar mt-1.5 mb-0">
@@ -160,7 +178,7 @@ export function StatsPage({ days, archive, hasArchive, data, tr, onDays, onToggl
               </div>
             ))
           ) : (
-            <Empty>所选时间内暂无模态调用数据</Empty>
+            <EmptyState compact title="暂无模态调用数据" description="发起对话、生图、生视频或语音任务后将自动汇总分布。" />
           )}
         </Panel>
       </div>

@@ -5,7 +5,7 @@ export function cn(...parts: Array<string | false | null | undefined>): string {
   return parts.filter(Boolean).join(' ');
 }
 
-export function Icon({ i, path, size = 15 }: { i?: number; path?: string; size?: number }) {
+export function Icon({ i, path, size = 17 }: { i?: number; path?: string; size?: number }) {
   const d = path ?? (typeof i === 'number' ? uiPaths[i] : '') ?? '';
   return (
     <svg width={size} height={size} viewBox="0 0 24 24" aria-hidden="true">
@@ -23,7 +23,7 @@ export function Icon({ i, path, size = 15 }: { i?: number; path?: string; size?:
 
 export function Logo({
   svg,
-  size = 20,
+  size = 22,
   boxed = true,
 }: {
   svg: string;

@@ -314,7 +314,7 @@ export function PluginAboutView({
         : '未登录';
 
   return (
-    <div className="pad space-y-4">
+    <div className="pad min-w-0 flex flex-col gap-4 lg:gap-5">
       <Panel>
         {/* 顶部标题区（参考 Magpie 插件详情头部） */}
         <div className="flex items-start justify-between flex-wrap gap-3">

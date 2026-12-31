@@ -275,7 +275,7 @@ export function SettingsPage({
 
   return (
     <div className="pad min-w-0">
-      <div className="grid grid-cols-1 lg:grid-cols-[216px_minmax(0,1fr)] gap-4 items-start">
+      <div className="grid grid-cols-1 lg:grid-cols-[224px_minmax(0,1fr)] xl:grid-cols-[248px_minmax(0,1fr)] gap-4 lg:gap-5 items-start">
         <Panel className="mb-0 shadow-sm lg:sticky lg:top-4">
           <div className="panel-title mb-2.5">设置分类</div>
           <nav className="grid grid-cols-2 lg:grid-cols-1 gap-1" aria-label="设置分组">
@@ -301,7 +301,7 @@ export function SettingsPage({
             })}
           </nav>
         </Panel>
-        <div className="min-w-0 w-full max-w-[780px] space-y-4">
+        <div className="min-w-0 w-full flex flex-col gap-4 lg:gap-5">
           {activeSection === 'general' && (
             <Panel className="mb-0 shadow-sm [&>.field-group:last-child]:mb-0">
               <div className="panel-title mb-1">常规设置</div>

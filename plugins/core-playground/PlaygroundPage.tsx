@@ -465,9 +465,9 @@ export function PlaygroundPage({
 
   return (
     <div className="pad min-w-0">
-      <div className="flex flex-col min-[960px]:flex-row gap-3.5 items-stretch min-w-0">
+      <div className="flex flex-col min-[960px]:flex-row gap-4 lg:gap-5 items-stretch min-w-0 min-h-[max(540px,calc(100dvh-176px))]">
         {/* 左侧控制栏 */}
-        <Panel className="w-full min-[960px]:w-[300px] shrink-0 mb-0 flex flex-col gap-3.5 min-w-0">
+        <Panel className="w-full min-[960px]:w-[320px] xl:w-[368px] 2xl:w-[400px] shrink-0 mb-0 flex flex-col gap-4 min-w-0">
           {/* 模态筛选微胶囊 */}
           <div className="min-w-0">
             <div className="flex items-center justify-between gap-2 mb-2">

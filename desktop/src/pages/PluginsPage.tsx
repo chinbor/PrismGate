@@ -78,6 +78,7 @@ export type PluginsPageProps = {
   onAutoSync?: (kind: 'official' | 'topic' | 'community') => void;
   onToggleCorePlugin?: (id: string, enabled: boolean) => void;
   onApplyWorkspaceProfile?: (profileId: string) => void;
+  headerActions?: React.ReactNode;
 };
 
 const CAP_FILTERS = [
@@ -302,6 +303,7 @@ function handleRowKeyDown(e: React.KeyboardEvent, action: () => void) {
 export function PluginsPage({
   tab,
   onTabChange,
+  headerActions,
   query,
   onQueryChange,
   filterAttention,
@@ -1160,30 +1162,24 @@ export function PluginsPage({
   const renderCoreIcon = (item: CorePluginItem) => {
     const iconIndex: Record<string, number> = {
       'core.overview': 16,
-      'core.routes': 4,
+      'core.routes': 21,
       'core.tasks': 2,
       'core.analytics': 14,
       'core.access': 15,
       'core.storage': 3,
-      'core.mcp': 0,
+      'core.playground': 20,
+      'core.mcp': 22,
     };
-    if (item.id === 'core.playground') {
-      return (
-        <span className="logo-box text-accent-bright">
-          <Icon size={16} path="M9 3h6M10 3v5l-5.5 9.5A2 2 0 0 0 6.2 20h11.6a2 2 0 0 0 1.7-2.5L14 8V3" />
-        </span>
-      );
-    }
     if (item.id === 'core.backup') {
       return (
         <span className="logo-box text-soft">
-          <Icon size={16} path="M21 8v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8M3 4h18v4H3zM10 12h4" />
+          <Icon size={17} path="M21 8v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8M3 4h18v4H3zM10 12h4" />
         </span>
       );
     }
     return (
       <span className="logo-box text-soft">
-        <Icon i={iconIndex[item.id] ?? 0} size={16} />
+        <Icon i={iconIndex[item.id] ?? 0} size={17} />
       </span>
     );
   };
@@ -1354,13 +1350,17 @@ export function PluginsPage({
 
   return (
     <>
-      <Tabs
-        items={['已安装', '官方插件', '社区插件', '内置功能']}
-        index={tab}
-        on={(n) => {
-          onTabChange(n);
-        }}
-      />
+      <div className="mx-gutter mb-3.5 border-b border-edge flex items-center justify-between gap-3 flex-wrap">
+        <Tabs
+          className="!mx-0 !mb-0 !border-b-0"
+          items={['已安装', '官方插件', '社区插件', '内置功能']}
+          index={tab}
+          on={(n) => {
+            onTabChange(n);
+          }}
+        />
+        {headerActions && <div className="flex items-center flex-wrap gap-2 pb-2 shrink-0">{headerActions}</div>}
+      </div>
       {tab === 0
         ? renderInstalledTab()
         : tab === 1
