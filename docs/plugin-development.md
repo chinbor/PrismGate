@@ -1,15 +1,19 @@
 # PrismGate 插件生态开发与入驻指南
 
-PrismGate 采用 **「宿主零产品硬编码 + 标准包协议 + 进程/账号隔离 + 无服务端 GitHub 市场」** 的插件生态体系。开发者无需修改宿主代码，只需遵循本指南即可构建自己的插件，并通过 GitHub Topic 或 PR 入驻 PrismGate 插件市场。
+PrismGate 采用 **「宿主零产品硬编码 + 标准包协议 + 进程/账号隔离 + 官方独立仓库 & 社区 GitHub Topic 两层发现」** 的插件生态体系。开发者无需修改宿主代码，只需遵循本指南即可构建自己的插件，并给仓库打上 `prismgate-plugin` 主题标签即可自动出现在客户端「社区插件」目录中。
 
 ---
 
-## 一、插件类型与选型矩阵
+## 一、两层插件模型与类型选型
 
-| 插件类型 | `adapter` | 适用场景 | 鉴权方式 | 是否可入驻社区精选 |
-| --- | --- | --- | --- | :---: |
-| **声明式 HTTP 插件** | `openai-http` | 接入任意 OpenAI 兼容 API、中转站或推理平台（零代码纯配置） | `api-key` | ✅ |
-| **社区代码插件 (`webProvider`)** | 与 `id` 同名 + `entry` | 适配网页订阅产品、自定义协议、外部 CLI 或异步算力（如 `prismgate-plugin-colab`） | `web` / `web+api-key` | ✅ |
+PrismGate 只有 **2 类插件**：
+1. **官方插件（Official）**：由 `prismgate-dev` 在独立仓库 `https://github.com/prismgate-dev/prismgate-plugin-<id>`（带 topic `prismgate-official-plugin`）维护，主仓 `plugins/<id>/` 保留随包离线快照。客户端直接查询官方仓库检测新版，支持无需重发主程序的一键热更新与一键「恢复内置版」。
+2. **社区插件（Community）**：统一由 GitHub 公开主题 `topic:prismgate-plugin` 自动发现（自动过滤官方插件仓库），客户端固定展示安全风险提示横幅，支持图标展示、能力筛选、排序、提交更新检测、预览安装/升级与回滚。
+
+| 插件类型 | `adapter` | 适用场景 | 鉴权方式 | 发现方式 |
+| --- | --- | --- | --- | --- |
+| **声明式 HTTP 插件** | `openai-http` | 接入任意 OpenAI 兼容 API、中转站或推理平台（零代码纯配置） | `api-key` | GitHub `topic:prismgate-plugin` / 手动导入 |
+| **社区代码插件 (`webProvider`)** | 与 `id` 同名 + `entry` | 适配网页订阅产品、自定义协议、外部 CLI 或异步算力 | `web` / `web+api-key` | GitHub `topic:prismgate-plugin` / 手动导入 |
 | **本机共享协议插件** | `node-stdio` | 通过 JSON-RPC 接入本机受限沙箱工具（`--permission`） | `none` | 本地导入 |
 | **能力裁剪插件** | 已有内置插件 ID | 基于内置适配器裁剪特定模型/能力做场景化封装 | 复用宿主适配器 | 本地导入 |
 
@@ -174,52 +178,36 @@ npm run plugin:check -- ./demo-web --watch
 
 ---
 
-## 五、发布与入驻 PrismGate 插件市场
+## 五、发布社区插件（GitHub Topic 自动发现）
 
-PrismGate 采用 **无服务端双源发现机制**，支持两种发布路径：
+PrismGate 社区插件统一采用 **无服务端 GitHub Topic 自动发现机制**，无需向主仓提 PR 人工登记：
 
-### 路径 A：GitHub 开源即时发现（无需提 PR）
+### 1. 发布步骤
 
-1. 将插件推送到公开 GitHub 仓库（确保根目录有 `package.json`、`prism-plugin.json`、`README.md` 和推荐的 `icon.svg`）；
-2. 在 GitHub 仓库右侧 **About → Topics** 添加主题标签：
+1. 将插件推送到公开 GitHub 仓库（确保根目录有 `package.json`、`prism-plugin.json`、`README.md`，推荐附带 `icon.svg` 与 `CHANGELOG.md`）；
+2. 本地通过严格预检：`npm run plugin:check -- ./your-plugin --strict`；
+3. 在 GitHub 仓库右侧 **About → Topics** 添加主题标签：
    ```text
    prismgate-plugin
    ```
-3. 任何 PrismGate 用户在客户端打开 **「产品插件 → 发现插件 → GitHub 开源」** 即可实时搜到（标为 `未审核`，支持点击「查看源码 ↗」核对代码后再安装）。
+4. 任何 PrismGate 用户在客户端打开 **「产品插件 → 社区插件」** 即可实时搜到你的仓库（自动加载仓库 `icon.svg` 与 `prism-plugin.json` 中的名称、版本、能力和简介，标为 `社区开源` / `未审核`，支持点击「查看源码 ↗」核对代码与权限后再安装）。
 
-### 路径 B：提 PR 入驻「社区精选」（CI 自动审核、锁定快照）
-
-1. 获取插件的 **不可变快照**：
-   - GitHub 仓库：完整 40 位小写提交 SHA，例如 `https://github.com/your-org/prismgate-plugin-demo#66b74e53dc8afd7e8e14aede8d88e952dc2ff970`；
-   - 或 npm 包：精确版本号，例如 `prismgate-plugin-demo@1.0.0`。
-2. Fork [prismgate-dev/PrismGate](https://github.com/prismgate-dev/PrismGate)，在 `config/market-submissions.json` 的 `community` 数组追加一条记录：
-   ```json
-   {
-     "kind": "git",
-     "spec": "https://github.com/your-org/prismgate-plugin-demo#66b74e53dc8afd7e8e14aede8d88e952dc2ff970",
-     "tier": "verified"
-   }
-   ```
-3. 在仓库根目录运行索引生成与校验：
-   ```bash
-   node scripts/build-market.mjs
-   node scripts/build-market.mjs --check
-   ```
-4. 将 `config/market-submissions.json` 与自动生成的 `config/plugin-market.json` 一并提交 PR：
-   - GitHub Actions（`.github/workflows/plugin-market-review.yml`）会自动拉取锁定提交/tarball、校验清单、文件白名单、`icon.svg`、`permissions`/`prerequisites` 及 SHA 完整性；
-   - PR 合入 `main` 后即刻上线「**社区精选**」（客户端会自动将该仓库从「GitHub 开源」去重，避免重复展示）。
-
-### 版本升级与回滚机制
-- 发布新版本时，先将插件仓新提交推到 GitHub（或发新 npm 版），再提 PR 更新 `config/market-submissions.json` 中的 SHA/版本号并重跑 `node scripts/build-market.mjs`；
-- 已安装旧版的用户在客户端「已安装」和「发现插件」会自动看到 **「可更新」** 提示，点击后在预览弹窗确认新旧版本/SHA 差异即可一键升级；
+### 2. 版本升级与回滚机制
+- 社区插件作者直接将新提交推送到仓库默认分支（建议同步更新 `version` 与 `CHANGELOG.md`）；
+- 已安装旧版的用户在客户端「已安装 → 社区插件」会自动通过 `checkTopicUpdates` 检测到新提交，点击 **「预览更新」** 即可对比 Changelog / GitHub 提交记录与权限差异并一键升级；
 - 升级后旧版目录快照会保留为回滚副本，用户可在插件详情页一键 **「回滚至上一版本」**（回滚前同样核对旧快照整包 SHA-256）。
 
-### 企业 / 团队私有静态注册表
+### 3. 官方插件维护与热更新
+- 8 个官方插件分别维护在 `https://github.com/prismgate-dev/prismgate-plugin-<id>`（带 topic `prismgate-official-plugin`）；
+- 独立仓库发布新版后，客户端通过 `discover('official')` 自动发现新版本并在「已安装 → 官方插件」亮起 **`有更新 vX.Y.Z`**，用户可无需重发桌面应用一键热更新，或随时在详情页一键 **「恢复内置版」**；
+- 主仓维护者可使用 `node scripts/sync-official-plugins.mjs [id]` 将官方独立仓库最新文件同步回主仓 `plugins/<id>/` 离线快照，并运行 `node scripts/build-market.mjs` 更新静态兜底索引。
+
+### 4. 企业 / 团队私有静态注册表
 将生成的 `plugin-market.json` 托管到任意无凭据 HTTPS 静态地址，启动桌面端前设置：
 ```bash
 PRISMGATE_MARKET_URL=https://plugins.example.org/plugin-market.json
 ```
-指定后客户端只读取该注册表，不再请求公共目录。
+指定后回退市场查询将只读取该注册表。
 
 ---
 

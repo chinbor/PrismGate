@@ -11,7 +11,7 @@ flowchart LR
   UI --> SharedUI["packages/ui/ (双主题 Design System)"]
   GW --> SDK["packages/plugin-sdk/ (契约 / 单一校验源 / CLI)"]
   GW --> Host["PluginHost (独立进程 JSON-RPC 2.0)"]
-  Host --> Plugins["plugins/ (7 个官方内置插件 / 社区插件)"]
+  Host --> Plugins["plugins/ (8 个官方内置插件 / 社区插件)"]
   GW --> Store["gate.sqlite / tasks.db / 媒体资产与缓存"]
 ```
 
@@ -21,14 +21,14 @@ flowchart LR
 | `desktop/` | **Electron 桌面壳与 React UI**：主进程、托盘与受控 preload（`src/main.ts`、`src/tray.ts`、`src/preload.ts`）；隔离网页会话、持久化分区与按插件 ID 派生 `pgp1.<pluginId>.<mac>` 令牌的 `web-bridge`（`src/profiles.ts`）；应用入口、通用组件、图标与样式（`src/index.html`、`src/index.tsx`、`src/components.tsx`、`src/icons.ts`、`src/theme.css`）；模块化页面 `src/pages/`（12 个文件：`AccessPage.tsx`、`MarkdownView.tsx`、`MediaPreview.tsx`、`OverviewPage.tsx`、`PluginAboutView.tsx`、`PluginAccountsTab.tsx`、`PluginModelsTab.tsx`、`PluginsPage.tsx`、`RoutesPage.tsx`、`SettingsPage.tsx`、`StatsPage.tsx`、`TasksPage.tsx`）与弹窗 `src/modals/`（6 个文件：`AccountModals.tsx`、`AppModals.tsx`、`InstallPluginModal.tsx`、`ModelTestModal.tsx`、`QuickNavModal.tsx`、`TaskDetailModal.tsx`）；以及子进程入口与 MCP 工具入口（`plugin-process.mjs`、`plugin-thread.mjs`、`mcp.mjs`、`mcp-tools.json`） |
 | `packages/plugin-sdk/` | **插件协议与开发 SDK**：`webProvider`（`web-provider.mjs`）、单一校验源（`validation.mjs`，统一约束安全路径、权限、环境依赖、SVG 图标与包文件清单）、完整 TypeScript 类型声明（`index.d.ts`）、宿主/Worker/测试辅助（`host.mjs`、`worker.mjs`、`provider.mjs`、`provider-test.mjs`、`instantiate.mjs`、`index.mjs`）以及校验与命令行工具（`check.mjs`、`cli.mjs`） |
 | `packages/ui/` | **双主题 Design System 与原语组件**：`theme.css`、`theme.ts`、`primitives.tsx`、`forms.tsx`、`layout.tsx`、`overlay.tsx`、`icons.ts`、`index.ts` |
-| `plugins/` | **7 个官方内置插件**：`aistudio`、`flow`、`flowmusic`、`gemini`、`grok`、`muse`、`vids`（均含 `package.json`、`prism-plugin.json`、`index.mjs` 与 `icon.svg`，零宿主硬编码） |
+| `plugins/` | **8 个官方内置插件快照**：`aistudio`、`colab`、`flow`、`flowmusic`、`gemini`、`grok`、`muse`、`vids`（各自在 `prismgate-dev/prismgate-plugin-<id>` 独立维护并支持在线热更新，主仓保留离线随包快照，零宿主硬编码） |
 | 根配置与工具 | `biome.json`（统一 Biome 静态检查配置）、`config/`（预装清单与插件市场索引）、`scripts/`（源码打包、清单生成、市场构建与插件脚手架）、`docs/`（架构、能力清单与插件开发指南）、`tests/`（单元、集成与端到端测试） |
 
 ### 网关核心机制要点
 
 - **调度与防风控**：`account-scheduler.ts` 维护账号状态机（`active`、`refreshing`、`expired`、`verification`、`cooldown`、`backoff`）与额度状态（`ok`、`low`、`exhausted`、`unknown`），支持 `tierRank` / `meetsTier` 订阅档位硬过滤、全局与单产品并发上限以及验证/风控信号识别。
 - **全模态资产与预览**：`routes.ts` 将本地落盘资产通过 `/v1/assets/:id` 与 `/api/v1-gateway/assets/:id` 提供给客户端，并支持 `Accept-Ranges: bytes` 与 HTTP `206` / `416` 流式分片读取；`media-preview.ts` 负责受控远端预览代理（拦截私网地址、按魔数识别 MIME 并限制大小）。
-- **三层插件注册表**：`plugin-registry.ts` 按 `override` → `installed` → `builtin` 优先级解析插件目录视图，官方热覆盖仅允许包名为 `@prismgate/plugin-<id>` 的包覆盖同 ID 内置插件。
+- **两层插件体系与三层运行时注册表**：面向用户统一收口为「官方插件（独立仓库 `org:prismgate-dev topic:prismgate-official-plugin` 在线热更新，异常回退静态 `config/plugin-market.json`）+ 社区插件（GitHub `topic:prismgate-plugin` 自动发现）」两层模型；运行时由 `plugin-registry.ts` 按 `override` → `installed` → `builtin` 优先级解析插件目录视图，官方热覆盖仅允许包名为 `@prismgate/plugin-<id>` 的包覆盖同 ID 内置插件。
 - **独立进程与沙箱**：`plugin-host.ts` 经独立 Node 子进程承载插件通信，支持 JSON-RPC 2.0 协议 v1/v2 与 `stream/chunk`、`stream/end` 流式通知；共享 `node-stdio` 包及声明了受限权限（非 `host` 文件系统且无 `cli` 权限）的外部代码插件以 Node `--permission` 方式启动，仅开放必要读取目录与专属 `plugin-data` 写入目录。
 - **存储治理**：`storage-manager.ts` 统一检查并清理全局与分区缓存及冗余数据库空间，跳过活跃分区和外部托管目录，避免误删运行中数据。
 - **网页桥接令牌**：`profiles.ts` 与 `plugin-host.ts` 使用主令牌对插件 ID 做 HMAC-SHA256 派生（`pgp1.<pluginId>.<mac>`），避免向插件子进程暴露全局 `web-bridge` 主令牌。

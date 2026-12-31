@@ -25,143 +25,16 @@
       "riskNote": "需本机正版 Chrome/Edge",
       "tier": "official",
       "kind": "git",
-      "spec": "https://github.com/prismgate-dev/PrismGate/tree/main/plugins/aistudio",
-      "repository": "https://github.com/prismgate-dev/PrismGate",
+      "spec": "https://github.com/prismgate-dev/prismgate-plugin-aistudio",
+      "repository": "https://github.com/prismgate-dev/prismgate-plugin-aistudio",
       "pluginDir": "plugins/aistudio",
       "icon": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA0OCA0OCIgZmlsbD0ibm9uZSI+CiAgPGcgZmlsbD0ibm9uZSIgc3Ryb2tlPSIjNDA3OGU5IiBzdHJva2Utd2lkdGg9IjQiIHN0cm9rZS1saW5lY2FwPSJyb3VuZCIgc3Ryb2tlLWxpbmVqb2luPSJyb3VuZCI+CiAgICA8cmVjdCB4PSI2IiB5PSI5IiB3aWR0aD0iMzYiIGhlaWdodD0iMjkiIHJ4PSI3Ii8+CiAgICA8cGF0aCBkPSJtMTUgMTkgNiA1LTYgNW0xMCAwaDgiLz4KICA8L2c+Cjwvc3ZnPg=="
     },
     {
-      "id": "flow",
-      "name": "Flow",
-      "version": "1.0.0",
-      "packageName": "@prismgate/plugin-flow",
-      "family": "Google",
-      "summary": "使用 Google Flow 生成高质量图片与 Veo 3.1 视频，支持多参考图缓存复用及视频续写。",
-      "capabilities": [
-        "image",
-        "video"
-      ],
-      "accountDriver": "web",
-      "license": "MIT",
-      "tier": "official",
-      "kind": "git",
-      "spec": "https://github.com/prismgate-dev/PrismGate/tree/main/plugins/flow",
-      "repository": "https://github.com/prismgate-dev/PrismGate",
-      "pluginDir": "plugins/flow",
-      "icon": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA0OCA0OCIgZmlsbD0ibm9uZSI+CiAgPHBhdGggZmlsbD0iIzQyODVmNCIgZD0iTTUgMzdRMTggNSA0MyA5TDM0IDIyUTIxIDIwIDE1IDM5WiIvPgogIDxwYXRoIGZpbGw9IiMxMmJiYTEiIGQ9Ik0xOCAzOVEyNiAyMiA0MyAyM0wzMyAzOFoiLz4KPC9zdmc+"
-    },
-    {
-      "id": "flowmusic",
-      "name": "Flow Music",
-      "version": "1.0.0",
-      "packageName": "@prismgate/plugin-flowmusic",
-      "family": "Google",
-      "summary": "使用 Google Flow Music（Lyria）根据风格提示词与歌词异步生成音乐音轨。",
-      "capabilities": [
-        "music"
-      ],
-      "accountDriver": "web",
-      "license": "MIT",
-      "tier": "official",
-      "kind": "git",
-      "spec": "https://github.com/prismgate-dev/PrismGate/tree/main/plugins/flowmusic",
-      "repository": "https://github.com/prismgate-dev/PrismGate",
-      "pluginDir": "plugins/flowmusic",
-      "icon": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA0OCA0OCIgZmlsbD0ibm9uZSI+CiAgPHBhdGggZmlsbD0iI2FiNWNjZiIgZD0iTTE4IDExIDQwIDZWMzJhOCA3IDAgMSAxLTUtN1YxNUwyMiAxOFYzNmE4IDcgMCAxIDEtNS03WiIvPgo8L3N2Zz4="
-    },
-    {
-      "id": "gemini",
-      "name": "Gemini",
-      "version": "1.0.0",
-      "packageName": "@prismgate/plugin-gemini",
-      "family": "Google",
-      "summary": "使用 Google Gemini 网页账号进行多模型对话、图像生成与语音朗读（TTS）。",
-      "capabilities": [
-        "text",
-        "image",
-        "speech"
-      ],
-      "accountDriver": "web",
-      "license": "MIT",
-      "tier": "official",
-      "kind": "git",
-      "spec": "https://github.com/prismgate-dev/PrismGate/tree/main/plugins/gemini",
-      "repository": "https://github.com/prismgate-dev/PrismGate",
-      "pluginDir": "plugins/gemini",
-      "icon": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA0OCA0OCIgZmlsbD0ibm9uZSI+CiAgPGRlZnM+CiAgICA8bGluZWFyR3JhZGllbnQgaWQ9ImdlbSIgeDE9IjAiIHkxPSIwIiB4Mj0iMSIgeTI9IjEiPgogICAgICA8c3RvcCBvZmZzZXQ9IjAiIHN0b3AtY29sb3I9IiNmYTc2NjIiLz4KICAgICAgPHN0b3Agb2Zmc2V0PSIuNDgiIHN0b3AtY29sb3I9IiM1Mzc0ZjciLz4KICAgICAgPHN0b3Agb2Zmc2V0PSIxIiBzdG9wLWNvbG9yPSIjMTRiZGFmIi8+CiAgICA8L2xpbmVhckdyYWRpZW50PgogIDwvZGVmcz4KICA8cGF0aCBmaWxsPSJ1cmwoI2dlbSkiIGQ9Ik0yNCAyUTI3IDIxIDQ2IDI0IDI3IDI3IDI0IDQ2IDIxIDI3IDIgMjQgMjEgMjEgMjQgMiIvPgo8L3N2Zz4="
-    },
-    {
-      "id": "grok",
-      "name": "Grok",
-      "version": "1.0.0",
-      "packageName": "@prismgate/plugin-grok",
-      "family": "Grok",
-      "summary": "使用 Grok 网页账号进行流式/非流式对话与 Imagine 图像创作，按账号订阅权限自动发现可用模型。",
-      "capabilities": [
-        "text",
-        "image",
-        "video"
-      ],
-      "accountDriver": "web",
-      "license": "MIT",
-      "tier": "official",
-      "kind": "git",
-      "spec": "https://github.com/prismgate-dev/PrismGate/tree/main/plugins/grok",
-      "repository": "https://github.com/prismgate-dev/PrismGate",
-      "pluginDir": "plugins/grok",
-      "icon": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA0OCA0OCIgZmlsbD0ibm9uZSI+CiAgPHJlY3QgeD0iNCIgeT0iNCIgd2lkdGg9IjQwIiBoZWlnaHQ9IjQwIiByeD0iMTEiIGZpbGw9IiMxODE4MWIiLz4KICA8Y2lyY2xlIGN4PSIyMyIgY3k9IjI1IiByPSIxMiIgZmlsbD0ibm9uZSIgc3Ryb2tlPSIjZjRmNGY1IiBzdHJva2Utd2lkdGg9IjMuNCIgc3Ryb2tlLWRhc2hhcnJheT0iNTggMTgiIHRyYW5zZm9ybT0icm90YXRlKC0xNyAyMyAyNSkiLz4KICA8cGF0aCBmaWxsPSIjZjRmNGY1IiBkPSJNMzkgOSAyNS41IDI4IDE4IDMwLjVaIi8+Cjwvc3ZnPg=="
-    },
-    {
-      "id": "muse",
-      "name": "Muse",
-      "version": "1.0.0",
-      "packageName": "@prismgate/plugin-muse",
-      "family": "Muse",
-      "summary": "使用 Muse 网页账号进行对话、图片生成（含 2.0）与两阶段异步视频创作。",
-      "capabilities": [
-        "image",
-        "video",
-        "text"
-      ],
-      "accountDriver": "web",
-      "license": "MIT",
-      "tier": "official",
-      "kind": "git",
-      "spec": "https://github.com/prismgate-dev/PrismGate/tree/main/plugins/muse",
-      "repository": "https://github.com/prismgate-dev/PrismGate",
-      "pluginDir": "plugins/muse",
-      "icon": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA0OCA0OCIgZmlsbD0ibm9uZSI+CiAgPHBhdGggZD0iTTUgMzRWMTRMMTkgMzAgMjggMTRWMzRNMzUgMTRWMzQiIHN0cm9rZT0iI2VlNjU1NSIgc3Ryb2tlLXdpZHRoPSI2IiBmaWxsPSJub25lIiBzdHJva2UtbGluZWNhcD0icm91bmQiIHN0cm9rZS1saW5lam9pbj0icm91bmQiLz4KPC9zdmc+"
-    },
-    {
-      "id": "vids",
-      "name": "Vids",
-      "version": "1.0.0",
-      "packageName": "@prismgate/plugin-vids",
-      "family": "Google",
-      "summary": "通过 Google Vids 文档编辑器上下文调用图片、视频、语音和音乐 4 项内置创作能力。",
-      "capabilities": [
-        "image",
-        "video",
-        "speech",
-        "music"
-      ],
-      "accountDriver": "web",
-      "license": "MIT",
-      "riskNote": "需打开 Vids 文档编辑页",
-      "tier": "official",
-      "kind": "git",
-      "spec": "https://github.com/prismgate-dev/PrismGate/tree/main/plugins/vids",
-      "repository": "https://github.com/prismgate-dev/PrismGate",
-      "pluginDir": "plugins/vids",
-      "icon": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA0OCA0OCIgZmlsbD0ibm9uZSI+CiAgPHJlY3QgeD0iNSIgeT0iOSIgd2lkdGg9IjM4IiBoZWlnaHQ9IjMwIiByeD0iOCIgZmlsbD0iIzE3YWY4OSIvPgogIDxwYXRoIGZpbGw9IiNmZmZmZmYiIGQ9Ik0yMCAxNiAzMyAyNCAyMCAzMloiLz4KPC9zdmc+"
-    }
-  ],
-  "community": [
-    {
       "id": "colab",
       "name": "Google Colab",
-      "version": "1.0.4",
-      "packageName": "prismgate-plugin-colab",
+      "version": "1.0.0",
+      "packageName": "@prismgate/plugin-colab",
       "family": "Google",
       "summary": "用 Google Colab 的远程 CPU / T4 算力运行开源音视频与图像配方，实时查看计算单元余额与在途实例。",
       "capabilities": [
@@ -208,16 +81,141 @@
           "postInstallHint": "安装完成后请在终端运行 colab auth login（或在本插件账号页绑定配置），随后即可在「模型能力」中直接试运行配方。"
         }
       ],
-      "author": "prismgate-dev",
-      "repository": "https://github.com/prismgate-dev/prismgate-plugin-colab",
+      "tier": "official",
       "kind": "git",
-      "spec": "https://github.com/prismgate-dev/prismgate-plugin-colab#a354381a379da34a510915e9c1c44bbf239d7200",
-      "tier": "verified",
-      "commit": "a354381a379da34a510915e9c1c44bbf239d7200",
+      "spec": "https://github.com/prismgate-dev/prismgate-plugin-colab",
+      "repository": "https://github.com/prismgate-dev/prismgate-plugin-colab",
+      "pluginDir": "plugins/colab",
       "icon": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA0OCA0OCIgZmlsbD0ibm9uZSI+CiAgPHBhdGggc3Ryb2tlPSIjZjlhYjAwIiBzdHJva2Utd2lkdGg9IjUiIHN0cm9rZS1saW5lY2FwPSJyb3VuZCIgZD0iTTIyIDE3YTggOCAwIDEgMCAwIDE0Ii8+CiAgPHBhdGggc3Ryb2tlPSIjZTg3MTBhIiBzdHJva2Utd2lkdGg9IjUiIHN0cm9rZS1saW5lY2FwPSJyb3VuZCIgZD0iTTI2IDE3YTggOCAwIDEgMSAwIDE0Ii8+CiAgPHBhdGggc3Ryb2tlPSIjZjlhYjAwIiBzdHJva2Utd2lkdGg9IjUiIHN0cm9rZS1saW5lY2FwPSJyb3VuZCIgZD0iTTIwIDE3bDggMTQiLz4KICA8cGF0aCBzdHJva2U9IiNlODcxMGEiIHN0cm9rZS13aWR0aD0iNSIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIiBkPSJNMjggMTdsLTggMTQiLz4KPC9zdmc+",
-      "recentChangelog": "## [1.0.4] - 2026-12-31\n\n### 调整\n- 暂时下线 `talking-minimax-h3`（MiniMax-H3 精品口播 A100 配方），避免在 `google-colab-cli` 尚未支持直申 A100 机器前通过网关对外暴露该模型；待上游 CLI 支持 A100 申请后再行开放。\n- 精简插件摘要、说明文档与注意事项，聚焦当前可用的 12 个 CPU / T4 CLI 配方。\n\n## [1.0.3] - 2026-12-31\n\n### 修复\n- 在 `prism-plugin.json` 中声明 `permissions.browser: true` 并在 `permissions.network` 补充 `\"accounts.google.com\"`，修复 `web-bridge` 返回 `403` 导致的 Colab 登录账号邮箱、昵称与 Pro / Pro+ 订阅等级丢失问题。\n\n### 新增与优化\n- 在 `recipes.json` 中为全部 13 个配方补充按模型真实类型定制的 `samplePrompt` 与 `testMediaHint` 通用字段。\n- 在 `runner.mjs` 中新增零依赖纯 Node 示例测试素材构造（16kHz 单声道/双音 PCM WAV 音频与 256×256 几何主体/人像 PNG 图片）：收到 `testMode: true` 或缺少所需媒体输入时自动补齐轻量合法示例载荷，按配方类型正确传递 `prompt` / `input` 及音频、图片、视频字段，同时保留未登录中文引导提示、`cli-leases` 清理与超时自动释放租约逻辑。",
-      "codePlugin": true
+      "recentChangelog": "## [1.0.0] - 2026-12-31\n\n- 初始正式发布：正式收纳为 PrismGate 官方插件（`@prismgate/plugin-colab`），支持隔离网页登录、账号邮箱与 Pro/Pro+ 订阅识别、CU 计算单元余额查询、声明式 `google-colab-cli` 一键安装与 PyPI 更新检测，内置 12 个 CPU / T4 配方及按类型自动构造试运行示例载荷。"
+    },
+    {
+      "id": "flow",
+      "name": "Flow",
+      "version": "1.0.0",
+      "packageName": "@prismgate/plugin-flow",
+      "family": "Google",
+      "summary": "使用 Google Flow 生成高质量图片与 Veo 3.1 视频，支持多参考图缓存复用及视频续写。",
+      "capabilities": [
+        "image",
+        "video"
+      ],
+      "accountDriver": "web",
+      "license": "MIT",
+      "tier": "official",
+      "kind": "git",
+      "spec": "https://github.com/prismgate-dev/prismgate-plugin-flow",
+      "repository": "https://github.com/prismgate-dev/prismgate-plugin-flow",
+      "pluginDir": "plugins/flow",
+      "icon": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA0OCA0OCIgZmlsbD0ibm9uZSI+CiAgPHBhdGggZmlsbD0iIzQyODVmNCIgZD0iTTUgMzdRMTggNSA0MyA5TDM0IDIyUTIxIDIwIDE1IDM5WiIvPgogIDxwYXRoIGZpbGw9IiMxMmJiYTEiIGQ9Ik0xOCAzOVEyNiAyMiA0MyAyM0wzMyAzOFoiLz4KPC9zdmc+"
+    },
+    {
+      "id": "flowmusic",
+      "name": "Flow Music",
+      "version": "1.0.0",
+      "packageName": "@prismgate/plugin-flowmusic",
+      "family": "Google",
+      "summary": "使用 Google Flow Music（Lyria）根据风格提示词与歌词异步生成音乐音轨。",
+      "capabilities": [
+        "music"
+      ],
+      "accountDriver": "web",
+      "license": "MIT",
+      "tier": "official",
+      "kind": "git",
+      "spec": "https://github.com/prismgate-dev/prismgate-plugin-flowmusic",
+      "repository": "https://github.com/prismgate-dev/prismgate-plugin-flowmusic",
+      "pluginDir": "plugins/flowmusic",
+      "icon": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA0OCA0OCIgZmlsbD0ibm9uZSI+CiAgPHBhdGggZmlsbD0iI2FiNWNjZiIgZD0iTTE4IDExIDQwIDZWMzJhOCA3IDAgMSAxLTUtN1YxNUwyMiAxOFYzNmE4IDcgMCAxIDEtNS03WiIvPgo8L3N2Zz4="
+    },
+    {
+      "id": "gemini",
+      "name": "Gemini",
+      "version": "1.0.0",
+      "packageName": "@prismgate/plugin-gemini",
+      "family": "Google",
+      "summary": "使用 Google Gemini 网页账号进行多模型对话、图像生成与语音朗读（TTS）。",
+      "capabilities": [
+        "text",
+        "image",
+        "speech"
+      ],
+      "accountDriver": "web",
+      "license": "MIT",
+      "tier": "official",
+      "kind": "git",
+      "spec": "https://github.com/prismgate-dev/prismgate-plugin-gemini",
+      "repository": "https://github.com/prismgate-dev/prismgate-plugin-gemini",
+      "pluginDir": "plugins/gemini",
+      "icon": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA0OCA0OCIgZmlsbD0ibm9uZSI+CiAgPGRlZnM+CiAgICA8bGluZWFyR3JhZGllbnQgaWQ9ImdlbSIgeDE9IjAiIHkxPSIwIiB4Mj0iMSIgeTI9IjEiPgogICAgICA8c3RvcCBvZmZzZXQ9IjAiIHN0b3AtY29sb3I9IiNmYTc2NjIiLz4KICAgICAgPHN0b3Agb2Zmc2V0PSIuNDgiIHN0b3AtY29sb3I9IiM1Mzc0ZjciLz4KICAgICAgPHN0b3Agb2Zmc2V0PSIxIiBzdG9wLWNvbG9yPSIjMTRiZGFmIi8+CiAgICA8L2xpbmVhckdyYWRpZW50PgogIDwvZGVmcz4KICA8cGF0aCBmaWxsPSJ1cmwoI2dlbSkiIGQ9Ik0yNCAyUTI3IDIxIDQ2IDI0IDI3IDI3IDI0IDQ2IDIxIDI3IDIgMjQgMjEgMjEgMjQgMiIvPgo8L3N2Zz4="
+    },
+    {
+      "id": "grok",
+      "name": "Grok",
+      "version": "1.0.0",
+      "packageName": "@prismgate/plugin-grok",
+      "family": "Grok",
+      "summary": "使用 Grok 网页账号进行流式/非流式对话与 Imagine 图像创作，按账号订阅权限自动发现可用模型。",
+      "capabilities": [
+        "text",
+        "image",
+        "video"
+      ],
+      "accountDriver": "web",
+      "license": "MIT",
+      "tier": "official",
+      "kind": "git",
+      "spec": "https://github.com/prismgate-dev/prismgate-plugin-grok",
+      "repository": "https://github.com/prismgate-dev/prismgate-plugin-grok",
+      "pluginDir": "plugins/grok",
+      "icon": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA0OCA0OCIgZmlsbD0ibm9uZSI+CiAgPHJlY3QgeD0iNCIgeT0iNCIgd2lkdGg9IjQwIiBoZWlnaHQ9IjQwIiByeD0iMTEiIGZpbGw9IiMxODE4MWIiLz4KICA8Y2lyY2xlIGN4PSIyMyIgY3k9IjI1IiByPSIxMiIgZmlsbD0ibm9uZSIgc3Ryb2tlPSIjZjRmNGY1IiBzdHJva2Utd2lkdGg9IjMuNCIgc3Ryb2tlLWRhc2hhcnJheT0iNTggMTgiIHRyYW5zZm9ybT0icm90YXRlKC0xNyAyMyAyNSkiLz4KICA8cGF0aCBmaWxsPSIjZjRmNGY1IiBkPSJNMzkgOSAyNS41IDI4IDE4IDMwLjVaIi8+Cjwvc3ZnPg=="
+    },
+    {
+      "id": "muse",
+      "name": "Muse",
+      "version": "1.0.0",
+      "packageName": "@prismgate/plugin-muse",
+      "family": "Muse",
+      "summary": "使用 Muse 网页账号进行对话、生图（含 2.0）与两阶段异步视频创作，支持周用量同步与本地流式预览。",
+      "capabilities": [
+        "image",
+        "video",
+        "text"
+      ],
+      "accountDriver": "web",
+      "license": "MIT",
+      "tier": "official",
+      "kind": "git",
+      "spec": "https://github.com/prismgate-dev/prismgate-plugin-muse",
+      "repository": "https://github.com/prismgate-dev/prismgate-plugin-muse",
+      "pluginDir": "plugins/muse",
+      "icon": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA0OCA0OCIgZmlsbD0ibm9uZSI+CiAgPHBhdGggZD0iTTUgMzRWMTRMMTkgMzAgMjggMTRWMzRNMzUgMTRWMzQiIHN0cm9rZT0iI2VlNjU1NSIgc3Ryb2tlLXdpZHRoPSI2IiBmaWxsPSJub25lIiBzdHJva2UtbGluZWNhcD0icm91bmQiIHN0cm9rZS1saW5lam9pbj0icm91bmQiLz4KPC9zdmc+",
+      "recentChangelog": "## [1.0.0] - 2026-12-31\n\n- 初始正式发布：支持 Muse 隔离网页登录、对话、生图（含 2.0）、两阶段异步视频生成、周用量同步与官方独立仓库热更新。"
+    },
+    {
+      "id": "vids",
+      "name": "Vids",
+      "version": "1.0.0",
+      "packageName": "@prismgate/plugin-vids",
+      "family": "Google",
+      "summary": "通过 Google Vids 文档编辑器上下文调用图片、视频、语音和音乐 4 项内置创作能力。",
+      "capabilities": [
+        "image",
+        "video",
+        "speech",
+        "music"
+      ],
+      "accountDriver": "web",
+      "license": "MIT",
+      "riskNote": "需打开 Vids 文档编辑页",
+      "tier": "official",
+      "kind": "git",
+      "spec": "https://github.com/prismgate-dev/prismgate-plugin-vids",
+      "repository": "https://github.com/prismgate-dev/prismgate-plugin-vids",
+      "pluginDir": "plugins/vids",
+      "icon": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA0OCA0OCIgZmlsbD0ibm9uZSI+CiAgPHJlY3QgeD0iNSIgeT0iOSIgd2lkdGg9IjM4IiBoZWlnaHQ9IjMwIiByeD0iOCIgZmlsbD0iIzE3YWY4OSIvPgogIDxwYXRoIGZpbGw9IiNmZmZmZmYiIGQ9Ik0yMCAxNiAzMyAyNCAyMCAzMloiLz4KPC9zdmc+"
     }
   ],
+  "community": [],
   "plugins": []
 }

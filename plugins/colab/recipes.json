@@ -1,0 +1,122 @@
+[
+  {
+    "id": "voice-clone",
+    "title": "声音克隆 · F5-TTS",
+    "input": "参考音频与文本",
+    "timeoutSeconds": 300,
+    "category": "speech",
+    "computeTier": "T4",
+    "samplePrompt": "你好，这是一段用于 F5-TTS 声音克隆试运行的示例朗读文本。",
+    "testMediaHint": "audio"
+  },
+  {
+    "id": "whisper-srt",
+    "title": "Whisper 字幕",
+    "input": "音频",
+    "timeoutSeconds": 300,
+    "category": "audio",
+    "computeTier": "CPU",
+    "samplePrompt": "自动生成 1 秒示例测试音频并执行 Whisper 字幕识别试运行",
+    "testMediaHint": "audio"
+  },
+  {
+    "id": "foley",
+    "title": "视频拟音 · MMAudio",
+    "input": "视频",
+    "timeoutSeconds": 420,
+    "category": "audio",
+    "computeTier": "T4",
+    "samplePrompt": "轻柔的雨滴打在玻璃窗上伴随远处微风声（自动构造示例测试输入）",
+    "testMediaHint": "video"
+  },
+  {
+    "id": "stem-split",
+    "title": "人声与伴奏分离",
+    "input": "音频",
+    "timeoutSeconds": 360,
+    "category": "audio",
+    "computeTier": "CPU",
+    "samplePrompt": "自动生成 1 秒双音测试音频并执行人声与伴奏分离试运行",
+    "testMediaHint": "audio"
+  },
+  {
+    "id": "kokoro-tts",
+    "title": "Kokoro 语音合成",
+    "input": "文本",
+    "timeoutSeconds": 180,
+    "category": "speech",
+    "computeTier": "CPU",
+    "samplePrompt": "你好，这是 Google Colab Kokoro 语音合成试运行测试。",
+    "testMediaHint": "text"
+  },
+  {
+    "id": "music-acestep",
+    "title": "ACE-Step 音乐",
+    "input": "风格描述与歌词",
+    "timeoutSeconds": 420,
+    "category": "music",
+    "computeTier": "T4",
+    "samplePrompt": "[风格] 轻快温暖的电子钢琴 lo-fi 节拍，90 BPM\n[歌词] 晚风轻轻吹过明亮的窗台，星光落进安静的夜",
+    "testMediaHint": "text"
+  },
+  {
+    "id": "rmbg",
+    "title": "透明背景抠图",
+    "input": "图片",
+    "timeoutSeconds": 240,
+    "category": "image",
+    "computeTier": "T4",
+    "samplePrompt": "自动生成 256x256 几何主体测试图并执行透明背景抠图试运行",
+    "testMediaHint": "image"
+  },
+  {
+    "id": "video-to-gif",
+    "title": "视频转 GIF",
+    "input": "视频",
+    "timeoutSeconds": 180,
+    "category": "image",
+    "computeTier": "CPU",
+    "samplePrompt": "自动构造极简示例帧序列并执行视频转 GIF 试运行",
+    "testMediaHint": "video"
+  },
+  {
+    "id": "sdxl-lightning",
+    "title": "SDXL Lightning 生图",
+    "input": "提示词",
+    "timeoutSeconds": 300,
+    "category": "image",
+    "computeTier": "T4",
+    "samplePrompt": "一只坐在赛博朋克窗台上的橘猫，霓虹雨夜柔光，电影质感高清摄影",
+    "testMediaHint": "text"
+  },
+  {
+    "id": "upscale-rife",
+    "title": "视频超分与补帧",
+    "input": "视频",
+    "timeoutSeconds": 600,
+    "category": "video",
+    "computeTier": "T4",
+    "samplePrompt": "自动构造极简示例测试视频并执行超分与补帧试运行",
+    "testMediaHint": "video"
+  },
+  {
+    "id": "ltx-video",
+    "title": "LTX 视频草稿",
+    "input": "提示词",
+    "timeoutSeconds": 420,
+    "category": "video",
+    "computeTier": "T4",
+    "samplePrompt": "日落时分金色海浪缓缓拍打礁石，镜头平稳推进，电影级光影",
+    "testMediaHint": "text"
+  },
+  {
+    "id": "talking-sonic",
+    "title": "Sonic 口播与超分",
+    "input": "人像与音频",
+    "timeoutSeconds": 600,
+    "category": "video",
+    "computeTier": "T4",
+    "samplePrompt": "你好，这是 Sonic 口播模型试运行测试（自动构造人像与示例音频）",
+    "testMediaHint": "portrait+audio"
+  }
+]

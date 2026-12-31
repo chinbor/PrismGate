@@ -47,7 +47,7 @@ test('空宿主无插件目录和 SDK 仍能打开市场、API 和设置', async
     assert.deepEqual(catalog.products, []);
     assert.ok(catalog.apiPort);
     await page.getByText('尚未安装插件', { exact: true }).first().waitFor();
-    await page.getByText('发现插件', { exact: true }).first().click();
+    await page.getByText('社区插件', { exact: true }).first().click();
     for (const label of ['API 接入', '设置']) {
       await page.locator('aside .menu').filter({ hasText: label }).first().click();
       await page.locator('h1').filter({ hasText: label }).waitFor();

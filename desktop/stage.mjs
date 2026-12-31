@@ -7,7 +7,7 @@ import {
   readdirSync,
   writeFileSync,
 } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 
 // 只带入构建产物和内置清单，不复制工作区的运行数据或第三方插件。
 if (!process.argv[2] || process.platform !== 'win32' || process.arch !== 'x64')
@@ -66,13 +66,31 @@ const sdk = 'packages/plugin-sdk';
 mkdirSync(join(dest, sdk), { recursive: true });
 for (const f of ['index.mjs', 'instantiate.mjs', 'web-provider.mjs', 'provider.mjs', 'validation.mjs'])
   copyFileSync(resolve(desktop, '..', sdk, f), join(dest, sdk, f));
+const SAFE_PLUGIN_FILE = /^[A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)*$/;
 for (const id of JSON.parse(readFileSync(resolve(desktop, '../config/preinstalled.json'), 'utf8'))) {
-  if (!existsSync(join(pluginsDir, id, 'prism-plugin.json'))) continue;
-  mkdirSync(join(dest, 'plugins', id), { recursive: true });
-  for (const file of ['index.mjs', 'prism-plugin.json', 'package.json'])
-    copyFileSync(join(pluginsDir, id, file), join(dest, 'plugins', id, file));
-  if (existsSync(join(pluginsDir, id, 'icon.svg')))
-    copyFileSync(join(pluginsDir, id, 'icon.svg'), join(dest, 'plugins', id, 'icon.svg'));
+  const pluginDir = join(pluginsDir, id);
+  const pkgPath = join(pluginDir, 'package.json');
+  if (!existsSync(join(pluginDir, 'prism-plugin.json')) || !existsSync(pkgPath)) continue;
+  const pkg = JSON.parse(readFileSync(pkgPath, 'utf8'));
+  const declared = Array.isArray(pkg.files) && pkg.files.length
+    ? pkg.files
+    : ['index.mjs', 'prism-plugin.json', 'icon.svg', 'README.md', 'CHANGELOG.md'];
+  const fileSet = new Set(['package.json']);
+  for (const raw of declared) {
+    if (typeof raw !== 'string') continue;
+    const rel = raw.replace(/^\.\//, '').replace(/\\/g, '/').trim();
+    if (!rel || rel.includes('..') || !SAFE_PLUGIN_FILE.test(rel)) {
+      throw Error(`插件 ${id} 声明了不安全文件路径: ${raw}`);
+    }
+    fileSet.add(rel);
+  }
+  for (const rel of fileSet) {
+    const srcFile = join(pluginDir, rel);
+    if (!existsSync(srcFile)) continue;
+    const dstFile = join(dest, 'plugins', id, rel);
+    mkdirSync(dirname(dstFile), { recursive: true });
+    copyFileSync(srcFile, dstFile);
+  }
 }
 mkdirSync(join(dest, 'notebooks'), { recursive: true });
 copyFileSync(

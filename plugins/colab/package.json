@@ -1,0 +1,24 @@
+{
+  "name": "@prismgate/plugin-colab",
+  "version": "1.0.0",
+  "license": "MIT",
+  "private": true,
+  "prismGate": {
+    "manifest": "./prism-plugin.json",
+    "entry": "./index.mjs"
+  },
+  "files": [
+    "prism-plugin.json",
+    "README.md",
+    "CHANGELOG.md",
+    "icon.svg",
+    "index.mjs",
+    "runner.mjs",
+    "recipes.json"
+  ],
+  "type": "module",
+  "main": "./index.mjs",
+  "author": "prismgate-dev",
+  "repository": "https://github.com/prismgate-dev/prismgate-plugin-colab",
+  "description": "Google Colab remote CPU/T4 recipes plugin for PrismGate"
+}

@@ -50,7 +50,7 @@ npm test --prefix my-provider
 npm pack ./my-provider
 ```
 
-使用 `npm run dev --prefix my-provider` 监听清单。市场预览从 npm、GitHub 和本地目录读取文件，不执行安装脚本。社区 webProvider 安装启用后可在独立 Node 进程中执行代码，具有本机文件和网络访问权限，请仅安装可信来源。独立 SDK 调试服务仅实现模型列表和非流式对话。完整的桌面接口由桌面后台提供。
+使用 `npm run dev --prefix my-provider` 监听清单。插件体系采用「官方插件（8 个随包官方插件，支持从 `prismgate-dev/prismgate-plugin-<id>` 在线免发包热更新与恢复内置版）+ 社区插件（由 GitHub `topic:prismgate-plugin` 自动发现）」两层模型。市场预览从 npm、GitHub 和本地目录读取文件，不执行安装脚本。社区 webProvider 安装启用后可在独立 Node 进程中执行代码，具有本机文件和网络访问权限，请仅安装可信来源。独立 SDK 调试服务仅实现模型列表和非流式对话。完整的桌面接口由桌面后台提供。
 
 - [插件开发指南](packages/plugin-sdk/README.md)
 - [架构和迁移范围](docs/architecture.md)

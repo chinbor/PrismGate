@@ -108,14 +108,15 @@ const local = localProviders(home, pluginHost, read, save);
 const { codeDir, prevCodeDir, installCode, rollbackCode, installOfficialOverride, restoreBuiltin } = createCodeInstaller({
   home, pluginHost, products, saveCodeVersion, saveOverrideVersion,
 });
+const builtinIds = products.map((p) => p.id);
 for (const [id, record] of Object.entries<any>(read('plugins') || {})) {
+  if (builtinIds.includes(id)) continue;
   if (!record.enabled || !record.current?.codePlugin || record.current.id !== id) continue;
   try {
     const dir = codeDir(id);
     if (fs.lstatSync(dir).isDirectory()) pluginHost.registerExternal(record.current, dir);
   } catch { console.error('社区插件目录不可用', id); }
 }
-const builtinIds = products.map((p) => p.id);
 async function restorePersistedOverrides() {
   for (const [id, record] of Object.entries<any>(read('overrides') || {})) {
     if (record?.enabled === false || !record?.current?.codePlugin || record.current.id !== id) continue;
@@ -329,6 +330,7 @@ async function dispatch(action: string, a: any): Promise<any> {
         installed,
         overrides,
       });
+      const officialUpdatedAt = read('officialUpdatedAt');
       const communityUpdatedAt = read('communityUpdatedAt');
       const topicUpdatedAt = read('topicUpdatedAt');
       return {
@@ -339,8 +341,10 @@ async function dispatch(action: string, a: any): Promise<any> {
         installed: view.installed,
         overrides: view.overrides,
         settings: { ...settings, proxyUrl: undefined },
+        official: read('official') || [],
         topic: read('topic') || [],
         community: read('community') || [],
+        officialUpdatedAt: typeof officialUpdatedAt === 'number' && Number.isFinite(officialUpdatedAt) ? officialUpdatedAt : null,
         communityUpdatedAt: typeof communityUpdatedAt === 'number' && Number.isFinite(communityUpdatedAt) ? communityUpdatedAt : null,
         topicUpdatedAt: typeof topicUpdatedAt === 'number' && Number.isFinite(topicUpdatedAt) ? topicUpdatedAt : null,
       };
@@ -547,7 +551,7 @@ async function dispatch(action: string, a: any): Promise<any> {
       const entries = await discover(a.kind);
       const updatedAt = Date.now();
       save(a.kind, entries);
-      if (a.kind === 'community' || a.kind === 'topic') {
+      if (a.kind === 'official' || a.kind === 'community' || a.kind === 'topic') {
         save(a.kind + 'UpdatedAt', updatedAt);
       }
       return entries;
@@ -563,10 +567,12 @@ async function dispatch(action: string, a: any): Promise<any> {
       const before = hinted || current(item.id);
       const ticket = randomUUID();
       const { bundleFiles, changelogRange, permissionDiff, compareCommits, ...manifest } = item;
+      const officialList: any[] = Array.isArray(read('official')) ? read('official') : [];
       const communityList: any[] = Array.isArray(read('community')) ? read('community') : [];
+      const marketList = [...officialList, ...communityList];
       const verifiedInMarket = Boolean(
         manifest.officialOverride ||
-          communityList.some(
+          marketList.some(
             (entry) =>
               (entry.tier === 'verified' || entry.tier === 'official') &&
               ((manifest.kind === 'git' &&

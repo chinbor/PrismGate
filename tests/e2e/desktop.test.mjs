@@ -130,7 +130,7 @@ test('桌面隔离、交互、关窗重连与持久化', async () => {
       403,
     );
     const call = (action, args = {}) => page.evaluate(([a, b]) => window.gate.call(a, b), [action, args]);
-    assert.equal((await call('catalog')).data.products.length, 7);
+    assert.equal((await call('catalog')).data.products.length, 8);
     const click = (t) => page.getByText(t, { exact: true }).first().click();
     await page.screenshot({ path: join(tmpdir(), 'prismgate-next-check.png') });
     for (const [width, height] of [

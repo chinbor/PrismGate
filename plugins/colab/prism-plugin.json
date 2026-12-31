@@ -1,0 +1,59 @@
+{
+  "id": "colab",
+  "version": "1.0.0",
+  "protocolVersion": 1,
+  "name": "Google Colab",
+  "family": "Google",
+  "service": "colab",
+  "summary": "用 Google Colab 的远程 CPU / T4 算力运行开源音视频与图像配方，实时查看计算单元余额与在途实例。",
+  "riskNote": "消耗计算单元",
+  "notices": [
+    "可申请的 GPU 规格不保证随时有库存，短时高频连续分配 T4 可能触发 Colab 后端 HTTP 503 限流。",
+    "连接机器后会按小时扣除计算单元（CU）；CLI 配方在任务完成或超时后会自动释放远端实例。",
+    "当前 google-colab-cli 尚不支持直接申请 A100 运行时，重权重 A100 配方暂未对外暴露，待上游 CLI 支持后再开放。"
+  ],
+  "permissions": {
+    "network": [
+      "colab.research.google.com",
+      "colab.clients6.google.com",
+      "accounts.google.com",
+      "*.googleapis.com"
+    ],
+    "cli": [
+      "colab"
+    ],
+    "browser": true,
+    "filesystem": "plugin-data"
+  },
+  "prerequisites": [
+    {
+      "kind": "cli",
+      "name": "colab",
+      "label": "Google Colab CLI",
+      "hint": "远端执行 CPU / T4 配方前需在本机安装并登录 google-colab-cli。",
+      "command": "pip install google-colab-cli",
+      "versionArgs": [
+        "--version"
+      ],
+      "install": {
+        "manager": "pip",
+        "package": "google-colab-cli"
+      },
+      "registry": {
+        "type": "pypi",
+        "package": "google-colab-cli"
+      },
+      "postInstallHint": "安装完成后请在终端运行 colab auth login（或在本插件账号页绑定配置），随后即可在「模型能力」中直接试运行配方。"
+    }
+  ],
+  "accountDriver": "web",
+  "adapter": "colab",
+  "capabilities": [
+    "image",
+    "video",
+    "audio",
+    "speech",
+    "music"
+  ],
+  "entry": "index.mjs"
+}

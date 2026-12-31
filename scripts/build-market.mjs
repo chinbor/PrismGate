@@ -153,8 +153,8 @@ function describe(ids, [packageText, manifestText, readme], source, dir) {
       ? {
           tier: 'official',
           kind: 'git',
-          spec: `${(registry.repository || 'https://github.com/prismgate-dev/PrismGate').replace(/\/+$/, '')}/tree/main/plugins/${dir}`,
-          repository: registry.repository || 'https://github.com/prismgate-dev/PrismGate',
+          spec: `https://github.com/prismgate-dev/prismgate-plugin-${dir}`,
+          repository: `https://github.com/prismgate-dev/prismgate-plugin-${dir}`,
           pluginDir: 'plugins/' + dir,
           ...(source?.icon ? { icon: source.icon } : {}),
           ...(source?.recentChangelog ? { recentChangelog: source.recentChangelog } : {}),
