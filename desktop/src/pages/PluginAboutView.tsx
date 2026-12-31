@@ -17,6 +17,39 @@ const driverLabel = (driver?: string) => {
   }
 };
 
+const formatLogTime = (ts?: number) => {
+  if (typeof ts !== 'number' || !Number.isFinite(ts)) return '--:--:--';
+  const d = new Date(ts);
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+};
+
+const logSourceLabel = (source?: string) => {
+  switch (source) {
+    case 'rpc':
+      return 'RPC';
+    case 'dev-watch':
+      return '热重载';
+    case 'lifecycle':
+      return '生命周期';
+    case 'stderr':
+      return 'stderr';
+    default:
+      return source || '日志';
+  }
+};
+
+const logLevelDotClass = (level?: string) => {
+  switch (level) {
+    case 'error':
+      return 'bg-critical';
+    case 'warn':
+      return 'bg-warning';
+    default:
+      return 'bg-soft/80';
+  }
+};
+
 export function PluginAboutView({
   target,
   pack,
@@ -29,6 +62,8 @@ export function PluginAboutView({
   availableUpdate,
   onCheckPrerequisites,
   onRefreshModels,
+  onLoadLogs,
+  onClearLogs,
   renderProfileGuide,
   onOpenUrl,
   onRevealFile,
@@ -46,6 +81,8 @@ export function PluginAboutView({
   availableUpdate?: any;
   onCheckPrerequisites?: () => Promise<any[]>;
   onRefreshModels?: () => void | Promise<void>;
+  onLoadLogs?: () => Promise<{ watching?: boolean; logs: any[] } | null>;
+  onClearLogs?: () => Promise<void>;
   renderProfileGuide: (guide: any) => React.ReactNode;
   onOpenUrl: (url: string) => void;
   onRevealFile: (filePath: string) => void;
@@ -77,6 +114,11 @@ export function PluginAboutView({
   const [restoreError, setRestoreError] = useState('');
   const isDevMount = Boolean(pack.devMount || target?.devMount);
   const devDir = String(pack.devDir || target?.devDir || '');
+  const [diagLogsOpen, setDiagLogsOpen] = useState(isDevMount);
+  const [diagLogs, setDiagLogs] = useState<any[]>([]);
+  const [diagLogsLoading, setDiagLogsLoading] = useState(false);
+  const [diagLogsError, setDiagLogsError] = useState('');
+  const [diagClearing, setDiagClearing] = useState(false);
 
   const formatVersion = (raw?: string | null) => {
     if (!raw) return '';
@@ -185,6 +227,51 @@ export function PluginAboutView({
     if (hasPrereqs && onCheckPrerequisites) runPrereqCheck();
   }, [target?.id, hasPrereqs]);
 
+  const loadDiagLogs = async () => {
+    if (!onLoadLogs) return;
+    setDiagLogsLoading(true);
+    setDiagLogsError('');
+    try {
+      const res = await onLoadLogs();
+      setDiagLogs(Array.isArray(res?.logs) ? res.logs : []);
+    } catch (e: any) {
+      setDiagLogsError(e?.message || '读取诊断日志失败');
+    } finally {
+      setDiagLogsLoading(false);
+    }
+  };
+
+  const handleToggleDiagLogs = () => {
+    setDiagLogsOpen((prev) => {
+      const next = !prev;
+      if (next && onLoadLogs) void loadDiagLogs();
+      return next;
+    });
+  };
+
+  const handleClearDiagLogs = async () => {
+    if (!onClearLogs || diagClearing) return;
+    setDiagClearing(true);
+    setDiagLogsError('');
+    try {
+      await onClearLogs();
+      setDiagLogs([]);
+    } catch (e: any) {
+      setDiagLogsError(e?.message || '清空诊断日志失败');
+    } finally {
+      setDiagClearing(false);
+    }
+  };
+
+  useEffect(() => {
+    setDiagLogsOpen(isDevMount);
+    setDiagLogs([]);
+    setDiagLogsError('');
+    if (isDevMount && onLoadLogs) {
+      void loadDiagLogs();
+    }
+  }, [target?.id, isDevMount]);
+
   const summary = pack.summary || pack.usage?.summary || serviceState?.usage?.summary || '';
   const notices: string[] = Array.isArray(pack.notices) && pack.notices.length
     ? pack.notices
@@ -240,12 +327,21 @@ export function PluginAboutView({
                   <span className="text-[11px] font-mono text-muted">v{pack.version}</span>
                 )}
                 {isDevMount ? (
-                  <span
-                    className="inline-flex items-center h-5 px-1.5 rounded border border-accent/40 bg-accent/10 text-[10.5px] font-medium text-accent leading-none"
-                    title={devDir ? `本地开发热挂载：${devDir}` : '本地开发热挂载'}
-                  >
-                    本地开发
-                  </span>
+                  <>
+                    <span
+                      className="inline-flex items-center h-5 px-1.5 rounded border border-accent/40 bg-accent/10 text-[10.5px] font-medium text-accent leading-none"
+                      title={devDir ? `本地开发热挂载：${devDir}` : '本地开发热挂载'}
+                    >
+                      本地开发
+                    </span>
+                    <span
+                      className="inline-flex items-center gap-1 h-5 px-1.5 rounded border border-positive/30 bg-positive/10 text-[10.5px] font-medium text-positive leading-none"
+                      title="改完保存自动刷新，仍可点击「重载代码」手动触发"
+                    >
+                      <span className="w-1.5 h-1.5 rounded-full bg-positive" />
+                      自动热重载已开启
+                    </span>
+                  </>
                 ) : (
                   pack.officialOverride && (
                     <span
@@ -756,6 +852,96 @@ export function PluginAboutView({
           </ol>
         </Panel>
       ) : null}
+
+      {/* 运行与开发日志（可折叠诊断面板） */}
+      {onLoadLogs && (
+        <Panel>
+          <div className="flex items-center justify-between flex-wrap gap-2">
+            <button
+              type="button"
+              className="inline-flex items-center gap-2 text-xs font-medium text-ink hover:text-accent-bright transition-colors"
+              onClick={handleToggleDiagLogs}
+            >
+              <span>运行与开发日志</span>
+              <span className="text-[11px] font-mono tabular-nums text-muted">
+                {diagLogs.length} 条
+              </span>
+              <span className="text-[10px] text-muted">{diagLogsOpen ? '▲' : '▼'}</span>
+            </button>
+            <div className="flex items-center gap-1.5">
+              <Button
+                size="sm"
+                variant="ghost"
+                loading={diagLogsLoading}
+                onClick={() => {
+                  if (!diagLogsOpen) setDiagLogsOpen(true);
+                  void loadDiagLogs();
+                }}
+              >
+                刷新日志
+              </Button>
+              {onClearLogs && (
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  loading={diagClearing}
+                  disabled={diagLogsLoading || diagLogs.length === 0}
+                  onClick={() => void handleClearDiagLogs()}
+                >
+                  清空
+                </Button>
+              )}
+            </div>
+          </div>
+          {diagLogsOpen && (
+            <div className="mt-2.5">
+              {diagLogsError && (
+                <div className="mb-2 text-[11px] text-critical">{diagLogsError}</div>
+              )}
+              {diagLogs.length === 0 ? (
+                <div className="rounded-control border border-edge bg-base/45 px-3 py-2.5 text-[11.5px] text-muted">
+                  暂无运行日志，触发模型调用、权限自检或热重载后会在此记录（凭据已自动脱敏）。
+                </div>
+              ) : (
+                <div className="max-h-60 overflow-y-auto tabular-nums rounded-control border border-edge bg-base/70 p-2 font-mono text-[11px] leading-relaxed space-y-1">
+                  {diagLogs.map((entry: any, idx: number) => (
+                    <div
+                      key={`${entry.ts ?? 0}-${entry.source ?? 'log'}-${idx}`}
+                      className="flex items-start gap-2 rounded px-1.5 py-0.5 hover:bg-hover/60"
+                    >
+                      <span
+                        className={`mt-1.5 w-1.5 h-1.5 rounded-full shrink-0 ${logLevelDotClass(entry.level)}`}
+                        aria-hidden="true"
+                      />
+                      <span className="text-muted shrink-0">{formatLogTime(entry.ts)}</span>
+                      <span className="text-soft shrink-0 min-w-[48px]">
+                        [{logSourceLabel(entry.source)}]
+                      </span>
+                      {entry.method && (
+                        <span className="text-accent-bright shrink-0">{entry.method}</span>
+                      )}
+                      {typeof entry.durationMs === 'number' && Number.isFinite(entry.durationMs) && (
+                        <span className="text-muted shrink-0">{Math.round(entry.durationMs)}ms</span>
+                      )}
+                      <span
+                        className={`min-w-0 flex-1 break-all whitespace-pre-wrap ${
+                          entry.level === 'error'
+                            ? 'text-critical'
+                            : entry.level === 'warn'
+                              ? 'text-warning'
+                              : 'text-ink/90'
+                        }`}
+                      >
+                        {String(entry.message ?? '')}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+        </Panel>
+      )}
 
       {/* 第三方扩展底部安全提示 */}
       {ext && (

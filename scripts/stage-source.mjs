@@ -48,11 +48,11 @@ include('packages/ui', 'package.json README.md');
 include('packages/ui/src', 'forms.tsx icons.ts index.ts layout.tsx overlay.tsx primitives.tsx theme.css theme.ts');
 include(
   'packages/plugin-sdk',
-  'package.json README.md check.mjs cli.mjs host.mjs index.d.ts index.mjs instantiate.mjs provider-test.mjs provider.mjs validation.mjs web-provider.mjs worker.mjs',
+  'package.json README.md check.mjs cli.mjs host.mjs index.d.ts index.mjs instantiate.mjs provider-test.mjs provider.mjs testing.mjs validation.mjs web-provider.mjs worker.mjs',
 );
 include(
   'tests/unit',
-  'account-benefits.test.mjs account-scheduler.test.mjs app-updater.test.mjs changelog-updates.test.mjs community-web.test.mjs core-plugins.test.mjs dev-plugins.test.mjs extension-kinds.test.mjs flow-colab.test.mjs health-backup-diag.test.mjs media-preview.test.mjs plugin-engine-v3.test.mjs plugin-install-modes.test.mjs plugin-platform-v2.test.mjs plugin-registry.test.mjs plugin-sdk.test.mjs plugins-protocol.test.mjs prerequisite-manager.test.mjs storage-manager.test.mjs storage-rpc.test.mjs ui-theme.test.mjs',
+  'account-benefits.test.mjs account-scheduler.test.mjs app-updater.test.mjs changelog-updates.test.mjs community-web.test.mjs core-plugins.test.mjs dev-dx.test.mjs dev-plugins.test.mjs extension-kinds.test.mjs flow-colab.test.mjs health-backup-diag.test.mjs media-preview.test.mjs plugin-engine-v3.test.mjs plugin-install-modes.test.mjs plugin-platform-v2.test.mjs plugin-registry.test.mjs plugin-sdk.test.mjs plugins-protocol.test.mjs prerequisite-manager.test.mjs storage-manager.test.mjs storage-rpc.test.mjs ui-theme.test.mjs',
 );
 include(
   'tests/integration',

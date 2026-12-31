@@ -1264,6 +1264,11 @@ function App() {
             availableUpdate={availableUpdate}
             onCheckPrerequisites={() => api('checkPrerequisites', { product: pack.id })}
             onRefreshModels={() => refresh((x) => x + 1)}
+            onLoadLogs={() => api('pluginLogs', { id: product, limit: 80 })}
+            onClearLogs={async () => {
+              await api('clearPluginLogs', { id: product });
+              showToast('已清空该插件诊断日志');
+            }}
             renderProfileGuide={(g) => (
               <ProfileGuide key={target.id} product={target.id} guide={g} rows={rows} onError={showToast} />
             )}

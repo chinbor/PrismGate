@@ -7,31 +7,71 @@ PrismGate 采用 monorepo 工作区结构，将纯 Node 网关内核、Electron 
 ```mermaid
 flowchart LR
   UI["desktop/ (Electron + React UI)"] --> IPC["受控 preload IPC / web-bridge"]
-  IPC --> GW["packages/gateway/ (纯 Node 网关核心)"]
-  UI --> SharedUI["packages/ui/ (双主题 Design System)"]
-  GW --> SDK["packages/plugin-sdk/ (契约 / 单一校验源 / CLI)"]
-  GW --> Host["PluginHost (独立进程 JSON-RPC 2.0)"]
-  Host --> Plugins["plugins/ (8 个官方内置插件 / 社区插件)"]
+  IPC --> GW["packages/gateway/ (纯 Node 微内核网关)"]
+  GW --> Core["core-plugins.ts (Cordis 式 Scope + 8 项内置开关)"]
+  GW --> Reg["registry-client.ts (双 CDN + Ed25519 离线验签)"]
+  GW --> Dev["dev-plugins.ts (热挂载 + fs.watch 300ms)"]
+  UI --> SharedUI["packages/ui/ (双主题与自定义 CSS Token)"]
+  GW --> SDK["packages/plugin-sdk/ (契约 / SAST / testing / CLI)"]
+  GW --> Host["PluginHost (独立进程 JSON-RPC 2.0 + 诊断日志)"]
+  Host --> Plugins["plugins/ (官方基线 / 热覆盖 / 社区 / dev 插件)"]
   GW --> Store["gate.sqlite / tasks.db / 媒体资产与缓存"]
 ```
 
 | 目录 | 职责与核心模块 |
 | --- | --- |
-| `packages/gateway/` | **纯 Node 网关内核**（`package.json`、`README.md` 与 `src/` 下 16 个模块，独立于 Electron 与 React）：Fastify 服务与生命周期（`service.ts`）；OpenAI 兼容多模态路由、幂等重放、Range / HTTP 206 资产流式输出（`routes.ts`）；异步任务执行与备份恢复（`executor.ts`）；模型与账号健康度追踪（`health.ts`）；`AccountScheduler` 多档位硬过滤、配额状态判定、并发配额与冷却防风控（`account-scheduler.ts`）；媒体预览代理与 MIME 校验（`media-preview.ts`）；存储治理 `StorageManager`（`storage-manager.ts`）；三层 `PluginRegistry`（官方热覆盖 `override` / 社区安装 `installed` / 内置 `builtin`）与 `@prismgate/plugin-<id>` 官方热覆盖校验（`plugin-registry.ts`）；独立进程 `PluginHost`、JSON-RPC 2.0（protocolVersion 1/2、`stream/chunk` 与 `stream/end` 流式通知）与 Node `--permission` 沙箱（`plugin-host.ts`）；插件包发现/安装/清单与代码包校验（`packages.ts`、`code-bundle.ts`、`code-install.ts`）；本地提供方（`local-providers.ts`）；变更日志与权限差异（`changelog.ts`）；统计与历史归档（`analytics.ts`、`archive.ts`） |
-| `desktop/` | **Electron 桌面壳与 React UI**：主进程、托盘与受控 preload（`src/main.ts`、`src/tray.ts`、`src/preload.ts`）；隔离网页会话、持久化分区与按插件 ID 派生 `pgp1.<pluginId>.<mac>` 令牌的 `web-bridge`（`src/profiles.ts`）；应用入口、通用组件、图标与样式（`src/index.html`、`src/index.tsx`、`src/components.tsx`、`src/icons.ts`、`src/theme.css`）；模块化页面 `src/pages/`（12 个文件：`AccessPage.tsx`、`MarkdownView.tsx`、`MediaPreview.tsx`、`OverviewPage.tsx`、`PluginAboutView.tsx`、`PluginAccountsTab.tsx`、`PluginModelsTab.tsx`、`PluginsPage.tsx`、`RoutesPage.tsx`、`SettingsPage.tsx`、`StatsPage.tsx`、`TasksPage.tsx`）与弹窗 `src/modals/`（6 个文件：`AccountModals.tsx`、`AppModals.tsx`、`InstallPluginModal.tsx`、`ModelTestModal.tsx`、`QuickNavModal.tsx`、`TaskDetailModal.tsx`）；以及子进程入口与 MCP 工具入口（`plugin-process.mjs`、`plugin-thread.mjs`、`mcp.mjs`、`mcp-tools.json`） |
-| `packages/plugin-sdk/` | **插件协议与开发 SDK**：`webProvider`（`web-provider.mjs`）、单一校验源（`validation.mjs`，统一约束安全路径、权限、环境依赖、SVG 图标与包文件清单）、完整 TypeScript 类型声明（`index.d.ts`）、宿主/Worker/测试辅助（`host.mjs`、`worker.mjs`、`provider.mjs`、`provider-test.mjs`、`instantiate.mjs`、`index.mjs`）以及校验与命令行工具（`check.mjs`、`cli.mjs`） |
-| `packages/ui/` | **双主题 Design System 与原语组件**：`theme.css`、`theme.ts`、`primitives.tsx`、`forms.tsx`、`layout.tsx`、`overlay.tsx`、`icons.ts`、`index.ts` |
-| `plugins/` | **8 个官方内置插件快照**：`aistudio`、`colab`、`flow`、`flowmusic`、`gemini`、`grok`、`muse`、`vids`（各自在 `prismgate-dev/prismgate-plugin-<id>` 独立维护并支持在线热更新，主仓保留离线随包快照，零宿主硬编码） |
-| 根配置与工具 | `biome.json`（统一 Biome 静态检查配置）、`config/`（预装清单与插件市场索引）、`scripts/`（源码打包、清单生成、市场构建与插件脚手架）、`docs/`（架构、能力清单与插件开发指南）、`tests/`（单元、集成与端到端测试） |
+| `packages/gateway/` | **纯 Node 网关微内核**（`package.json`、`README.md` 与 `src/` 模块，独立于 Electron 与 React）：Fastify 服务与生命周期（`service.ts`）；OpenAI 兼容多模态路由、幂等重放、Range / HTTP 206 资产流式输出（`routes.ts`）；异步任务执行与备份恢复（`executor.ts`）；模型与账号健康度追踪（`health.ts`）；`AccountScheduler` 多档位硬过滤、配额状态判定、并发配额与冷却防风控（`account-scheduler.ts`）；媒体预览代理与 MIME 校验（`media-preview.ts`）；存储治理 `StorageManager`（`storage-manager.ts`）；微内核 Scope 与内置模块开关（`core-plugins.ts`）；双 CDN + Ed25519 签名注册表客户端（`registry-client.ts`）；本地开发热挂载与自动热重载（`dev-plugins.ts`）；四层优先级 `PluginRegistry`（`dev > override > installed > builtin`）与官方热覆盖校验（`plugin-registry.ts`）；独立进程 `PluginHost`、JSON-RPC 2.0（protocolVersion 1/2、`stream/chunk` 与 `stream/end` 流式通知）与 Node `--permission` 沙箱（`plugin-host.ts`）；插件包发现/安装/SAST 预检与 Canary 回滚（`packages.ts`、`code-bundle.ts`、`code-install.ts`）；环境依赖探测安装（`prerequisite-manager.ts`）；应用自动更新（`app-updater.ts`）；本地提供方（`local-providers.ts`）；变更日志与权限差异（`changelog.ts`）；统计与历史归档（`analytics.ts`、`archive.ts`） |
+| `desktop/` | **Electron 桌面壳与 React UI**：主进程、托盘与受控 preload（`src/main.ts`、`src/tray.ts`、`src/preload.ts`）；隔离网页会话、持久化分区与按插件 ID 派生 `pgp1.<pluginId>.<mac>` 令牌的 `web-bridge`（`src/profiles.ts`）；微内核前端视图解析（`src/workbench/kernel.ts`）；应用入口、通用组件、图标与样式（`src/index.html`、`src/index.tsx`、`src/components.tsx`、`src/icons.ts`、`src/theme.css`）；模块化页面 `src/pages/`（含 `DeclarativePanelView.tsx` 声明式零 XSS 面板、`PluginAboutView.tsx` 插件详情与运行/开发诊断日志抽屉、`PluginsPage.tsx` 等 13 个页面）；弹窗 `src/modals/`（含 `AppUpdateModal.tsx`、`VersionHistoryModal.tsx` 等 8 个弹窗）；以及子进程入口与 MCP 工具入口（`plugin-process.mjs`、`plugin-thread.mjs`、`mcp.mjs`、`mcp-tools.json`） |
+| `packages/plugin-sdk/` | **插件协议与开发 SDK**：`webProvider`（`web-provider.mjs`）、单一校验源（`validation.mjs`，统一约束 `pluginKind`、`theme` / `panel` 声明式 schema、安全路径、权限、环境依赖、SVG 图标、`minHostVersion` 与 SAST 静态安全扫描）、离线单测夹具（`testing.mjs`）、完整 TypeScript 类型声明（`index.d.ts`）、宿主/Worker/测试辅助（`host.mjs`、`worker.mjs`、`provider.mjs`、`provider-test.mjs`、`instantiate.mjs`、`index.mjs`）以及校验与命令行工具（`check.mjs`、`cli.mjs`） |
+| `packages/ui/` | **双主题 Design System 与原语组件**：`theme.css`、`theme.ts`（含自定义 `--prism-*` CSS Token 安全注入/清理）、`primitives.tsx`、`forms.tsx`、`layout.tsx`、`overlay.tsx`、`icons.ts`、`index.ts` |
+| `plugins/` | **8 个官方内置插件离线基线**：`aistudio`、`colab`、`flow`、`flowmusic`、`gemini`、`grok`、`muse`、`vids`（各自在 `prismgate-dev/prismgate-plugin-<id>` 独立维护并支持在线热更新与签名聚合拉取，零宿主硬编码） |
+| 根配置与工具 | `biome.json`（统一 Biome 静态检查配置）、`config/`（预装清单与插件市场兜底索引）、`scripts/`（源码打包 `stage-source.mjs`、清单生成、市场构建、签名拉取 `fetch-official-plugins.mjs`、官方同步 `sync-official-plugins.mjs` 与插件脚手架 `plugin-dev.mjs`）、`docs/`（架构、能力清单与插件开发指南）、`tests/`（单元、集成与端到端测试） |
 
 ### 网关核心机制要点
 
 - **调度与防风控**：`account-scheduler.ts` 维护账号状态机（`active`、`refreshing`、`expired`、`verification`、`cooldown`、`backoff`）与额度状态（`ok`、`low`、`exhausted`、`unknown`），支持 `tierRank` / `meetsTier` 订阅档位硬过滤、全局与单产品并发上限以及验证/风控信号识别。
 - **全模态资产与预览**：`routes.ts` 将本地落盘资产通过 `/v1/assets/:id` 与 `/api/v1-gateway/assets/:id` 提供给客户端，并支持 `Accept-Ranges: bytes` 与 HTTP `206` / `416` 流式分片读取；`media-preview.ts` 负责受控远端预览代理（拦截私网地址、按魔数识别 MIME 并限制大小）。
-- **两层插件体系与三层运行时注册表**：面向用户统一收口为「官方插件（独立仓库 `org:prismgate-dev topic:prismgate-official-plugin` 在线热更新，异常回退静态 `config/plugin-market.json`）+ 社区插件（GitHub `topic:prismgate-plugin` 自动发现）」两层模型；运行时由 `plugin-registry.ts` 按 `override` → `installed` → `builtin` 优先级解析插件目录视图，官方热覆盖仅允许包名为 `@prismgate/plugin-<id>` 的包覆盖同 ID 内置插件。
+- **四层运行时插件解析栈**：由 `plugin-registry.ts` 按 **`dev > override > installed > builtin`** 优先级统一解析目录视图，官方热覆盖仅允许包名为 `@prismgate/plugin-<id>` 的包覆盖同 ID 内置插件，本地开发挂载可无侵入覆盖官方或社区插件。
 - **独立进程与沙箱**：`plugin-host.ts` 经独立 Node 子进程承载插件通信，支持 JSON-RPC 2.0 协议 v1/v2 与 `stream/chunk`、`stream/end` 流式通知；共享 `node-stdio` 包及声明了受限权限（非 `host` 文件系统且无 `cli` 权限）的外部代码插件以 Node `--permission` 方式启动，仅开放必要读取目录与专属 `plugin-data` 写入目录。
 - **存储治理**：`storage-manager.ts` 统一检查并清理全局与分区缓存及冗余数据库空间，跳过活跃分区和外部托管目录，避免误删运行中数据。
 - **网页桥接令牌**：`profiles.ts` 与 `plugin-host.ts` 使用主令牌对插件 ID 做 HMAC-SHA256 派生（`pgp1.<pluginId>.<mac>`），避免向插件子进程暴露全局 `web-bridge` 主令牌。
+
+## PrismGate Microkernel v3（微内核 + 万物皆插件）
+
+Microkernel v3 将宿主自身的能力模块与外部生态扩展统一纳入可组合、可验证、可回滚的微内核模型，支持 **`provider`**（AI 服务）、**`theme`**（纯零 XSS CSS Token 主题）、**`panel`**（零 XSS 声明式 UI 面板）与 **`middleware`**（洋葱钩子中间件）四种插件形态。
+
+### 1. `core-plugins.ts` — Cordis 式 Scope 生命周期与 8 项内置可开关功能
+- **微内核 Scope 模型**：`createPluginKernel()` 为每个挂载的插件维护独立 `PluginScope` 与 `disposers` 列表，插件通过 `PluginContext` 注册 `registerTab`、`registerTheme`、`registerCommand`、`hook` 与 `onDispose`；卸载时按 **LIFO 逆序**幂等执行清理，杜绝监听器或视图残留。
+- **三阶段洋葱钩子**：内置 `pre-route`、`post-generate`、`on-task-error` 三阶段钩子管线，通过 `(ctx, next)` 串行调度并阻止同一处理器重复调用 `next()`。
+- **8 项内置可开关功能**：
+  - 工作区（`workspace`）：`core.overview`（概览）、`core.routes`（路由策略）、`core.tasks`（任务与作品）
+  - 管理（`manage`）：`core.analytics`（用量统计）、`core.access`（API 接入）
+  - 系统（`system`）：`core.storage`（存储治理）、`core.mcp`（MCP 服务）
+  - 主题（`theme`）：`core.themes`（默认双主题）
+- **工作区预设（`WORKSPACE_PROFILES`）**：内置 `full`（全能创作工作台）、`gateway-minimal`（极简纯网关）与 `creator-studio`（多模态创作台）三套一键切换预设，前端通过 `desktop/src/workbench/kernel.ts` 动态裁剪侧边栏、命令面板与主题切换入口。
+
+### 2. `registry-client.ts` — 双 CDN + Ed25519 离线验签
+- **双镜像自动容灾**：默认依次尝试 GitHub Pages（`https://prismgate-dev.github.io/plugin-registry/registry.json`）与 jsDelivr（`https://cdn.jsdelivr.net/gh/prismgate-dev/plugin-registry@gh-pages/registry.json`），支持通过 `PRISMGATE_REGISTRY_URL` 配置自定义镜像列表（逗号分隔，强制 HTTPS 或本机回环）。
+- **离线验签**：同步拉取同路径 `.sig` 签名信封，使用 Node 原生 `crypto.verify`（Ed25519）与 SHA-256 校验 `registry.json` 原始字节；内置 `OFFICIAL_REGISTRY_PUBLIC_KEY`（支持 `PRISMGATE_REGISTRY_PUBLIC_KEY` 覆盖），任何签名缺失、算法不符或摘要篡改均立即拒绝。
+- **社区与官方分层**：官方插件元数据由签名聚合仓权威下发，社区插件仍通过公开 GitHub `topic:prismgate-plugin` 自动发现并隔离标注来源风险。
+
+### 3. SAST 静态安全扫描 + Canary 启动自检自动回滚
+- **静态安全体检（`scanPluginSecurity`）**：由 `packages/plugin-sdk/validation.mjs` 作为单一校验源提供，`packages/plugin-sdk/check.mjs` 与 `npm run plugin:check -- <dir> --security` 共同复用；对 `provider` 代码插件静态扫描危险执行/越权模式，对纯声明式 `theme` 与 `panel` 插件直接确认零 JS 执行通过。
+- **协议兼容性门禁（`minHostVersion`）**：插件可在清单中声明语义化 `minHostVersion`，宿主通过 `validateMinHostVersion` 与 `checkHostCompatibility` 在激活前拦截不兼容版本。
+- **Canary 启动自检与原子回滚（`code-install.ts`）**：升级已安装代码插件时，先暂存旧版本到 `.prev` 并归档至 `.history`（最多保留 5 份快照），随后以新版本启动并执行 `canaryVerify` 自检；一旦自检失败，原子回滚目录、`installed` 状态并重新挂载上一健康版本，确保账号与登录态不受影响。
+
+### 4. `dev-plugins.ts` — `PRISMGATE_DEV_PLUGINS` 热挂载与 `fs.watch` 自动热重载
+- **双来源目录解析**：支持环境变量 `PRISMGATE_DEV_PLUGINS`（按分号/逗号/换行分隔，绝不按冒号拆分以兼容 Windows 盘符路径）与仓库根目录 `.prismgate-dev.json`（仅非打包开发态生效，且环境变量优先级更高），同时支持传入单个插件目录或包含多个插件仓的父目录。
+- **安全装载与故障隔离**：逐文件执行 `safeFile`、体积上限与 realpath 越界校验并计算 `bundleSha256`；单个坏目录仅记录警告并跳过，绝不阻塞网关启动。
+- **自动热重载与诊断日志**：开发挂载插件接入 `fs.watch` 防抖自动热重载（300ms），并由网关向前端提供插件维度诊断日志 RPC（`pluginLogs` / `clearPluginLogs`），在 `PluginAboutView.tsx` 底部以紧凑等宽字体呈现 `RPC`、`热重载`、`生命周期`、`stderr` 记录与自动脱敏提示。
+
+### 5. `scripts/fetch-official-plugins.mjs` — 构建期签名拉取机制
+- **零外部依赖构建期工具**：在打包或 CI 流水线中运行 `node scripts/fetch-official-plugins.mjs [outputDir] [pluginId] [--dry-run]`（默认输出 `.cache/official-plugins`）。
+- **端到端完整性链条**：
+  1. 从双 CDN 候选源拉取 `registry.json` 与 `registry.sig`，执行 Ed25519 + SHA-256 验签；
+  2. 解析目标官方插件的固定提交或分支来源，依次从 `raw.githubusercontent.com` 与 `cdn.jsdelivr.net` 下载 `package.json`、`prism-plugin.json` 及 `fileList` 声明文件；
+  3. 逐文件校验 `safeFile` 与体积限制后计算 `bundleDigest`，与注册表 `bundleSha256` 严格比对；
+  4. 通过后以临时目录原子替换目标目录（`--dry-run` 仅验签与校验哈希不落盘），杜绝半写入产物污染打包结果。
 
 ## 插件解耦目标与验收
 

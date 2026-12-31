@@ -34,7 +34,13 @@ import {
   SOURCE_CONFLICT_REPO_ERROR,
 } from './code-install.js';
 import { createPluginRegistry, isOfficialOverridePackage, resolveCatalogView } from './plugin-registry.js';
-import { loadDevPlugins, readDevPluginDir, type DevPluginMount } from './dev-plugins.js';
+import {
+  createDevPluginWatcher,
+  loadDevPlugins,
+  readDevPluginDir,
+  type DevPluginMount,
+  type DevPluginWatcher,
+} from './dev-plugins.js';
 import { fetchMediaPreview, mediaMime } from './media-preview.js';
 import {
   CORE_PLUGINS,
@@ -187,12 +193,50 @@ async function restorePersistedOverrides() {
 }
 
 const devMounts = new Map<string, DevPluginMount>();
+let devWatcher: DevPluginWatcher | null = null;
 function devMountRecords(): Record<string, { current: Record<string, any>; enabled: boolean }> {
   const out: Record<string, { current: Record<string, any>; enabled: boolean }> = {};
   for (const [id, mount] of devMounts.entries()) {
     out[id] = { current: mount.item, enabled: true };
   }
   return out;
+}
+async function reloadDevPluginById(id: string, opts?: { skipIfUnchanged?: boolean }) {
+  const oldMount = devMounts.get(id);
+  if (!oldMount) throw Error('该插件未处于本地开发挂载模式');
+  const fresh = readDevPluginDir(oldMount.dir, products);
+  if (fresh.id !== id) throw Error('本地开发插件标识已变更，请重启服务重新挂载');
+  if (
+    opts?.skipIfUnchanged &&
+    fresh.item.bundleSha256 &&
+    oldMount.item.bundleSha256 === fresh.item.bundleSha256 &&
+    oldMount.item.version === fresh.item.version
+  ) {
+    return {
+      id,
+      version: fresh.item.version,
+      dir: fresh.dir,
+      reloadedAt: oldMount.loadedAt,
+      skipped: true,
+    };
+  }
+  if (fresh.isOfficialMatch) {
+    await pluginHost.registerOverride(fresh.item, fresh.dir);
+    clearAccountModelCache(id);
+    await pluginHost.loadOne(id, true);
+  } else {
+    pluginHost.registerExternal(fresh.item, fresh.dir);
+    clearAccountModelCache(id);
+    await pluginHost.loadOne(id, true);
+  }
+  devMounts.set(id, fresh);
+  return {
+    id,
+    version: fresh.item.version,
+    dir: fresh.dir,
+    reloadedAt: fresh.loadedAt,
+    skipped: false,
+  };
 }
 async function mountDevPlugins() {
   const loaded = loadDevPlugins({
@@ -586,29 +630,10 @@ async function dispatch(action: string, a: any): Promise<any> {
     }
     case 'reloadDevPlugin': {
       const id = typeof a?.id === 'string' ? a.id.trim() : '';
-      const oldMount = devMounts.get(id);
-      if (!oldMount) throw Error('该插件未处于本地开发挂载模式');
-      const fresh = readDevPluginDir(oldMount.dir, products);
-      if (fresh.id !== id) throw Error('本地开发插件标识已变更，请重启服务重新挂载');
-      devMounts.set(id, fresh);
-      if (fresh.isOfficialMatch) {
-        await pluginHost.registerOverride(fresh.item, fresh.dir);
-        clearAccountModelCache(id);
-        await pluginHost.loadOne(id, true);
-      } else {
-        await pluginHost.unregisterExternal(id);
-        pluginHost.registerExternal(fresh.item, fresh.dir);
-        clearAccountModelCache(id);
-        await pluginHost.loadOne(id, true);
-      }
-      return {
-        id,
-        version: fresh.item.version,
-        dir: fresh.dir,
-        reloadedAt: fresh.loadedAt,
-      };
+      return reloadDevPluginById(id);
     }
     case 'devPluginsStatus': {
+      const watched = new Set(devWatcher?.watchedIds() || []);
       return Array.from(devMounts.values()).map((mount) => ({
         id: mount.id,
         name: String(mount.item.name || mount.id),
@@ -616,7 +641,28 @@ async function dispatch(action: string, a: any): Promise<any> {
         dir: mount.dir,
         isOfficial: mount.isOfficialMatch,
         loadedAt: mount.loadedAt,
+        watching: watched.has(mount.id),
       }));
+    }
+    case 'pluginLogs': {
+      const id = typeof a?.id === 'string' ? a.id.trim() : '';
+      if (!id) throw Error('缺少插件标识');
+      const limit =
+        typeof a?.limit === 'number' && Number.isFinite(a.limit) && a.limit > 0
+          ? Math.floor(a.limit)
+          : undefined;
+      const watching = Boolean(devWatcher?.watchedIds().includes(id));
+      return {
+        id,
+        watching,
+        logs: pluginHost.getLogs(id, limit),
+      };
+    }
+    case 'clearPluginLogs': {
+      const id = typeof a?.id === 'string' ? a.id.trim() : '';
+      if (!id) throw Error('缺少插件标识');
+      pluginHost.clearLogs(id);
+      return true;
     }
     case 'alias': {
       const validTarget =
@@ -1454,6 +1500,30 @@ async function dispatch(action: string, a: any): Promise<any> {
 async function start() {
   await restorePersistedOverrides();
   await mountDevPlugins();
+  if (devMounts.size > 0 && process.env.PRISMGATE_DEV_WATCH !== '0') {
+    devWatcher = createDevPluginWatcher(devMounts, (id, filename) => {
+      const task = changes.then(async () => {
+        try {
+          const res = await reloadDevPluginById(id, { skipIfUnchanged: true });
+          if (!res.skipped) {
+            pluginHost.appendLog(id, {
+              level: 'info',
+              source: 'dev-watch',
+              message: `检测到文件变更（${filename}），已自动热重载至 v${res.version}`,
+            });
+          }
+        } catch (err) {
+          pluginHost.appendLog(id, {
+            level: 'error',
+            source: 'dev-watch',
+            message: `检测到文件变更（${filename}），自动热重载失败：${(err as Error)?.message || String(err)}`,
+          });
+        }
+      });
+      changes = task.then(() => {}, () => {});
+      return task;
+    });
+  }
   if (process.env.PRISMGATE_DEV === '1') pluginHost.watch();
   const api = routes.createApp();
   apiPort = await api.listen({
@@ -1509,6 +1579,8 @@ async function start() {
   async function shutdown() {
     if (closing) return;
     closing = true;
+    devWatcher?.close();
+    devWatcher = null;
     timers.forEach(clearTimeout);
     const closed = await Promise.allSettled([app.close(), api.close()]);
     let failed = closed.some(result => result.status === 'rejected');

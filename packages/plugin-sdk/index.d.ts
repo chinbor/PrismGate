@@ -457,3 +457,61 @@ export function buildCookieHeader(cookies?: WebCookie[]): string;
 export function cookieMap(cookies?: WebCookie[]): Map<string, string>;
 export function buildSapisidAuth(cookies: WebCookie[], origin: string): string;
 export function normalizeBaseUrl(value: string): string;
+
+export interface MockStore extends PluginStore {
+  snapshot: () => Record<string, any>;
+}
+
+export interface MockWebFetchCall {
+  profileId: string;
+  url: string;
+  init: WebFetchInit;
+}
+
+export interface MockWebFetchRouteResult {
+  ok?: boolean;
+  status?: number;
+  url?: string;
+  headers?: Record<string, string | string[]>;
+  body?: unknown;
+  text?: string | (() => string);
+  json?: unknown;
+  buffer?: () => Buffer;
+}
+
+export type MockWebFetchHandler = (
+  url: string,
+  init?: WebFetchInit,
+  profileId?: string,
+) => Promise<MockWebFetchRouteResult | unknown> | MockWebFetchRouteResult | unknown;
+
+export type MockWebFetchRoutes =
+  | Record<string, MockWebFetchRouteResult | MockWebFetchHandler | unknown>
+  | MockWebFetchHandler;
+
+export interface MockWebFetchFn {
+  (profileId: string, url: string, init?: WebFetchInit): Promise<WebFetchResponse>;
+  (url: string, init?: WebFetchInit): Promise<WebFetchResponse>;
+  calls: MockWebFetchCall[];
+}
+
+export interface MockPluginContextOptions {
+  id?: string;
+  name?: string;
+  manifest?: Partial<PluginManifest>;
+  accounts?: Array<Partial<StoredAccount>>;
+  store?: PluginStore;
+  webFetch?: MockWebFetchFn | MockWebFetchRoutes;
+  webEval?: (profileId: string, url: string, script: string, opts?: WebEvalOptions) => Promise<any>;
+  dataDir?: string;
+}
+
+export interface MockPluginContext extends PluginContext {
+  dataDir: string;
+  webFetch: MockWebFetchFn;
+  webEval: (profileId: string, url: string, script: string, opts?: WebEvalOptions) => Promise<any>;
+}
+
+export function createMockStore(initial?: Record<string, any>): MockStore;
+export function createMockWebFetch(routes?: MockWebFetchRoutes): MockWebFetchFn;
+export function createMockPluginContext(options?: MockPluginContextOptions): MockPluginContext;
