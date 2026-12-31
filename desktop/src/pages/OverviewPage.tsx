@@ -1,5 +1,5 @@
 import React from 'react';
-import { Button, CodeBar, Empty, Group, Panel, StatCard } from '../components.js';
+import { Button, CodeBar, Empty, Panel, StatCard } from '../components.js';
 
 export type OverviewPageProps = {
   online: boolean;
@@ -16,14 +16,15 @@ export type OverviewPageProps = {
   jobs: React.ReactNode[];
   onManageKeys: () => void;
   onManageRoutes: () => void;
+  onBrowseOfficial?: () => void;
   onCopyEndpoint: () => void;
 };
 
 function StatGrid({ stats }: { stats: [string, any, string][] }) {
   return (
-    <div className="stats">
+    <div className="stats mb-4">
       {stats.map(([k, v, sub]) => (
-        <StatCard key={k} label={k} value={v ?? '—'} hint={sub} />
+        <StatCard key={k} label={k} value={v ?? '—'} hint={sub} className="shadow-sm" />
       ))}
     </div>
   );
@@ -44,11 +45,27 @@ export function OverviewPage({
   jobs,
   onManageKeys,
   onManageRoutes,
+  onBrowseOfficial,
   onCopyEndpoint,
 }: OverviewPageProps) {
+  const hasNoPlugins = productsCount === 0 && installedCount === 0;
+
   return (
     <div className="min-w-0">
-      <div className="pad">
+      <div className="pad space-y-4">
+        {hasNoPlugins && onBrowseOfficial && (
+          <div className="rounded-[var(--prism-radius-panel)] border border-accent/30 bg-accent/[0.07] px-4 py-3.5 shadow-sm flex items-center justify-between flex-wrap gap-3">
+            <div className="min-w-0">
+              <div className="text-[13.5px] font-semibold text-ink tracking-tight">开始使用 PrismGate</div>
+              <small className="block mt-0.5 leading-5 text-soft">
+                尚未安装外部模型插件。前往官方插件目录挑选安装，即可快速接入本机统一网关。
+              </small>
+            </div>
+            <Button size="sm" variant="primary" className="shrink-0" onClick={onBrowseOfficial}>
+              浏览官方插件 →
+            </Button>
+          </div>
+        )}
         <StatGrid
           stats={[
             [
@@ -84,7 +101,7 @@ export function OverviewPage({
             ],
           ]}
         />
-        <Panel className="mb-0">
+        <Panel className="mb-0 shadow-sm">
           <div className="r split wrap items-start sm:items-center gap-3 mb-3">
             <div className="min-w-0">
               <div className="panel-title mb-0.5">本机统一网关</div>
@@ -113,10 +130,22 @@ export function OverviewPage({
           </CodeBar>
         </Panel>
       </div>
-      <Group>最近任务</Group>
-      <div className="min-w-0 [&_.line]:flex-wrap sm:[&_.line]:flex-nowrap [&_.line>.fill]:min-w-0 [&_.line>.fill>b]:block [&_.line>.fill>b]:truncate [&_.line>.fill>br]:hidden [&_.line>.fill>small]:block [&_.line>.fill>small]:mt-0.5 [&_.line>.fill>small]:truncate [&_.status]:min-w-[74px] [&_.status]:justify-center [&_.status]:shrink-0 [&_.btn]:shrink-0 [&_.tag]:shrink-0">
-        {jobs.length ? jobs : <Empty>暂无近期任务记录</Empty>}
-      </div>
+
+      <section className="mt-1">
+        <div className="px-[var(--spacing-gutter)] mb-2 flex items-center justify-between gap-2">
+          <span className="inline-flex items-center gap-2">
+            <span className="text-xs font-semibold tracking-wide text-soft">最近任务</span>
+            {typeof recentTasksCount === 'number' && (
+              <span className="inline-flex items-center justify-center min-w-[20px] h-[18px] px-1.5 rounded-full bg-hover/90 border border-edge text-[10.5px] font-mono font-medium text-soft tabular-nums">
+                {recentTasksCount}
+              </span>
+            )}
+          </span>
+        </div>
+        <div className="mx-[var(--spacing-gutter)] mb-6 rounded-[var(--prism-radius-panel)] border border-edge bg-surface overflow-hidden shadow-sm min-w-0 [&_.line]:px-4 [&_.line:last-child]:border-b-0 [&_.line]:flex-wrap sm:[&_.line]:flex-nowrap [&_.line>.fill]:min-w-0 [&_.line>.fill>b]:block [&_.line>.fill>b]:truncate [&_.line>.fill>br]:hidden [&_.line>.fill>small]:block [&_.line>.fill>small]:mt-0.5 [&_.line>.fill>small]:truncate [&_.status]:min-w-[74px] [&_.status]:justify-center [&_.status]:shrink-0 [&_.btn]:shrink-0 [&_.tag]:shrink-0">
+          {jobs.length ? jobs : <Empty className="py-10">暂无近期任务记录</Empty>}
+        </div>
+      </section>
     </div>
   );
 }

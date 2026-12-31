@@ -94,6 +94,7 @@ export type SettingsPageProps = {
   cacheStats: CacheStats | null;
   cacheBusy: boolean;
   showStorageSection?: boolean;
+  sectionRequest?: { section: SectionId; seq: number } | null;
   storage?: StorageManagerControls;
   appUpdate?: AppUpdateInfo | null;
   appUpdateChecking?: boolean;
@@ -208,6 +209,7 @@ export function SettingsPage({
   cacheStats,
   cacheBusy,
   showStorageSection = true,
+  sectionRequest,
   storage,
   appUpdate,
   appUpdateChecking,
@@ -235,6 +237,15 @@ export function SettingsPage({
     }
   }, [showStorageSection, section]);
 
+  useEffect(() => {
+    if (!sectionRequest?.section) return;
+    if (!showStorageSection && sectionRequest.section === 'cache') {
+      setSection('general');
+      return;
+    }
+    setSection(sectionRequest.section);
+  }, [sectionRequest?.seq, sectionRequest?.section, showStorageSection]);
+
   const activeSection: SectionId = !showStorageSection && section === 'cache' ? 'general' : section;
   const externalThemes = registeredThemes.filter((item) => item && !item.builtin);
   const enableTray = settings.enableTray !== false;
@@ -253,8 +264,8 @@ export function SettingsPage({
 
   return (
     <div className="pad min-w-0">
-      <div className="grid grid-cols-1 lg:grid-cols-[220px_minmax(0,1fr)] gap-3.5 items-start">
-        <Panel className="mb-0">
+      <div className="grid grid-cols-1 lg:grid-cols-[216px_minmax(0,1fr)] gap-4 items-start">
+        <Panel className="mb-0 shadow-sm lg:sticky lg:top-4">
           <div className="panel-title mb-2.5">设置分类</div>
           <nav className="grid grid-cols-2 lg:grid-cols-1 gap-1" aria-label="设置分组">
             {visibleSections.map((item) => {
@@ -279,16 +290,11 @@ export function SettingsPage({
             })}
           </nav>
         </Panel>
-        <div className="min-w-0">
+        <div className="min-w-0 w-full max-w-[780px] space-y-4">
           {activeSection === 'general' && (
-            <Panel
-              className={
-                '[&>.field-group:last-child]:mb-0' +
-                (onCheckAppUpdate || appUpdate ? '' : ' mb-0')
-              }
-            >
+            <Panel className="mb-0 shadow-sm [&>.field-group:last-child]:mb-0">
               <div className="panel-title mb-1">常规与外观</div>
-              <small className="block mb-3.5 leading-5">调整界面主题、启动默认页面和网关状态刷新间隔。</small>
+              <small className="block mb-4 leading-5">调整界面主题、启动默认页面和网关状态刷新间隔。</small>
               <div className="field-group">
                 <span className="field-label">界面主题</span>
                 <ThemeToggle value={themeMode} onChange={onChangeTheme} />
@@ -344,30 +350,32 @@ export function SettingsPage({
                   </div>
                 </div>
               )}
-              <Select
-                label="启动默认页面"
-                aria-label="启动页面"
-                value={settings.start}
-                onChange={(e) => patch({ start: +e.target.value })}
-              >
-                {nav.slice(0, 2).map((n, i) => (
-                  <option key={n} value={i}>
-                    {n}
-                  </option>
-                ))}
-              </Select>
-              <Select
-                label="网关状态刷新间隔"
-                aria-label="网关状态刷新间隔"
-                value={settings.refresh}
-                onChange={(e) => patch({ refresh: +e.target.value })}
-              >
-                {[5, 10, 30, 60].map((i) => (
-                  <option key={i} value={i}>
-                    {i} 秒
-                  </option>
-                ))}
-              </Select>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                <Select
+                  label="启动默认页面"
+                  aria-label="启动页面"
+                  value={settings.start}
+                  onChange={(e) => patch({ start: +e.target.value })}
+                >
+                  {nav.slice(0, 2).map((n, i) => (
+                    <option key={n} value={i}>
+                      {n}
+                    </option>
+                  ))}
+                </Select>
+                <Select
+                  label="网关状态刷新间隔"
+                  aria-label="网关状态刷新间隔"
+                  value={settings.refresh}
+                  onChange={(e) => patch({ refresh: +e.target.value })}
+                >
+                  {[5, 10, 30, 60].map((i) => (
+                    <option key={i} value={i}>
+                      {i} 秒
+                    </option>
+                  ))}
+                </Select>
+              </div>
             </Panel>
           )}
           {activeSection === 'general' && (onCheckAppUpdate || appUpdate) && (() => {
@@ -404,7 +412,7 @@ export function SettingsPage({
             const currentVer = formatAppVersion(appUpdate?.currentVersion) || 'v0.1.0';
             const latestVer = formatAppVersion(appUpdate?.latestVersion);
             return (
-              <Panel className="mb-0">
+              <Panel className="mb-0 shadow-sm">
                 <div className="r split wrap items-start sm:items-center gap-3">
                   <div className="min-w-0">
                     <div className="r wrap gap-2 mb-1.5">
@@ -445,7 +453,7 @@ export function SettingsPage({
             );
           })()}
           {activeSection === 'runtime' && (
-            <Panel className="mb-0">
+            <Panel className="mb-0 shadow-sm">
               <div className="panel-title mb-1">后台与启动</div>
               <small className="block mb-2 leading-5">
                 独立 Node 服务与已启动的产品网关会继续在后台运行。关闭主窗口后，可从托盘或再次启动桌面端回到主窗口。
@@ -494,7 +502,7 @@ export function SettingsPage({
                   dbReclaimableBytes;
                 const isBusy = Boolean(storage.busy);
                 return (
-                  <Panel>
+                  <Panel className="mb-0 shadow-sm">
                     <div className="r split wrap items-start sm:items-center gap-3 mb-3">
                       <div className="min-w-0">
                         <div className="panel-title mb-0.5">存储空间管理</div>
@@ -617,7 +625,7 @@ export function SettingsPage({
                   </Panel>
                 );
               })()}
-              <Panel>
+              <Panel className="mb-0 shadow-sm">
                 <div className="r split wrap items-start sm:items-center gap-3 mb-3">
                   <div className="min-w-0">
                     <div className="panel-title mb-0.5">本地缓存</div>
@@ -668,7 +676,7 @@ export function SettingsPage({
                   同时清理日志文件
                 </label>
               </Panel>
-              <Panel className="mb-0">
+              <Panel className="mb-0 shadow-sm">
                 <div className="r split wrap items-start sm:items-center gap-3 mb-2">
                   <div className="min-w-0">
                     <div className="panel-title mb-0.5">配置安全备份</div>
@@ -711,7 +719,7 @@ export function SettingsPage({
           )}
           {activeSection === 'diag' && (
             <>
-              <Panel>
+              <Panel className="mb-0 shadow-sm">
                 <div className="r split wrap items-start sm:items-center gap-3 mb-3">
                   <div className="min-w-0">
                     <div className="panel-title mb-0.5">系统一键诊断</div>
@@ -770,7 +778,7 @@ export function SettingsPage({
                   <p className="muted text-xs mb-0">点击「运行诊断」一键检查本机网关、桥接进程与模型健康状态。</p>
                 )}
               </Panel>
-              <Panel className="mb-0">
+              <Panel className="mb-0 shadow-sm">
                 <div className="r split wrap items-start sm:items-center gap-3 mb-3">
                   <div className="min-w-0">
                     <div className="panel-title mb-0.5">服务日志</div>

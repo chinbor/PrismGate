@@ -75,7 +75,7 @@ export function Badge({
           ? 'neutral'
           : 'warn');
   return (
-    <span className={cn('status', resolved, className)}>
+    <span className={cn('status', resolved, 'tabular-nums', className)}>
       <i className="dot" aria-hidden="true" />
       {value}
     </span>
@@ -182,7 +182,7 @@ export function Button({
   return (
     <button
       type="button"
-      className={cls}
+      className={cn(cls, loading && 'disabled:cursor-progress')}
       disabled={disabled || loading}
       aria-busy={loading || undefined}
       {...props}
@@ -221,9 +221,9 @@ export function StatCard({
 }) {
   return (
     <div className={cn('stat-card', className)}>
-      <small className="text-xs leading-4 text-soft">{label}</small>
-      <b className="tabular-nums">{value}</b>
-      {hint ? <span className="text-[11px] leading-4 text-muted mt-auto">{hint}</span> : null}
+      <small className="text-xs leading-4 font-medium text-soft">{label}</small>
+      <b className="tabular-nums wrap-anywhere">{value}</b>
+      {hint ? <span className="text-[11px] leading-4 text-soft mt-auto">{hint}</span> : null}
     </div>
   );
 }

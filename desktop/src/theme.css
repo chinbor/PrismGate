@@ -5,3 +5,34 @@
 @source "./components.tsx";
 @source "./pages";
 @source "./modals";
+
+@layer components {
+  @media (max-width: 900px) {
+    .app > aside {
+      @apply w-40 px-2;
+    }
+    .main > header {
+      @apply gap-1 px-3 whitespace-nowrap;
+    }
+    .main > header > span.text-ink {
+      @apply truncate;
+    }
+    .main > header .theme-switch button {
+      @apply px-1.5;
+    }
+    .card-list > .line {
+      @apply px-3 gap-2 flex-wrap;
+    }
+  }
+}
+
+@layer utilities {
+  @media (max-width: 900px) {
+    .main > header > button:has(.kbd) {
+      @apply min-w-0;
+    }
+    .main > header .kbd {
+      @apply hidden;
+    }
+  }
+}
