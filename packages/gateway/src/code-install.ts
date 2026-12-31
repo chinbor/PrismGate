@@ -182,12 +182,14 @@ export function reconcileStagedOrphans(baseDir: string, installedRecords: unknow
       continue;
     }
     if (stat.isSymbolicLink() || !stat.isDirectory()) continue;
+    let realFull: string;
     try {
-      if (!isInsideRoot(realRoot, fs.realpathSync(full))) continue;
+      realFull = fs.realpathSync(full);
+      if (!isInsideRoot(realRoot, realFull)) continue;
     } catch {
       continue;
     }
-    orphans.push({ name, full, id: readManifestId(full) });
+    orphans.push({ name, full: realFull, id: readManifestId(realFull) });
   }
 
   const byId = new Map<string, typeof orphans>();
@@ -231,7 +233,7 @@ export function reconcileStagedOrphans(baseDir: string, installedRecords: unknow
     const matching = item ? list.filter((orphan) => snapshotDigestMatches(orphan.full, item)) : [];
     const unique = matching.length === 1 ? matching[0] : list.length === 1 ? list[0] : null;
     if (unique && (!item || snapshotDigestMatches(unique.full, item) || matching.length === 1)) {
-      const dest = path.join(installedRoot, id);
+      const dest = path.join(realRoot, id);
       if (!fs.existsSync(dest) && isInsideRoot(realRoot, unique.full)) {
         try {
           renameDirSync(unique.full, dest);
