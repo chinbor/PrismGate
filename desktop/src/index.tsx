@@ -229,6 +229,7 @@ function App() {
     [appUpdateOpen, setAppUpdateOpen] = useState(false),
     [appUpdateChecking, setAppUpdateChecking] = useState(false),
     [seq, refresh] = useState(0);
+  const previewSeqRef = useRef(0);
 
   const ext = cat.installed.find((x: any) => x.current.id === product);
   const codeEnabled = Boolean(ext?.enabled && ext.current.codePlugin);
@@ -761,13 +762,33 @@ function App() {
     }, key);
   }
   function preview(kind: string, value = '') {
-    work(async () => {
-      const x = kind === 'folder' ? await api('folder') : await api('preview', { kind, spec: value });
-      if (x) {
-        I(x);
-        M('确认安装');
-      }
-    });
+    if (kind === 'folder') {
+      work(async () => {
+        const x = await api('folder');
+        if (x) {
+          I(x);
+          M('确认安装');
+        }
+      });
+      return;
+    }
+    const seq = ++previewSeqRef.current;
+    E('');
+    I({ loading: true, kind, spec: value });
+    M('确认安装');
+    api('preview', { kind, spec: value })
+      .then((x) => {
+        if (previewSeqRef.current !== seq) return;
+        if (x) {
+          I(x);
+        } else {
+          I({ error: '未能获取到插件预览信息，请稍后重试', kind, spec: value });
+        }
+      })
+      .catch((e: any) => {
+        if (previewSeqRef.current !== seq) return;
+        I({ error: e?.message || '拉取插件信息失败，请检查网络连接后重试', kind, spec: value });
+      });
   }
   function install(kind = 0, s = '') {
     A(kind);
@@ -1507,7 +1528,10 @@ function App() {
       <Toast message={toast} />
       <AppModals
         modal={modal}
-        close={() => M('')}
+        close={() => {
+          previewSeqRef.current += 1;
+          M('');
+        }}
         spec={spec}
         setSpec={V}
         q={q}

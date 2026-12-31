@@ -1,5 +1,5 @@
 import { useEffect, useState, type ReactNode } from 'react';
-import { Button, Field, Notice, Tabs, Tag } from '../components.js';
+import { Button, Field, Notice, Spinner, Tabs, Tag } from '../components.js';
 import { MarkdownView } from '../pages/MarkdownView.js';
 import { compareSemver } from '../pages/PluginsPage.js';
 
@@ -132,6 +132,7 @@ export type ConfirmInstallModalProps = {
   copyText: (text: string, msg: string) => void;
   close: () => void;
   mutate: (action: string, args?: any) => void;
+  preview: (source: string, spec: string) => void;
 };
 
 export function ConfirmInstallModal({
@@ -143,11 +144,71 @@ export function ConfirmInstallModal({
   copyText,
   close,
   mutate,
+  preview,
 }: ConfirmInstallModalProps) {
   const [showFullDocs, setShowFullDocs] = useState(false);
   useEffect(() => {
     setShowFullDocs(false);
   }, [info?.ticket]);
+
+  if (info?.loading) {
+    return (
+      <div className="space-y-3" role="status" aria-live="polite">
+        <div className="rounded-panel border border-edge bg-base/70 p-3.5 space-y-2.5">
+          <div className="flex items-center gap-2.5 text-sm font-medium text-ink">
+            <Spinner size={16} />
+            <span>正在拉取插件清单、更新日志与完整性校验信息…</span>
+          </div>
+          {info.spec && (
+            <div className="text-xs font-mono text-muted truncate" title={info.spec}>
+              来源：{info.spec}
+            </div>
+          )}
+          <div className="text-xs text-soft">
+            正在连接远端仓库解析提交版本、对比权限变更并计算整包 SHA-256 摘要，请稍候。
+          </div>
+        </div>
+        <div className="rounded-panel border border-edge bg-base/45 p-3.5 space-y-2.5 animate-pulse">
+          <div className="h-4 w-1/3 rounded bg-hover/80" />
+          <div className="h-3 w-full rounded bg-hover/60" />
+          <div className="h-3 w-5/6 rounded bg-hover/60" />
+          <div className="h-3 w-2/3 rounded bg-hover/60" />
+        </div>
+        <div className="grid grid-cols-2 gap-2 animate-pulse">
+          <div className="h-12 rounded-control border border-edge bg-base/45" />
+          <div className="h-12 rounded-control border border-edge bg-base/45" />
+        </div>
+        <div className="dialog-footer">
+          <Button variant="ghost" onClick={close}>
+            取消
+          </Button>
+        </div>
+      </div>
+    );
+  }
+
+  if (info?.error || !info?.item) {
+    return (
+      <div className="space-y-3">
+        <Notice>{info?.error || '未能获取到插件预览信息，请稍后重试'}</Notice>
+        {info?.spec && (
+          <div className="rounded-control border border-edge bg-base/60 px-3 py-2 text-xs font-mono text-muted truncate" title={info.spec}>
+            来源：{info.spec}
+          </div>
+        )}
+        <div className="dialog-footer">
+          <Button variant="ghost" onClick={close}>
+            关闭
+          </Button>
+          {info?.kind && (
+            <Button variant="primary" onClick={() => preview(info.kind, info.spec || '')}>
+              重试拉取
+            </Button>
+          )}
+        </div>
+      </div>
+    );
+  }
 
   const item = info.item;
   const isSameVersion = isSamePluginVersion(info);
