@@ -11,6 +11,7 @@ import {
   isPluginEffectivelyAvailable,
 } from './plugin-registry.js';
 import type { AccountScheduler } from './account-scheduler.js';
+import type { HookStage } from './core-plugins.js';
 
 export type PluginLogEntry = {
   ts: number;
@@ -48,6 +49,7 @@ type Options = {
   read: (key: string) => any;
   save: (key: string, value: any) => void;
   onReload?: (id: string) => void;
+  onMiddleware?: (id: string, declaration?: { hooks: HookStage[]; order: number }) => void;
 };
 type Job = {
   resolve: (value: any) => void;
@@ -137,19 +139,20 @@ class PluginProcess {
     this.onLog = onLog;
     this.shared = manifest.adapter === 'node-stdio';
     const entryPath = path.join(dir, manifest.entry);
-    const useSandbox =
+    const extension = manifest.pluginKind === 'middleware' || manifest.pluginKind === 'panel';
+    const useSandbox = extension ||
       !this.shared &&
       isExternal &&
       Boolean(manifest.permissions) &&
       manifest.permissions.filesystem !== 'host' &&
       !manifest.permissions.cli?.length;
     let pluginDataDir: string | undefined;
-    if (useSandbox && opts.home) {
+    if (useSandbox && !extension && opts.home) {
       pluginDataDir = path.join(opts.home, 'plugin-data', id);
       fs.mkdirSync(pluginDataDir, { recursive: true });
       pluginDataDir = fs.realpathSync(pluginDataDir);
     }
-    const passEnv: Record<string, string | undefined> = {
+    const passEnv: Record<string, string | undefined> = extension ? {} : {
       HTTP_PROXY: process.env.HTTP_PROXY,
       HTTPS_PROXY: process.env.HTTPS_PROXY,
       GM_PROXY_URL: process.env.GM_PROXY_URL,
@@ -157,7 +160,7 @@ class PluginProcess {
       ...(isExternal ? readBridgeEnv(opts.home, id) : {}),
       ...(pluginDataDir ? { PRISMGATE_PLUGIN_DATA_DIR: pluginDataDir } : {}),
     };
-    if (process.env.NODE_ENV === 'test') {
+    if (!extension && process.env.NODE_ENV === 'test') {
       passEnv.NODE_ENV = 'test';
       passEnv.PRISMGATE_NEXT_HOME = process.env.PRISMGATE_NEXT_HOME;
     }
@@ -167,10 +170,12 @@ class PluginProcess {
       spawnArgs = ['--permission', '--allow-fs-read=' + dir, entryPath];
     } else if (useSandbox) {
       const processDir = path.dirname(processScript);
-      const readPaths = new Set<string>([dir, processDir]);
+      const readPaths = new Set<string>(extension
+        ? [dir, processScript, path.resolve(processDir, 'plugin-thread.mjs')]
+        : [dir, processDir]);
       const sdkDir = path.resolve(processDir, '../packages/plugin-sdk');
       if (fs.existsSync(sdkDir)) readPaths.add(sdkDir);
-      for (const nm of [
+      for (const nm of extension ? [] : [
         path.resolve(processDir, 'node_modules'),
         path.resolve(processDir, '../node_modules'),
       ]) {
@@ -254,7 +259,7 @@ class PluginProcess {
         if (!this.shared && msg.method === 'storage') {
           const { key, op, value } = msg.params;
           if (typeof key !== 'string' || !['read', 'save'].includes(op)) throw Error();
-          const scoped = key === 'ext-accounts/' + id ? key : 'plugin/' + id + '/' + key;
+          const scoped = !extension && key === 'ext-accounts/' + id ? key : 'plugin/' + id + '/' + key;
           const result = op === 'read' ? opts.read(scoped) : opts.save(scoped, value);
           this.send({ id: msg.id, result: result ?? null });
           return;
@@ -329,7 +334,7 @@ class PluginProcess {
       entryPath,
       dir,
       manifest,
-      home: opts.home || '',
+      home: extension ? '' : opts.home || '',
       supportedVersions: [1, 2],
     }).then((info) => {
       if (info?.protocolVersion !== 1 && info?.protocolVersion !== 2) {
@@ -456,7 +461,9 @@ class PluginProcess {
           if (++this.consecutiveTimeouts >= 3) this.close();
           else this.onSettled();
         },
-        action === 'discoverModels' ||
+        action === 'panel/query' ||
+          action === 'panel/action' ||
+          action === 'discoverModels' ||
           action === 'initialize' ||
           action === 'status' ||
           action === 'isRunning'
@@ -567,7 +574,7 @@ export class PluginHost {
       }
     }
     for (const [id, x] of this.external) map.set(id, x.manifest);
-    return [...map.values()];
+    return [...map.values()].filter(p => !p.pluginKind || p.pluginKind === 'provider');
   }
   has(id: string) {
     if (this.external.has(id)) return true;
@@ -593,6 +600,7 @@ export class PluginHost {
         throw Error('社区插件标识或目录无效');
       }
       this.external.set(id, { manifest, dir, dev: true });
+      this.opts.onMiddleware?.(id, manifest.middleware);
       providerDirs.set(id, dir);
       return;
     }
@@ -601,6 +609,7 @@ export class PluginHost {
         path.resolve(dir) !== path.resolve(this.opts.home, 'installed-plugins', id))
       throw Error('社区插件标识或目录无效');
     this.external.set(id, { manifest, dir });
+    this.opts.onMiddleware?.(id, manifest.middleware);
     providerDirs.set(id, dir);
   }
   async registerOverride(manifest: any, dir: string) {
@@ -628,6 +637,7 @@ export class PluginHost {
   }
   async unregisterExternal(id: string) {
     const wasExternal = this.external.delete(id);
+    if (wasExternal) this.opts.onMiddleware?.(id);
     if (wasExternal) providerDirs.delete(id);
     this.loaded.delete(id);
     const threads = [...this.processes].filter(t => t.id === id);
@@ -734,7 +744,9 @@ export class PluginHost {
     )
       throw Error('插件清单无效');
     if (external && !external.override) {
-      if (!isCodeManifest(manifest) || manifest.accountDriver !== product.accountDriver)
+      if (!isCodeManifest(manifest) || (manifest.pluginKind || 'provider') !== (product.pluginKind || 'provider') ||
+          (manifest.pluginKind !== 'panel' && manifest.pluginKind !== 'middleware' &&
+            manifest.accountDriver !== product.accountDriver))
         throw Error('社区插件清单无效');
       manifest.service = product.service;
     } else if (external?.override && product.service) {
@@ -842,6 +854,31 @@ export class PluginHost {
     const proc = await this.loadOne(plan.id, true);
     const status = await proc.invoke(plan.method);
     return { ok: true, id: plan.id, handshake: true, status };
+  }
+  async invokeMiddleware(id: string, hook: HookStage, payload: unknown) {
+    const extension = this.external.get(id);
+    if (extension?.manifest.pluginKind !== 'middleware' || !extension.manifest.middleware.hooks.includes(hook))
+      throw Error('中间件未启用或未声明该钩子');
+    // 启动也计入时限。超时时终止本次实例，避免失控的 Worker 继续运行或写入存储。
+    const timeoutMs = Math.min(5000, extension.manifest.middleware.timeoutMs ?? 1500);
+    let timer: NodeJS.Timeout | undefined;
+    try {
+      const deadline = new Promise<never>((_, reject) => {
+        timer = setTimeout(() => {
+          reject(Error('中间件响应超时'));
+          if (this.external.get(id) !== extension) return;
+          for (const proc of this.processes) if (proc.id === id) proc.close();
+        }, timeoutMs);
+      });
+      const invoke = this.loadOne(id).then(proc => proc.invoke('middleware/invoke', { hook, payload }));
+      return await Promise.race([invoke, deadline]);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  async callPanel(id: string, method: 'panel/query' | 'panel/action', args: Record<string, unknown>) {
+    if (this.external.get(id)?.manifest.pluginKind !== 'panel') throw Error('动态面板未启用');
+    return (await this.loadOne(id)).invoke(method, args);
   }
   async callPlugin(id: string, action: string, args: Record<string, unknown> = {}) {
     if (!allowed.has(action)) throw Error('无效插件操作');

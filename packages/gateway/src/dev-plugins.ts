@@ -10,7 +10,9 @@ import {
   validatePermissions,
   validatePrerequisites,
 } from './code-bundle.js';
-import { pair } from './packages.js';
+import { pair, parsePluginPackage } from './packages.js';
+// @ts-expect-error SDK 校验模块没有独立的 .d.mts 声明
+import { scanPluginSecurity, validatePluginKind } from '../../plugin-sdk/validation.mjs';
 
 export type DevPluginMount = {
   id: string;
@@ -246,13 +248,15 @@ export function readDevPluginDir(
   if (typeof m.version !== 'string' || !DEV_VERSION_RE.test(m.version.trim())) {
     throw Error('插件 version 格式无效');
   }
-  if (!isCodeManifest(m)) {
+  const extension = validatePluginKind(m.pluginKind) !== 'provider';
+  const parsed = extension ? parsePluginPackage(raw) : null;
+  if (!extension && !isCodeManifest(m)) {
     throw Error('本地开发挂载仅支持代码插件（需声明 entry、adapter 与 web/web+api-key accountDriver）');
   }
 
   const permissions = validatePermissions(m.permissions);
   const prerequisites = validatePrerequisites(m.prerequisites);
-  const fileList = codeFiles(pkg, m);
+  const fileList = parsed && !parsed.codePlugin ? ['package.json', 'prism-plugin.json'] : codeFiles(pkg, m);
 
   const files: Record<string, string> = {};
   for (const name of fileList) {
@@ -272,6 +276,15 @@ export function readDevPluginDir(
 
   const builtinMatch = builtinProducts.find((p) => p && typeof p.id === 'string' && p.id === m.id) || null;
   const isOfficialMatch = Boolean(builtinMatch);
+
+  if (parsed) {
+    if (isOfficialMatch) throw Error('扩展不可覆盖内置产品');
+    const securityReport = scanPluginSecurity(files, parsed);
+    if (securityReport.level === 'block') throw Error('插件静态安全扫描未通过（高危拦截）');
+    const item = { ...parsed, securityReport, bundleSha256, kind: 'dev', source: realDir,
+      devMount: true, devDir: realDir, layer: 'dev' };
+    return { id: m.id, dir: realDir, item, isOfficialMatch, loadedAt: Date.now() };
+  }
 
   const service = isOfficialMatch
     ? String(builtinMatch!.service || m.service || m.id + '2api')

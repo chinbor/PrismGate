@@ -160,7 +160,7 @@ function validateRuntime(runtime: any) {
   };
 }
 
-function parse(p: any, builtin = false) {
+export function parsePluginPackage(p: any, builtin = false) {
   check(
     typeof p.package === 'string' &&
       typeof p.manifest === 'string' &&
@@ -182,8 +182,9 @@ function parse(p: any, builtin = false) {
     '版本不匹配',
   );
   const pluginKind = sdkValidation.validatePluginKind(m.pluginKind);
-  if (!builtin && (pluginKind === 'theme' || pluginKind === 'panel')) {
-    const allowedDeclarativeKeys = new Set([
+  if (!builtin && pluginKind !== 'provider') {
+    const codePlugin = pluginKind === 'middleware' || (pluginKind === 'panel' && m.entry !== undefined);
+    const allowedExtensionKeys = new Set([
       'id',
       'version',
       'minHostVersion',
@@ -197,10 +198,11 @@ function parse(p: any, builtin = false) {
       'usage',
       'permissions',
       'prerequisites',
-      pluginKind === 'theme' ? 'theme' : 'panel',
+      pluginKind,
+      ...(codePlugin ? ['entry'] : []),
     ]);
     check(
-      Object.keys(m).every((k) => allowedDeclarativeKeys.has(k)) &&
+      Object.keys(m).every((k) => allowedExtensionKeys.has(k)) &&
         typeof m.id === 'string' &&
         /^[a-z][a-z0-9-]{1,62}$/.test(m.id) &&
         typeof m.name === 'string' &&
@@ -219,7 +221,8 @@ function parse(p: any, builtin = false) {
       ...(permissions ? { permissions } : {}),
       ...(prerequisites ? { prerequisites } : {}),
       ...extractDocsFields(meta, m, p),
-      codePlugin: false,
+      codePlugin,
+      ...(codePlugin && { fileList: codeFiles(meta, m), service: 'extension-' + m.id }),
       accountDriver: 'none' as const,
       capabilities: [] as string[],
       packageName: meta.name,
@@ -233,7 +236,11 @@ function parse(p: any, builtin = false) {
         family: typeof m.family === 'string' && m.family.trim() ? m.family.trim() : '主题扩展',
       };
     }
-    const panel = sdkValidation.validatePanelContribution(m.panel);
+    if (pluginKind === 'middleware') {
+      const middleware = sdkValidation.validateMiddlewareContribution(m.middleware);
+      return { ...common, middleware, family: typeof m.family === 'string' && m.family.trim() ? m.family.trim() : '中间件扩展' };
+    }
+    const panel = sdkValidation.validatePanelContribution(m.panel, codePlugin);
     return {
       ...common,
       panel,
@@ -249,6 +256,7 @@ function parse(p: any, builtin = false) {
     'minHostVersion',
     'protocolVersion',
     'name',
+    'pluginKind',
     'adapter',
     'capabilities',
     'family',
@@ -330,7 +338,7 @@ export const providerDirs = new Map<string, string>();
 export function inspectProvider(dir: string) {
   const raw = pair(dir);
   const pkg = JSON.parse(raw.package);
-  if (!pkg.prism) return parse(raw, true);
+  if (!pkg.prism) return parsePluginPackage(raw, true);
   const manifest = JSON.parse(raw.manifest);
   check(
     pkg.prism.runtime === 'node-stdio' &&
@@ -1117,7 +1125,7 @@ export async function discover(kind: string) {
   }
 }
 async function bundled(input: any, load: (name: string) => Promise<string | undefined>) {
-  const parsed = parse(input);
+  const parsed = parsePluginPackage(input);
   if (!parsed.codePlugin) return parsed;
   return { ...parsed, ...await readBundle(JSON.parse(input.package), JSON.parse(input.manifest), input, load) };
 }
@@ -1346,12 +1354,9 @@ async function previewCore(a: any) {
 }
 
 function attachPreviewChecks(item: any, currentHostVersion?: string) {
-  const securityReport =
-    item?.pluginKind === 'theme' || item?.pluginKind === 'panel'
-      ? { level: 'pass' as const, findings: [] }
-      : item?.codePlugin && item?.bundleFiles
-        ? sdkValidation.scanPluginSecurity(item.bundleFiles, item)
-        : { level: 'pass' as const, findings: [] };
+  const securityReport = item?.codePlugin && item?.bundleFiles
+    ? sdkValidation.scanPluginSecurity(item.bundleFiles, item)
+    : { level: 'pass' as const, findings: [] };
   const hostCompat = sdkValidation.checkHostCompatibility(
     item?.minHostVersion,
     currentHostVersion || getAppVersion(),

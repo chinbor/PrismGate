@@ -53,27 +53,52 @@ export function validateThemeContribution(theme) {
   if (!theme || typeof theme !== 'object' || Array.isArray(theme)) {
     throw Error('主题插件缺少有效的 theme 声明');
   }
-  const allowedKeys = new Set(['id', 'name', 'mode', 'tokens']);
+  const allowedKeys = new Set(['id', 'name', 'mode', 'tokens', 'variants']);
   if (Object.keys(theme).some((k) => !allowedKeys.has(k))) {
     throw Error('主题声明包含未知字段');
   }
   if (typeof theme.id !== 'string' || !THEME_ID_PATTERN.test(theme.id)) {
     throw Error('主题 id 格式无效，须为 2-48 位小写字母、数字或短横线');
   }
+  if (['default', 'dark', 'light', 'system'].includes(theme.id)) throw Error('主题 id 为内置保留标识');
   const name = typeof theme.name === 'string' ? theme.name.trim() : '';
   if (!name || name.length > 48) {
     throw Error('主题名称须为 1-48 个字符');
   }
-  if (theme.mode !== 'dark' && theme.mode !== 'light') {
-    throw Error('主题 mode 仅支持 dark 或 light');
+  if (!['dark', 'light', 'dual'].includes(theme.mode)) {
+    throw Error('主题 mode 仅支持 dark 或 light 或 dual');
   }
-  const tokens = validateThemeTokens(theme.tokens);
-  return {
-    id: theme.id,
-    name,
-    mode: theme.mode,
-    tokens,
-  };
+  let variants;
+  if (theme.variants !== undefined) {
+    if (!theme.variants || Object.keys(theme.variants).some(k => !['dark', 'light'].includes(k)))
+      throw Error('主题 variants 仅支持 dark 和 light');
+    const checked = variant => validateThemeTokens(
+      variant?.tokens && Object.keys(variant).length === 1 ? variant.tokens : variant,
+    );
+    variants = { dark: checked(theme.variants.dark), light: checked(theme.variants.light) };
+  }
+  const tokens = theme.tokens === undefined && variants ? undefined : validateThemeTokens(theme.tokens);
+  return { id: theme.id, name, mode: theme.mode, ...(tokens && { tokens }), ...(variants && { variants }) };
+}
+
+export const MIDDLEWARE_HOOKS = ['pre-route', 'pre-generate', 'post-generate', 'on-task-error'];
+
+export function validateMiddlewareContribution(value) {
+  const { hooks, order = 100, timeoutMs = 1500 } = value ?? {};
+  if (!Array.isArray(hooks) || !hooks.length || new Set(hooks).size !== hooks.length ||
+      !hooks.every(h => MIDDLEWARE_HOOKS.includes(h)) ||
+      Object.keys(value).some(k => !['hooks', 'order', 'timeoutMs'].includes(k)))
+    throw Error('中间件 middleware.hooks 必须声明有效且不重复的钩子');
+  if (!Number.isFinite(order)) throw Error('中间件 order 必须是有限数字');
+  if (!Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 5000)
+    throw Error('中间件 timeoutMs 须为 1-5000 毫秒');
+  return { hooks: [...hooks], order, timeoutMs };
+}
+
+function panelIdentifier(value) {
+  if (typeof value !== 'string' || !/^[a-zA-Z][a-zA-Z0-9_.-]{0,63}$/.test(value) ||
+      ['constructor', 'prototype'].includes(value)) throw Error('面板操作或字段标识无效');
+  return value;
 }
 
 function validatePanelText(value, fieldName, maxLen) {
@@ -90,6 +115,63 @@ function validatePanelBlock(block, index) {
     throw Error(`面板第 ${index + 1} 个块格式无效`);
   }
   const type = block.type;
+  if (type === 'actions' || type === 'form') {
+    const title = block.title === undefined ? {} : { title: validatePanelText(block.title, 'title', 64) };
+    if (type === 'actions') {
+      const actions = block.actions ?? block.items;
+      if (!Array.isArray(actions) || !actions.length || actions.length > 12)
+        throw Error('actions 块须包含 1-12 个操作');
+      const items = actions.map(item => {
+        const actionId = panelIdentifier(item?.actionId ?? item?.id);
+        const label = validatePanelText(item.label, 'actions.label', 48);
+        const out = { actionId, label };
+        if (item.variant !== undefined) {
+          if (!['default', 'primary', 'ghost', 'danger'].includes(item.variant)) throw Error('actions 按钮样式无效');
+          out.variant = item.variant;
+        }
+        if (item.payload !== undefined) {
+          if (!item.payload || typeof item.payload !== 'object' || Array.isArray(item.payload) ||
+              JSON.stringify(item.payload).length > 4096) throw Error('actions 参数无效或过长');
+          out.payload = item.payload;
+        }
+        return out;
+      });
+      return { type, ...title, items };
+    }
+    if (!Array.isArray(block.fields) || !block.fields.length || block.fields.length > 16)
+      throw Error('form 块须包含 1-16 个字段');
+    const fields = block.fields.map(field => {
+      const name = panelIdentifier(field?.name ?? field?.key);
+      const label = validatePanelText(field.label, 'form.label', 48);
+      const input = field.type ?? 'text';
+      if (!['text', 'number', 'checkbox', 'textarea', 'select'].includes(input))
+        throw Error('form 字段类型无效');
+      const out = { name, label, type: input };
+      if (field.placeholder !== undefined) out.placeholder = validatePanelText(field.placeholder, 'placeholder', 120);
+      if (field.required !== undefined) {
+        if (typeof field.required !== 'boolean') throw Error('form.required 必须为布尔值');
+        out.required = field.required;
+      }
+      const value = field.value ?? field.defaultValue;
+      if (value !== undefined) {
+        if (!(typeof value === 'boolean' || Number.isFinite(value) || (typeof value === 'string' && value.length <= 2000)))
+          throw Error('form 字段默认值无效');
+        out.value = value;
+      }
+      if (input === 'select') {
+        if (!Array.isArray(field.options) || !field.options.length || field.options.length > 32)
+          throw Error('form 下拉选项须为 1-32 项');
+        out.options = field.options.map(option => ({
+          label: validatePanelText(option?.label ?? option, 'option.label', 64),
+          value: validatePanelText(option?.value ?? option, 'option.value', 120),
+        }));
+      }
+      return out;
+    });
+    if (new Set(fields.map(f => f.name)).size !== fields.length) throw Error('form 字段重复');
+    return { type, ...title, fields, actionId: panelIdentifier(block.actionId ?? block.submitActionId),
+      submitLabel: validatePanelText(block.submitLabel ?? '提交', 'submitLabel', 48) };
+  }
   if (type === 'stats') {
     if (!Array.isArray(block.items) || block.items.length === 0 || block.items.length > 12) {
       throw Error('stats 块的 items 须包含 1-12 项');
@@ -185,7 +267,7 @@ export function validatePanelSchema(schema) {
   if (!schema || typeof schema !== 'object' || Array.isArray(schema)) {
     throw Error('面板 schema 必须是非空对象');
   }
-  const allowedKeys = new Set(['title', 'subtitle', 'blocks']);
+  const allowedKeys = new Set(['title', 'subtitle', 'description', 'blocks']);
   if (Object.keys(schema).some((k) => !allowedKeys.has(k))) {
     throw Error('面板 schema 包含未知字段');
   }
@@ -194,17 +276,19 @@ export function validatePanelSchema(schema) {
   }
   const out = {
     ...(schema.title !== undefined ? { title: validatePanelText(schema.title, 'schema.title', 80) } : {}),
-    ...(schema.subtitle !== undefined ? { subtitle: validatePanelText(schema.subtitle, 'schema.subtitle', 200) } : {}),
+    ...(schema.subtitle !== undefined || schema.description !== undefined
+      ? { subtitle: validatePanelText(schema.subtitle ?? schema.description, 'schema.subtitle', 200) } : {}),
+    ...(schema.description !== undefined ? { description: validatePanelText(schema.description, 'schema.description', 200) } : {}),
     blocks: schema.blocks.map((block, idx) => validatePanelBlock(block, idx)),
   };
   return out;
 }
 
-export function validatePanelContribution(panel) {
+export function validatePanelContribution(panel, dynamic = false) {
   if (!panel || typeof panel !== 'object' || Array.isArray(panel)) {
     throw Error('面板插件缺少有效的 panel 声明');
   }
-  const allowedKeys = new Set(['label', 'group', 'order', 'schema']);
+  const allowedKeys = new Set(['label', 'group', 'order', 'schema', 'refreshable']);
   if (Object.keys(panel).some((k) => !allowedKeys.has(k))) {
     throw Error('面板声明包含未知字段');
   }
@@ -223,8 +307,11 @@ export function validatePanelContribution(panel) {
     }
     order = panel.order;
   }
-  const schema = validatePanelSchema(panel.schema);
-  return { label, group, order, schema };
+  if (panel.refreshable !== undefined && typeof panel.refreshable !== 'boolean')
+    throw Error('面板 refreshable 必须为布尔值');
+  const schema = dynamic && panel.schema === undefined ? undefined : validatePanelSchema(panel.schema);
+  return { label, group, order, ...(schema && { schema }),
+    ...(panel.refreshable !== undefined && { refreshable: panel.refreshable }) };
 }
 
 const RESERVED_SEG = /^(?:con|prn|aux|nul|com\d|lpt\d)(?:\..*)?$/i;
@@ -514,6 +601,8 @@ export const UNSAFE_SVG_RE =
   /<script\b|<foreignObject\b|<iframe\b|<object\b|<embed\b|\bon[a-z]+\s*=|javascript:|data:|(?:xlink:)?href\s*=\s*["']?\s*(?:https?:|\/\/|javascript:)/i;
 
 export function isCodeManifest(m) {
+  if (m?.pluginKind === 'middleware' || m?.pluginKind === 'panel') return m.entry === 'index.mjs';
+  if (m?.pluginKind && m.pluginKind !== 'provider') return false;
   return (
     typeof m?.entry === 'string' &&
     /^[a-zA-Z0-9_-]+\.m?js$/.test(m.entry) &&
@@ -707,6 +796,9 @@ export function validatePrerequisites(raw) {
 }
 
 export function codeFiles(pkg, m) {
+  const extension = m?.pluginKind === 'middleware' || m?.pluginKind === 'panel';
+  if (m?.pluginKind === 'middleware') validateMiddlewareContribution(m.middleware);
+  if (m?.pluginKind === 'panel') validatePanelContribution(m.panel, true);
   if (
     !isCodeManifest(m) ||
     m.runtime !== undefined ||
@@ -714,17 +806,19 @@ export function codeFiles(pkg, m) {
     !pkg.files.length ||
     pkg.files.length > 40 ||
     !pkg.files.every(safeFile) ||
-    !['README.md', 'prism-plugin.json', m.entry].every((f) => pkg.files.includes(f)) ||
+    ![...(extension ? [] : ['README.md']), 'prism-plugin.json', m.entry].every((f) => pkg.files.includes(f)) ||
     typeof m.id !== 'string' ||
     !/^[a-z][a-z0-9-]{1,62}$/.test(m.id) ||
     /^(auto|group|openai-http|node-stdio|constructor|prototype|con|prn|aux|nul|com\d|lpt\d)$/.test(m.id) ||
     (m.service !== undefined && (typeof m.service !== 'string' || !/^[a-z][a-z0-9-]{0,70}$/.test(m.service))) ||
     !['./prism-plugin.json', 'prism-plugin.json'].includes(pkg.prismGate?.manifest) ||
     m.protocolVersion !== 1 ||
-    !Array.isArray(m.capabilities) ||
-    !m.capabilities.length ||
-    !m.capabilities.every((c) => capabilities.includes(c)) ||
-    new Set(m.capabilities).size !== m.capabilities.length
+    (!extension && (
+      !Array.isArray(m.capabilities) ||
+      !m.capabilities.length ||
+      !m.capabilities.every((c) => capabilities.includes(c)) ||
+      new Set(m.capabilities).size !== m.capabilities.length
+    ))
   )
     throw Error('代码插件声明或文件列表无效');
   validatePermissions(m.permissions);

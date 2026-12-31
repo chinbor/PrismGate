@@ -26,7 +26,7 @@ export type CommandContribution = {
   pageKey?: string;
 };
 
-export type HookStage = 'pre-route' | 'post-generate' | 'on-task-error';
+export type HookStage = 'pre-route' | 'pre-generate' | 'post-generate' | 'on-task-error';
 
 export type HookHandler<T = any> = (ctx: T, next: () => Promise<T> | T) => Promise<T> | T;
 
@@ -34,7 +34,7 @@ export type PluginContext = {
   registerTab: (tab: TabContribution) => () => void;
   registerTheme: (theme: ThemeContribution) => () => void;
   registerCommand: (command: CommandContribution) => () => void;
-  hook: <T = any>(stage: HookStage, handler: HookHandler<T>) => () => void;
+  hook: <T = any>(stage: HookStage, handler: HookHandler<T>, order?: number) => () => void;
   onDispose: (fn: () => void) => () => void;
 };
 
@@ -68,7 +68,7 @@ export type WorkspaceProfile = {
 };
 
 export type PluginKernel = {
-  mount: (def: CorePluginDefinition) => void;
+  mount: (def: Pick<CorePluginDefinition, 'id' | 'apply'>) => void;
   unmount: (id: string) => boolean;
   isMounted: (id: string) => boolean;
   listTabs: () => TabContribution[];
@@ -81,6 +81,7 @@ export type PluginKernel = {
 type ScopedEntry<T> = {
   pluginId: string;
   value: T;
+  order?: number;
 };
 
 type PluginScope = {
@@ -107,6 +108,7 @@ export function createPluginKernel(): PluginKernel {
   const commands: Array<ScopedEntry<CommandContribution>> = [];
   const hooks = new Map<HookStage, Array<ScopedEntry<HookHandler<any>>>>([
     ['pre-route', []],
+    ['pre-generate', []],
     ['post-generate', []],
     ['on-task-error', []],
   ]);
@@ -131,7 +133,7 @@ export function createPluginKernel(): PluginKernel {
     return true;
   }
 
-  function mount(def: CorePluginDefinition): void {
+  function mount(def: Pick<CorePluginDefinition, 'id' | 'apply'>): void {
     if (scopes.has(def.id)) {
       unmount(def.id);
     }
@@ -163,14 +165,15 @@ export function createPluginKernel(): PluginKernel {
         scope.disposers.push(dispose);
         return dispose;
       },
-      hook<T = any>(stage: HookStage, handler: HookHandler<T>) {
+      hook<T = any>(stage: HookStage, handler: HookHandler<T>, order = 0) {
         let bucket = hooks.get(stage);
         if (!bucket) {
           bucket = [];
           hooks.set(stage, bucket);
         }
-        const entry: ScopedEntry<HookHandler<any>> = { pluginId: def.id, value: handler };
+        const entry: ScopedEntry<HookHandler<any>> = { pluginId: def.id, value: handler, order };
         bucket.push(entry);
+        bucket.sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
         const targetBucket = bucket;
         const dispose = makeIdempotent(() => removeFromList(targetBucket, entry));
         scope.disposers.push(dispose);
@@ -215,6 +218,7 @@ export function createPluginKernel(): PluginKernel {
     const dispatch = async (index: number): Promise<T> => {
       if (index >= stack.length) return current;
       const entry = stack[index];
+      if (!hooks.get(stage)?.includes(entry)) return dispatch(index + 1);
       let nextCalled = false;
       const next = async (): Promise<T> => {
         if (nextCalled) throw new Error('Hook next() called multiple times');

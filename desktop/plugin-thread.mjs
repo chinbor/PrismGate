@@ -1,4 +1,4 @@
-// 仅加载宿主核验过的内置入口。Worker 不是第三方代码沙箱。
+// 仅加载宿主核验过的入口。Worker 不是第三方代码沙箱。
 import { parentPort as port, workerData, MessageChannel, receiveMessageOnPort } from 'node:worker_threads';
 import { pathToFileURL } from 'node:url';
 import fs from 'node:fs';
@@ -7,9 +7,16 @@ import path from 'node:path';
 const { entryPath, manifest, dir, home } = workerData;
 import { instantiate } from '../packages/plugin-sdk/instantiate.mjs';
 
-const entry = (await import(pathToFileURL(entryPath).href)).default;
+const extension = manifest.pluginKind === 'middleware' || manifest.pluginKind === 'panel';
+const mod = await import(pathToFileURL(entryPath).href);
+const entry = mod.default ?? mod;
 const plugin = instantiate(entry);
-if (plugin?.id !== manifest.id || typeof plugin.status !== 'function') throw Error('插件入口无效');
+if (extension) {
+  if (plugin?.id !== undefined && plugin.id !== manifest.id) throw Error('扩展标识不匹配');
+  if (manifest.pluginKind === 'middleware' ? typeof plugin?.middleware !== 'function'
+    : typeof plugin?.panelQuery !== 'function' && typeof plugin?.panelAction !== 'function')
+    throw Error('扩展入口无效');
+} else if (plugin?.id !== manifest.id || typeof plugin.status !== 'function') throw Error('插件入口无效');
 
 function store(op, key, value) {
   const { port1, port2 } = new MessageChannel();
@@ -94,7 +101,7 @@ const ctx = {
 };
 
 const fixture =
-  process.env.NODE_ENV === 'test' && typeof entry === 'function' ? await import('./fixture.mjs') : null;
+  !extension && process.env.NODE_ENV === 'test' && typeof entry === 'function' ? await import('./fixture.mjs') : null;
 
 const activeRuns = new Map();
 const capabilities = {
@@ -106,6 +113,18 @@ const capabilities = {
 };
 
 async function invoke(action, args = {}) {
+  if (extension) {
+    const privateCtx = { manifest, store: ctx.store };
+    if (action === 'status') return { id: manifest.id, running: true };
+    if (action === 'middleware/invoke' && manifest.middleware?.hooks.includes(args.hook))
+      return plugin.middleware(privateCtx, args.hook, args.payload);
+    if (action === 'panel/query') {
+      if (!plugin.panelQuery && manifest.panel?.schema) return manifest.panel.schema;
+      return plugin.panelQuery(privateCtx, args);
+    }
+    if (action === 'panel/action' && plugin.panelAction) return plugin.panelAction(privateCtx, args);
+    throw Error('扩展不支持该操作');
+  }
   if (
     fixture &&
     !['syncWebAccount', 'webAuthConfig', 'execute'].includes(action) &&

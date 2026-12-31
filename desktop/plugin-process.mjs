@@ -1,9 +1,9 @@
-// 内置协议适配器。仅受信包可使用，内部 Worker 兼容同步存储 API。
+// 已校验插件的协议适配器，内部 Worker 兼容同步存储 API。
 import { Worker } from 'node:worker_threads';
 import { createInterface } from 'node:readline';
 const send = (frame) => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...frame }) + '\n');
-let worker,
-  seq = 0;
+let worker, methods;
+let seq = 0;
 const waiting = new Map();
 const stop = () => process.exit(1);
 process.stdin.on('end', stop);
@@ -14,6 +14,8 @@ createInterface({ input: process.stdin }).on('line', (line) => {
   const { id, method, params } = frame;
   if (method === 'initialize' && !worker) {
     if (params.manifest.protocolVersion !== 1 && params.manifest.protocolVersion !== 2) return stop();
+    if (params.manifest.pluginKind === 'middleware') methods = new Set(['middleware/invoke', 'status']);
+    if (params.manifest.pluginKind === 'panel') methods = new Set(['panel/query', 'panel/action', 'status']);
     worker = new Worker(new URL('./plugin-thread.mjs', import.meta.url), {
       workerData: params,
       stdout: true,
@@ -66,6 +68,10 @@ createInterface({ input: process.stdin }).on('line', (line) => {
       );
     });
   } else if (method && worker) {
+    if (methods && !methods.has(method)) {
+      if (id !== undefined) send({ id, error: { code: -32601, message: '扩展不支持该操作' } });
+      return;
+    }
     if (id === undefined) {
       worker.postMessage({ notification: true, action: method, args: params });
     } else {

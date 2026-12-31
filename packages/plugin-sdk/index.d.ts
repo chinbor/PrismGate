@@ -2,14 +2,42 @@ export type PluginCapability = 'text' | 'image' | 'video' | 'music' | 'speech' |
 
 export type PluginKind = 'provider' | 'theme' | 'panel' | 'middleware';
 
+export type ThemeVariant = Record<string, string> | { tokens: Record<string, string> };
+
 export interface PluginThemeContribution {
   id: string;
   name: string;
-  mode: 'dark' | 'light';
-  tokens: Record<string, string>;
+  mode: 'dark' | 'light' | 'dual';
+  tokens?: Record<string, string>;
+  variants?: { dark: ThemeVariant; light: ThemeVariant };
 }
 
+export type MiddlewareHook = 'pre-route' | 'pre-generate' | 'post-generate' | 'on-task-error';
+export interface PluginMiddlewareContribution {
+  hooks: MiddlewareHook[];
+  order?: number;
+  timeoutMs?: number;
+}
+
+export type PanelAction = {
+  label: string;
+  variant?: 'default' | 'primary' | 'ghost' | 'danger';
+  payload?: Record<string, unknown>;
+} & ({ actionId: string } | { id: string });
+export type PanelField = {
+  label: string;
+  type?: 'text' | 'number' | 'checkbox' | 'textarea' | 'select';
+  placeholder?: string;
+  value?: string | number | boolean;
+  defaultValue?: string | number | boolean;
+  required?: boolean;
+  options?: Array<string | { label: string; value: string }>;
+} & ({ name: string } | { key: string });
+
 export type PluginPanelBlock =
+  | ({ type: 'actions'; title?: string } & ({ items: PanelAction[] } | { actions: PanelAction[] }))
+  | ({ type: 'form'; title?: string; fields: PanelField[]; submitLabel?: string } &
+      ({ actionId: string } | { submitActionId: string }))
   | {
       type: 'stats';
       items: Array<{ label: string; value: string; hint?: string }>;
@@ -38,6 +66,7 @@ export type PluginPanelBlock =
 export interface PluginPanelSchema {
   title?: string;
   subtitle?: string;
+  description?: string;
   blocks: PluginPanelBlock[];
 }
 
@@ -45,7 +74,8 @@ export interface PluginPanelContribution {
   label: string;
   group?: 'workspace' | 'manage' | 'extensions';
   order?: number;
-  schema: PluginPanelSchema;
+  refreshable?: boolean;
+  schema?: PluginPanelSchema;
 }
 
 export type QuotaState = 'ok' | 'low' | 'exhausted' | 'unknown';
@@ -115,6 +145,7 @@ export interface PluginManifest {
   pluginKind?: PluginKind;
   theme?: PluginThemeContribution;
   panel?: PluginPanelContribution;
+  middleware?: PluginMiddlewareContribution;
   adapter?: string;
   entry?: string;
   capabilities?: PluginCapability[];
@@ -249,6 +280,26 @@ export interface PluginContext {
   store: PluginStore;
   webFetch?: (profileId: string, url: string, init?: WebFetchInit) => Promise<WebFetchResponse>;
   webEval?: (profileId: string, url: string, script: string, opts?: WebEvalOptions) => Promise<any>;
+}
+
+export type ExtensionContext = Pick<PluginContext, 'manifest' | 'store'>;
+export interface MiddlewarePayload {
+  action: 'execute';
+  request: { body?: Record<string, unknown>; [key: string]: unknown };
+  result?: { body?: Record<string, unknown>; [key: string]: unknown };
+  error?: string;
+}
+
+export interface MiddlewarePlugin {
+  id?: string;
+  middleware(ctx: ExtensionContext, hook: MiddlewareHook, payload: MiddlewarePayload):
+    Partial<MiddlewarePayload> | void | Promise<Partial<MiddlewarePayload> | void>;
+}
+
+export interface PanelPlugin {
+  id?: string;
+  panelQuery?(ctx: ExtensionContext, args: Record<string, unknown>): PluginPanelSchema | Promise<PluginPanelSchema>;
+  panelAction?(ctx: ExtensionContext, args: { actionId: string; payload: unknown }): unknown;
 }
 
 export interface ModelAccountOption {
@@ -440,6 +491,7 @@ export interface PrismGatePlugin {
 
 export function summarizeAccounts(items?: Array<{ enabled?: boolean; status?: string }>): AccountSummary;
 export function definePlugin(plugin: PrismGatePlugin): PrismGatePlugin;
+export function definePlugin<T extends (MiddlewarePlugin | PanelPlugin) & { id: string }>(plugin: T): T;
 export function createOpenAIHttpPlugin(spec: {
   id: string;
   baseUrl: string;

@@ -1,6 +1,14 @@
 import React, { useState } from 'react';
 import { Badge, Button, Empty, Row, SearchBox, Tag, Toolbar } from '../components.js';
 
+export type ModelProbeResult = {
+  id: string;
+  status: 'ok' | 'error' | 'skipped';
+  elapsedMs?: number;
+  detail?: string;
+  reason?: string;
+};
+
 export type PluginModelsTabProps = {
   target: any;
   pack: any;
@@ -21,6 +29,7 @@ export type PluginModelsTabProps = {
   onOpenDeployGuide: () => void;
   onOpenModelTest: (model: any) => void;
   onOpenRouteCheck: (fullModelId: string) => void;
+  onProbeModels?: (modelIds?: string[]) => Promise<ModelProbeResult[]>;
 };
 
 const MODALITY_BUCKETS = [
@@ -64,6 +73,45 @@ function isNotebookGuidedModel(model: any): boolean {
   return Boolean(model?.notebookUrl || model?.computePlan?.action === 'open_notebook');
 }
 
+const UNAVAILABLE_REASON_LABELS: Record<string, string> = {
+  tier: '账号订阅档位不足',
+  exhausted: '账号额度已用尽',
+  offline: '模型当前离线',
+  busy: '账号正在执行其他任务，请稍后重试',
+  expired: '登录已过期，请重新登录',
+  verification: '账号需要人工验证，请在产品页面完成验证',
+  unknown: '尚未确认该账号的模型权限，请刷新模型目录',
+  unauthorized: '当前账号无权访问该模型',
+  disabled: '账号或模型已停用',
+  error: '账号状态异常，请检查登录状态',
+  refreshing: '正在刷新账号，请稍后重试',
+  cooldown: '账号正在冷却，请稍后重试',
+  backoff: '上游暂时不可用，请稍后重试',
+  unavailable: '模型当前不可用',
+};
+
+function formatUnavailableReason(raw?: unknown, model?: any): string {
+  if (typeof raw !== 'string') return '';
+  const text = raw.trim();
+  if (!text) return '';
+  const key = text.toLowerCase();
+  if (key === 'tier') {
+    const tier = model?.requiredTier ?? model?.tier ?? model?.computeTier;
+    if (typeof tier === 'string' && tier.trim()) {
+      return `账号订阅档位不足，需要 ${tier.trim()} 或更高档位`;
+    }
+    return UNAVAILABLE_REASON_LABELS.tier;
+  }
+  if (Object.hasOwn(UNAVAILABLE_REASON_LABELS, key)) return UNAVAILABLE_REASON_LABELS[key];
+  if (/\p{Script=Han}/u.test(text)) return text;
+  return UNAVAILABLE_REASON_LABELS.unavailable;
+}
+
+function probeReasonText(result?: ModelProbeResult | null): string {
+  if (!result) return '';
+  return formatUnavailableReason(result.reason, undefined) || result.detail || result.reason || '';
+}
+
 function offlineReasonMeta(model: any): { label: string; detail: string } {
   const plan = model?.computePlan;
   if (isNotebookGuidedModel(model)) {
@@ -73,7 +121,7 @@ function offlineReasonMeta(model: any): { label: string; detail: string } {
     };
   }
   if (typeof model?.unavailableReason === 'string' && model.unavailableReason.trim()) {
-    const text = model.unavailableReason.trim();
+    const text = formatUnavailableReason(model.unavailableReason, model);
     if (plan?.cliBinaryFound === false) return { label: '需安装 CLI', detail: text };
     if (plan?.cliBinaryFound === true) return { label: '需绑定账号', detail: text };
     return { label: '前置未就绪', detail: text };
@@ -122,9 +170,16 @@ export function PluginModelsTab({
   onOpenDeployGuide,
   onOpenModelTest,
   onOpenRouteCheck,
+  onProbeModels,
 }: PluginModelsTabProps) {
   const [modalityFilter, setModalityFilter] = useState('');
   const [onlyAvailable, setOnlyAvailable] = useState(false);
+  const [probing, setProbing] = useState(false);
+  const [probeBusyId, setProbeBusyId] = useState('');
+  const [probeDone, setProbeDone] = useState(0);
+  const [probeTotal, setProbeTotal] = useState(0);
+  const [probeError, setProbeError] = useState('');
+  const [probeResults, setProbeResults] = useState<Record<string, ModelProbeResult>>({});
 
   const baseModels = rows.filter(
     (x) =>
@@ -163,6 +218,66 @@ export function PluginModelsTab({
     if (onlyAvailable && !isModelAvailable(x)) return false;
     return true;
   });
+
+  const applyProbeResults = (list: ModelProbeResult[] | undefined, fallbackIds: string[]) => {
+    const next: Record<string, ModelProbeResult> = {};
+    const rows = Array.isArray(list) ? list : [];
+    for (const item of rows) {
+      if (!item?.id) continue;
+      const status = item.status === 'ok' || item.status === 'skipped' || item.status === 'error' ? item.status : 'error';
+      next[item.id] = { ...item, status };
+    }
+    for (const id of fallbackIds) {
+      if (!next[id]) next[id] = { id, status: 'error', detail: '体检未返回该模型结果' };
+    }
+    setProbeResults((prev) => ({ ...prev, ...next }));
+    setProbeDone(fallbackIds.length);
+  };
+
+  const runProbe = async (modelIds?: string[]) => {
+    if (!onProbeModels || probing) return;
+    const ids = (modelIds && modelIds.length > 0 ? modelIds : visibleModels.map((item) => String(item.id))).filter(
+      Boolean,
+    );
+    if (!ids.length) return;
+    setProbing(true);
+    setProbeBusyId(ids.length === 1 ? ids[0] : '');
+    setProbeDone(0);
+    setProbeTotal(ids.length);
+    setProbeError('');
+    try {
+      const list = await onProbeModels(ids);
+      applyProbeResults(list, ids);
+    } catch (e: any) {
+      setProbeError(e?.message || '模型可达性体检失败');
+    } finally {
+      setProbing(false);
+      setProbeBusyId('');
+    }
+  };
+
+  const copyProbeReport = () => {
+    const lines = ['模型可达性体检报告'];
+    for (const item of visibleModels) {
+      const result = probeResults[item.id];
+      if (!result) {
+        lines.push(`- ${item.title || item.id}（${item.id}）：尚未体检`);
+        continue;
+      }
+      if (result.status === 'ok') {
+        const elapsed = typeof result.elapsedMs === 'number' ? ` ${Math.round(result.elapsedMs)} ms` : '';
+        lines.push(`- ${item.title || item.id}（${item.id}）：可达${elapsed}`);
+      } else if (result.status === 'skipped') {
+        lines.push(`- ${item.title || item.id}（${item.id}）：跳过 ${probeReasonText(result) || '暂不可测'}`);
+      } else {
+        lines.push(`- ${item.title || item.id}（${item.id}）：失败 ${result.detail || probeReasonText(result) || '未知错误'}`);
+      }
+    }
+    const text = lines.join('\n');
+    navigator.clipboard?.writeText(text).catch(() => {});
+  };
+
+  const hasProbeResults = Object.keys(probeResults).length > 0;
 
   return (
     <div className="min-w-0">
@@ -230,6 +345,21 @@ export function PluginModelsTab({
           <span>仅看可用</span>
         </button>
         <span className="fill" />
+        {onProbeModels && (
+          <Button
+            size="sm"
+            loading={probing && !probeBusyId}
+            disabled={loading || !online || probing || visibleModels.length === 0}
+            onClick={() => void runProbe()}
+          >
+            {probing && !probeBusyId ? `体检中 ${probeDone}/${probeTotal || visibleModels.length}` : '一键体检'}
+          </Button>
+        )}
+        {hasProbeResults && (
+          <Button size="sm" variant="ghost" disabled={probing} onClick={copyProbeReport}>
+            复制体检报告
+          </Button>
+        )}
         <Button
           size="sm"
           loading={busyKey === 'refreshModels'}
@@ -239,6 +369,7 @@ export function PluginModelsTab({
           刷新模型
         </Button>
       </Toolbar>
+      {probeError && <div className="mx-[var(--spacing-gutter)] mb-3 text-xs text-critical">{probeError}</div>}
       {loaded && !visibleModels.length && <Empty>没有匹配的模型</Empty>}
       {visibleModels.length > 0 && (
         <div className="mx-[var(--spacing-gutter)] mb-5 rounded-[var(--prism-radius-panel)] border border-edge bg-surface overflow-hidden shadow-sm [&>.line]:px-4 [&>.line:last-child]:border-b-0">
@@ -259,8 +390,8 @@ export function PluginModelsTab({
                 (x.canTestWhenOffline === true || x.computePlan?.cliBinaryFound === true),
             );
             const disabledReason =
-              (typeof x.unavailableReason === 'string' && x.unavailableReason.trim()) ||
-              '当前无可用账号或额度已耗尽';
+              formatUnavailableReason(x.unavailableReason, x) || '当前无可用账号或额度已耗尽';
+            const probe = probeResults[x.id];
             return (
               <Row key={x.id} className="items-center flex-wrap md:flex-nowrap gap-x-3 gap-y-2 py-3 hover:bg-hover/30">
                 <div className="flex items-center gap-3 flex-1 min-w-[200px]">
@@ -281,6 +412,11 @@ export function PluginModelsTab({
                     )}
                     {offlineMeta && (
                       <small className="block text-warning/90 mt-0.5">{offlineMeta.detail}</small>
+                    )}
+                    {!offlineMeta && typeof x.unavailableReason === 'string' && x.unavailableReason.trim() && (
+                      <small className="block text-warning/90 mt-0.5">
+                        {formatUnavailableReason(x.unavailableReason, x)}
+                      </small>
                     )}
                   </span>
                 </div>
@@ -325,7 +461,39 @@ export function PluginModelsTab({
                       className="min-w-[78px] h-6 justify-center tabular-nums shrink-0"
                     />
                   )}
+                  {probe?.status === 'ok' ? (
+                    <Badge
+                      tone="success"
+                      value={
+                        typeof probe.elapsedMs === 'number' ? `可达 ${Math.round(probe.elapsedMs)} ms` : '可达'
+                      }
+                      className="h-6 justify-center shrink-0"
+                    />
+                  ) : probe?.status === 'skipped' ? (
+                    <Badge
+                      tone="warn"
+                      value={`跳过 ${probeReasonText(probe) || '暂不可测'}`}
+                      className="h-6 justify-center shrink-0"
+                    />
+                  ) : probe?.status === 'error' ? (
+                    <Badge
+                      tone="danger"
+                      value={`失败 ${probe.detail || probeReasonText(probe) || '未知错误'}`}
+                      className="h-6 justify-center shrink-0"
+                    />
+                  ) : null}
                   <span className="inline-flex items-center gap-1 shrink-0 ml-1">
+                    {onProbeModels && (
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        loading={probing && probeBusyId === x.id}
+                        disabled={loading || !online || probing}
+                        onClick={() => void runProbe([String(x.id)])}
+                      >
+                        重测
+                      </Button>
+                    )}
                     {x.notebookUrl && (
                       <Button
                         size="sm"
