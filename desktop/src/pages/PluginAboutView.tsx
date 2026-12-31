@@ -54,6 +54,7 @@ export function PluginAboutView({
     toggle?: () => void;
     reload?: () => void;
     upgrade?: () => void;
+    versions?: () => void;
     rollback?: () => void;
     uninstall?: () => void;
     restoreBuiltin?: () => void | Promise<void>;
@@ -89,12 +90,12 @@ export function PluginAboutView({
         return;
       }
       const gate = typeof window !== 'undefined' ? (window as any).gate : null;
-      if (!gate?.call) throw Error('当前环境不支持恢复内置版');
+      if (!gate?.call) throw Error('当前环境不支持版本回滚');
       const res = await gate.call('restoreBuiltin', { id: pack.id });
       if (res?.error) throw Error(res.error);
       window.location.reload();
     } catch (e: any) {
-      setRestoreError(e?.message || '恢复内置版失败');
+      setRestoreError(e?.message || '回滚至随包基线失败');
     } finally {
       setRestoringBuiltin(false);
     }
@@ -239,12 +240,12 @@ export function PluginAboutView({
                   <span
                     title={
                       pack.builtinVersion
-                        ? `当前运行官方热更新版本 v${pack.version}（随包内置版 v${pack.builtinVersion}）`
-                        : `当前运行官方热更新版本 v${pack.version}`
+                        ? `已更新至 v${pack.version}（随包基线 v${pack.builtinVersion}）`
+                        : `已更新至 v${pack.version}`
                     }
                   >
                     <Tag accent className="h-5 px-1.5 text-[10.5px] leading-none">
-                      已热更新
+                      已更新
                     </Tag>
                   </span>
                 )}
@@ -296,7 +297,7 @@ export function PluginAboutView({
             <span className="text-xs font-mono text-ink mt-1 block">
               v{pack.version}
               {pack.officialOverride && pack.builtinVersion && (
-                <span className="text-[11px] text-muted ml-1.5">(内置 v{pack.builtinVersion})</span>
+                <span className="text-[11px] text-muted ml-1.5">(基线 v{pack.builtinVersion})</span>
               )}
             </span>
           </div>
@@ -307,7 +308,7 @@ export function PluginAboutView({
           <div className="min-w-0">
             <small className="block text-[11px] text-muted">安装来源</small>
             <span className="text-xs text-ink mt-1 block truncate" title={pack.source || undefined}>
-              {pack.local ? '本地压缩包' : pack.source || (pack.officialOverride ? '官方热更新' : '内置核心插件')}
+              {pack.local ? '本地压缩包' : pack.source || (pack.officialOverride ? '官方仓库' : '内置核心插件')}
             </span>
           </div>
           <div className="min-w-0">
@@ -379,71 +380,108 @@ export function PluginAboutView({
         </div>
 
         {/* 快捷链接与扩展管理操作栏（内置插件的启停已固定在页头，此处不再重复） */}
-        {(npmUrl || sourceUrl || ext || availableUpdate || pack.officialOverride || pack.accountDriver === 'none') && (
-          <div className="flex items-center flex-wrap gap-2 mt-4 pt-3 border-t border-edge/70">
-            {npmUrl && (
-              <Button size="sm" onClick={() => onOpenUrl(npmUrl)}>
-                npm ↗
-              </Button>
-            )}
-            {sourceUrl && (
-              <Button size="sm" onClick={() => onOpenUrl(sourceUrl)}>
-                源码 ↗
-              </Button>
-            )}
-            {ext ? (
-              <>
-                {availableUpdate && onAction.upgrade && (
-                  <Button size="sm" variant="primary" disabled={loading} onClick={onAction.upgrade}>
-                    {availableUpdate.version ? `更新至 v${availableUpdate.version}` : '有新版本 · 更新'}
-                  </Button>
-                )}
-                <Button size="sm" disabled={loading} onClick={onAction.toggle}>
-                  {ext.enabled ? '停用' : '启用'}
+        {(() => {
+          const canOpenVersions = Boolean(
+            onAction.versions &&
+              (!ext ||
+                ext.previous ||
+                (Array.isArray(ext.history) && ext.history.length > 0) ||
+                pack.kind === 'git'),
+          );
+          if (
+            !(
+              npmUrl ||
+              sourceUrl ||
+              ext ||
+              availableUpdate ||
+              canOpenVersions ||
+              pack.officialOverride ||
+              pack.accountDriver === 'none'
+            )
+          ) {
+            return null;
+          }
+          return (
+            <div className="flex items-center flex-wrap gap-2 mt-4 pt-3 border-t border-edge/70">
+              {npmUrl && (
+                <Button size="sm" onClick={() => onOpenUrl(npmUrl)}>
+                  npm ↗
                 </Button>
-                <Button size="sm" disabled={loading} onClick={onAction.reload}>
-                  重新加载
+              )}
+              {sourceUrl && (
+                <Button size="sm" onClick={() => onOpenUrl(sourceUrl)}>
+                  源码 ↗
                 </Button>
-                {ext.previous && (
-                  <Button size="sm" disabled={loading} onClick={onAction.rollback}>
-                    回滚至 v{ext.previous.version}
-                  </Button>
-                )}
-                <span className="fill" />
-                <Button size="sm" variant="danger" disabled={loading} onClick={onAction.uninstall}>
-                  卸载
-                </Button>
-              </>
-            ) : (
-              <>
-                {availableUpdate && onAction.upgrade && (
-                  <Button size="sm" variant="primary" disabled={loading} onClick={onAction.upgrade}>
-                    {availableUpdate.version ? `更新至 v${availableUpdate.version}` : '有新版本 · 更新'}
-                  </Button>
-                )}
-                {pack.accountDriver === 'none' && (
-                  <Button size="sm" disabled={loading} onClick={onAction.manageAuth}>
-                    管理授权
-                  </Button>
-                )}
-                {pack.officialOverride && (
-                  <>
-                    <span className="fill" />
-                    <Button
-                      size="sm"
-                      variant="danger"
-                      loading={restoringBuiltin}
-                      disabled={loading}
-                      onClick={handleRestoreBuiltin}
-                    >
-                      {pack.builtinVersion ? `恢复内置版 v${pack.builtinVersion}` : '恢复内置版'}
+              )}
+              {ext ? (
+                <>
+                  {availableUpdate && onAction.upgrade && (
+                    <Button size="sm" variant="primary" disabled={loading} onClick={onAction.upgrade}>
+                      {availableUpdate.version ? `更新至 v${availableUpdate.version}` : '有新版本 · 更新'}
                     </Button>
-                  </>
-                )}
-              </>
-            )}
-          </div>
-        )}
+                  )}
+                  <Button size="sm" disabled={loading} onClick={onAction.toggle}>
+                    {ext.enabled ? '停用' : '启用'}
+                  </Button>
+                  <Button size="sm" disabled={loading} onClick={onAction.reload}>
+                    重新加载
+                  </Button>
+                  {canOpenVersions ? (
+                    <Button size="sm" disabled={loading} onClick={onAction.versions}>
+                      版本回滚
+                    </Button>
+                  ) : (
+                    ext.previous && (
+                      <Button size="sm" disabled={loading} onClick={onAction.rollback}>
+                        回滚至 v{ext.previous.version}
+                      </Button>
+                    )
+                  )}
+                  <span className="fill" />
+                  <Button size="sm" variant="danger" disabled={loading} onClick={onAction.uninstall}>
+                    卸载
+                  </Button>
+                </>
+              ) : (
+                <>
+                  {availableUpdate && onAction.upgrade && (
+                    <Button size="sm" variant="primary" disabled={loading} onClick={onAction.upgrade}>
+                      {availableUpdate.version ? `更新至 v${availableUpdate.version}` : '有新版本 · 更新'}
+                    </Button>
+                  )}
+                  {pack.accountDriver === 'none' && (
+                    <Button size="sm" disabled={loading} onClick={onAction.manageAuth}>
+                      管理授权
+                    </Button>
+                  )}
+                  {canOpenVersions ? (
+                    <>
+                      <span className="fill" />
+                      <Button size="sm" disabled={loading} onClick={onAction.versions}>
+                        版本回滚
+                      </Button>
+                    </>
+                  ) : (
+                    pack.officialOverride && (
+                      <>
+                        <span className="fill" />
+                        <Button
+                          size="sm"
+                          variant="danger"
+                          loading={restoringBuiltin}
+                          disabled={loading}
+                          onClick={handleRestoreBuiltin}
+                        >
+                          {pack.builtinVersion ? `回滚至 v${pack.builtinVersion}` : '版本回滚'}
+                        </Button>
+                      </>
+                    )
+                  )}
+                </>
+              )}
+            </div>
+          );
+        })()}
         {restoreError && <div className="mt-2 text-xs text-critical">{restoreError}</div>}
 
         {/* 可折叠更新日志（当插件附带 CHANGELOG.md 时展示） */}

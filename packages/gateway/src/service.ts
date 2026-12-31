@@ -11,7 +11,14 @@ import {
   probePrerequisites,
   type PrerequisiteDecl,
 } from './prerequisite-manager.js';
-import { products, preview, discover, checkGitHubTopicUpdates } from './packages.js';
+import {
+  products,
+  preview,
+  discover,
+  checkGitHubTopicUpdates,
+  fetchPluginRemoteVersions,
+  verifyGitHubRepoTransfer,
+} from './packages.js';
 import { diffPermissions, extractChangelogRange, fetchGitHubCompareSummary } from './changelog.js';
 import { createStorageManager } from './storage-manager.js';
 import { executor, resultText, parseBackupPayload, resolveBackupPath } from './executor.js';
@@ -19,7 +26,12 @@ import { HealthTracker } from './health.js';
 import { router, fetchHttpModels, sendAsset } from './routes.js';
 import { localProviders } from './local-providers.js';
 import { PluginHost } from './plugin-host.js';
-import { createCodeInstaller, samePluginSource } from './code-install.js';
+import {
+  createCodeInstaller,
+  extractGitHubRepo,
+  samePluginSource,
+  SOURCE_CONFLICT_REPO_ERROR,
+} from './code-install.js';
 import { createPluginRegistry, isOfficialOverridePackage, resolveCatalogView } from './plugin-registry.js';
 import { fetchMediaPreview, mediaMime } from './media-preview.js';
 
@@ -105,7 +117,16 @@ const pluginHost = new PluginHost({
   },
 });
 const local = localProviders(home, pluginHost, read, save);
-const { codeDir, prevCodeDir, installCode, rollbackCode, installOfficialOverride, restoreBuiltin } = createCodeInstaller({
+const {
+  codeDir,
+  prevCodeDir,
+  historyDir,
+  installCode,
+  rollbackCode,
+  installOfficialOverride,
+  restoreBuiltin,
+  rollbackToVersion,
+} = createCodeInstaller({
   home, pluginHost, products, saveCodeVersion, saveOverrideVersion,
 });
 const builtinIds = products.map((p) => p.id);
@@ -273,7 +294,8 @@ function run(action: string, a: any): Promise<any> {
     prereqChanges = result.then(() => {}, () => {});
     return result;
   }
-  if (!['install', 'toggle', 'uninstall', 'rollback', 'restoreBuiltin'].includes(action)) return dispatch(action, a);
+  if (!['install', 'toggle', 'uninstall', 'rollback', 'restoreBuiltin', 'rollbackToVersion'].includes(action))
+    return dispatch(action, a);
   const result = changes.then(() => dispatch(action, a));
   changes = result.then(() => {}, () => {});
   return result;
@@ -601,7 +623,14 @@ async function dispatch(action: string, a: any): Promise<any> {
         manifest.officialOverride && isOfficialOverridePackage(manifest.packageName, manifest.id, builtinIds),
       );
       const priorRecord = isOverride ? overrides[item.id]?.current || null : installed[item.id]?.current || null;
-      const sourceCheck = samePluginSource(priorRecord, manifest, { allowOfficialOverride: isOverride });
+      let sourceCheck = samePluginSource(priorRecord, manifest, { allowOfficialOverride: isOverride });
+      if (!sourceCheck.ok && sourceCheck.reason === SOURCE_CONFLICT_REPO_ERROR && !manifest.repoTransferred) {
+        const verified = await verifyGitHubRepoTransfer(priorRecord, manifest);
+        if (verified) {
+          manifest.repoTransferred = verified;
+          sourceCheck = samePluginSource(priorRecord, manifest, { allowOfficialOverride: isOverride });
+        }
+      }
       const sourceConflict = sourceCheck.ok ? previewSourceConflict : sourceCheck.reason;
       const summary = { ...manifest, verifiedInMarket, changelogRange, permissionDiff, compareCommits };
       const sameVersion = Boolean(before && before.version === summary.version &&
@@ -661,6 +690,143 @@ async function dispatch(action: string, a: any): Promise<any> {
     case 'restoreBuiltin': {
       return restoreBuiltin(String(a.id || ''), overrides);
     }
+    case 'pluginVersions': {
+      const id = typeof a?.id === 'string' ? a.id.trim() : '';
+      if (!id) throw Error('未找到指定插件');
+      const builtin = products.find((p) => p.id === id) || null;
+      const overrideRec = overrides[id] || null;
+      const installedRec = !builtin ? installed[id] || null : null;
+      if (!builtin && !installedRec?.current) throw Error('未找到指定插件');
+
+      const isOfficial = Boolean(builtin);
+      const activeManifest = isOfficial ? (overrideRec?.current || builtin) : installedRec.current;
+      const isBuiltinRunning = isOfficial && !overrideRec?.current;
+      const updated = isOfficial && Boolean(overrideRec?.current);
+
+      const isSameAsCurrent = (ver?: string, commit?: string, sha?: string) => {
+        if (!ver || ver !== activeManifest.version) return false;
+        if (commit && activeManifest.commit && commit !== activeManifest.commit) return false;
+        if (sha && activeManifest.bundleSha256 && sha !== activeManifest.bundleSha256) return false;
+        return true;
+      };
+
+      const localVersions: Array<{
+        snapshotId?: string;
+        version: string;
+        commit?: string;
+        savedAt?: number;
+        isBuiltin?: boolean;
+        label: string;
+      }> = [];
+
+      if (isOfficial && !isBuiltinRunning) {
+        localVersions.push({
+          version: builtin.version,
+          isBuiltin: true,
+          label: '随包基线',
+        });
+      }
+
+      const rawHistory = isOfficial
+        ? (Array.isArray(overrideRec?.history) ? overrideRec.history : [])
+        : (Array.isArray(installedRec?.history) ? installedRec.history : []);
+
+      const seenKeys = new Set<string>();
+      for (const snap of rawHistory) {
+        if (!snap || typeof snap !== 'object' || !snap.snapshotId || !snap.version) continue;
+        if (isSameAsCurrent(snap.version, snap.commit, snap.bundleSha256)) continue;
+        const key = `${snap.version}|${snap.commit || ''}|${snap.bundleSha256 || ''}`;
+        if (seenKeys.has(key)) continue;
+        seenKeys.add(key);
+        localVersions.push({
+          snapshotId: snap.snapshotId,
+          version: snap.version,
+          ...(snap.commit ? { commit: snap.commit } : {}),
+          ...(typeof snap.savedAt === 'number' ? { savedAt: snap.savedAt } : {}),
+          label: '本地快照',
+        });
+      }
+
+      if (!isOfficial && rawHistory.length === 0 && installedRec?.previous?.version) {
+        const prev = installedRec.previous;
+        if (!isSameAsCurrent(prev.version, prev.commit, prev.bundleSha256)) {
+          localVersions.push({
+            snapshotId: 'previous',
+            version: prev.version,
+            ...(prev.commit ? { commit: prev.commit } : {}),
+            label: '本地快照',
+          });
+        }
+      }
+
+      let repoUrl: string | undefined;
+      if (isOfficial) {
+        const candidate = activeManifest.source || activeManifest.repository;
+        const extracted = extractGitHubRepo(candidate);
+        repoUrl = extracted
+          ? `https://github.com/${extracted}`
+          : `https://github.com/prismgate-dev/prismgate-plugin-${id}`;
+      } else if (activeManifest.kind === 'git') {
+        const extracted = extractGitHubRepo(activeManifest.source ?? activeManifest.spec ?? activeManifest.repository);
+        if (extracted) repoUrl = `https://github.com/${extracted}`;
+      }
+
+      const remoteVersions =
+        a?.includeRemote !== false && repoUrl
+          ? await fetchPluginRemoteVersions(repoUrl)
+          : [];
+
+      return {
+        id,
+        name: activeManifest.name || builtin?.name || id,
+        isOfficial,
+        current: {
+          version: activeManifest.version,
+          ...(activeManifest.commit ? { commit: activeManifest.commit } : {}),
+          isBuiltin: isBuiltinRunning,
+          updated,
+          ...(activeManifest.source ? { source: activeManifest.source } : {}),
+        },
+        localVersions,
+        remoteVersions,
+        ...(repoUrl ? { repoUrl } : {}),
+      };
+    }
+    case 'rollbackToVersion': {
+      const id = typeof a?.id === 'string' ? a.id.trim() : '';
+      if (!id) throw Error('未找到指定插件');
+      const isOfficial = products.some((p) => p.id === id);
+      if (isOfficial) {
+        await rollbackToVersion(
+          id,
+          { snapshotId: a?.snapshotId, toBuiltin: Boolean(a?.toBuiltin) },
+          overrides,
+          { isOfficial: true },
+        );
+        clearAccountModelCache(id);
+        return true;
+      }
+      if (!Object.hasOwn(installed, id) || !installed[id]?.current) throw Error('未找到指定插件');
+      const old = installed[id];
+      if (old.current.codePlugin) {
+        await rollbackToVersion(
+          id,
+          { snapshotId: a?.snapshotId },
+          installed,
+          { isOfficial: false },
+        );
+        clearAccountModelCache(id);
+        return true;
+      }
+      if (!old.previous) throw Error('没有可回滚的历史版本');
+      if (old.current.runtime?.baseUrl !== old.previous.runtime?.baseUrl && httpAccounts(id).length)
+        throw Error('请先移除旧地址的账号');
+      old.current = old.previous;
+      old.previous = null;
+      clearAccountModelCache(id);
+      save('plugins', installed);
+      return true;
+    }
     case 'toggle':
     case 'uninstall':
     case 'rollback': {
@@ -675,6 +841,7 @@ async function dispatch(action: string, a: any): Promise<any> {
         if (action === 'uninstall') {
           fs.rmSync(dir, { recursive: true, force: true });
           fs.rmSync(prevCodeDir(a.id), { recursive: true, force: true });
+          fs.rmSync(historyDir(a.id), { recursive: true, force: true });
         }
       }
       if (action === 'toggle') {

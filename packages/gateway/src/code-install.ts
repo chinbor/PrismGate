@@ -38,10 +38,21 @@ export function extractGitHubRepo(raw: unknown): string | null {
   return base[1].replace(/\.git$/i, '').replace(/\/+$/, '').toLowerCase();
 }
 
+export type PluginVersionSnapshot = {
+  snapshotId: string;
+  version: string;
+  commit?: string;
+  bundleSha256: string;
+  savedAt: number;
+  item: any;
+};
+
+const MAX_HISTORY_SNAPSHOTS = 5;
+
 export function samePluginSource(
   before: any,
   next: any,
-  options?: { allowOfficialOverride?: boolean },
+  options?: { allowOfficialOverride?: boolean; allowedTransferredFrom?: string },
 ): { ok: boolean; reason?: string } {
   if (!before || !next) return { ok: true };
   if (options?.allowOfficialOverride || (before.officialOverride && next.officialOverride)) {
@@ -65,6 +76,16 @@ export function samePluginSource(
     const beforeRepo = extractGitHubRepo(before.source ?? before.spec);
     const nextRepo = extractGitHubRepo(next.source ?? next.spec);
     if (!beforeRepo || !nextRepo || beforeRepo !== nextRepo) {
+      const allowedFrom = options?.allowedTransferredFrom
+        ? options.allowedTransferredFrom.toLowerCase()
+        : typeof next?.repoTransferred?.from === 'string' &&
+            typeof next?.repoTransferred?.to === 'string' &&
+            next.repoTransferred.to.toLowerCase() === nextRepo
+          ? next.repoTransferred.from.toLowerCase()
+          : '';
+      if (beforeRepo && nextRepo && allowedFrom && beforeRepo === allowedFrom) {
+        return { ok: true };
+      }
       return { ok: false, reason: SOURCE_CONFLICT_REPO_ERROR };
     }
   }
@@ -87,6 +108,73 @@ export function createCodeInstaller({
   }
   function prevCodeDir(id: string) {
     return codeDir(id) + '.prev';
+  }
+  function historyDir(id: string) {
+    return codeDir(id) + '.history';
+  }
+  function makeSnapshotId(item: any, savedAt: number): string {
+    const ver = String(item?.version || '0.0.0').replace(/[^0-9A-Za-z._-]/g, '_');
+    const hash = String(item?.commit || item?.bundleSha256 || randomUUID())
+      .slice(0, 8)
+      .replace(/[^0-9A-Za-z_-]/g, '');
+    return `${ver}-${hash}-${savedAt}`;
+  }
+  function archiveDirToHistory(
+    id: string,
+    srcDir: string,
+    item: any,
+    existingHistory?: unknown,
+  ): PluginVersionSnapshot[] {
+    const baseList: PluginVersionSnapshot[] = Array.isArray(existingHistory)
+      ? existingHistory.filter(
+          (x): x is PluginVersionSnapshot =>
+            Boolean(x && typeof x === 'object' && typeof (x as any).snapshotId === 'string' && typeof (x as any).version === 'string'),
+        )
+      : [];
+    if (!item?.codePlugin || typeof item.bundleSha256 !== 'string' || !fs.existsSync(srcDir) || !fs.lstatSync(srcDir).isDirectory()) {
+      return baseList.slice(0, MAX_HISTORY_SNAPSHOTS);
+    }
+    const histRoot = historyDir(id);
+    fs.mkdirSync(histRoot, { recursive: true, mode: 0o700 });
+    const now = Date.now();
+    const matchKey = (s: { version?: string; commit?: string; bundleSha256?: string }) =>
+      `${s.version || ''}|${s.commit || ''}|${s.bundleSha256 || ''}`;
+    const itemKey = matchKey(item);
+    const existingIdx = baseList.findIndex((s) => matchKey(s) === itemKey);
+    let snapshotId = '';
+    if (existingIdx >= 0) {
+      snapshotId = baseList[existingIdx].snapshotId;
+      const existingDir = path.join(histRoot, snapshotId);
+      if (!fs.existsSync(existingDir) || !fs.lstatSync(existingDir).isDirectory()) {
+        fs.cpSync(srcDir, existingDir, { recursive: true });
+      }
+    } else {
+      snapshotId = makeSnapshotId(item, now);
+      let destDir = path.join(histRoot, snapshotId);
+      while (fs.existsSync(destDir)) {
+        snapshotId = `${makeSnapshotId(item, now)}-${randomUUID().slice(0, 4)}`;
+        destDir = path.join(histRoot, snapshotId);
+      }
+      fs.cpSync(srcDir, destDir, { recursive: true });
+    }
+    const entry: PluginVersionSnapshot = {
+      snapshotId,
+      version: String(item.version),
+      ...(typeof item.commit === 'string' && item.commit ? { commit: item.commit } : {}),
+      bundleSha256: item.bundleSha256,
+      savedAt: now,
+      item: { ...item },
+    };
+    const nextList = [entry, ...baseList.filter((s) => matchKey(s) !== itemKey)];
+    const kept = nextList.slice(0, MAX_HISTORY_SNAPSHOTS);
+    const dropped = nextList.slice(MAX_HISTORY_SNAPSHOTS);
+    for (const d of dropped) {
+      const target = path.join(histRoot, d.snapshotId);
+      if (path.dirname(path.resolve(target)) === path.resolve(histRoot)) {
+        cleanupSnapshot(target);
+      }
+    }
+    return kept;
   }
   function verifyCodeSnapshot(dir: string, item: any) {
     if (!item?.codePlugin || !Array.isArray(item.fileList) || !fs.existsSync(dir) || !fs.lstatSync(dir).isDirectory())
@@ -140,6 +228,7 @@ export function createCodeInstaller({
       const enabled = old?.enabled ?? true;
       if (enabled) pluginHost.registerExternal(item, dir);
       let previous = null;
+      let history: PluginVersionSnapshot[] = Array.isArray(old?.history) ? [...old.history] : [];
       if (moved && old?.current?.codePlugin) {
         if (fs.existsSync(prevDir)) {
           fs.renameSync(prevDir, retired);
@@ -148,8 +237,9 @@ export function createCodeInstaller({
         fs.renameSync(backup, prevDir);
         previous = old.current;
         snapshotSaved = true;
+        history = archiveDirToHistory(id, prevDir, old.current, history);
       }
-      installed[id] = { current: item, previous, enabled };
+      installed[id] = { current: item, previous, history, enabled };
       saveCodeVersion(id, installed);
     } catch (error) {
       if (replaced) {
@@ -264,6 +354,7 @@ export function createCodeInstaller({
       replaced = true;
       hostRegistered = await tryRegisterOfficialOverride(item, dir);
       let previous = null;
+      let history: PluginVersionSnapshot[] = Array.isArray(old?.history) ? [...old.history] : [];
       if (moved && old?.current?.codePlugin) {
         if (fs.existsSync(prevDir)) {
           fs.renameSync(prevDir, retired);
@@ -272,8 +363,9 @@ export function createCodeInstaller({
         fs.renameSync(backup, prevDir);
         previous = old.current;
         snapshotSaved = true;
+        history = archiveDirToHistory(id, prevDir, old.current, history);
       }
-      overrides[id] = { current: { ...item, officialOverride: true }, previous, enabled: true };
+      overrides[id] = { current: { ...item, officialOverride: true }, previous, history, enabled: true };
       persist(id, overrides);
       if (hostRegistered && pluginHost.loadOne) {
         await pluginHost.loadOne(id, true).catch(() => {});
@@ -299,7 +391,7 @@ export function createCodeInstaller({
 
   async function restoreBuiltin(id: string, overrides: Record<string, any>) {
     const builtinTarget = products.find((p) => p.id === id);
-    if (!builtinTarget || !Object.hasOwn(overrides, id)) {
+    if (!builtinTarget || !overrides[id]?.current) {
       throw Error('该插件未安装官方热覆盖版本');
     }
     const old = overrides[id];
@@ -338,5 +430,198 @@ export function createCodeInstaller({
     return { ok: true, id, restoredVersion: builtinTarget.version };
   }
 
-  return { codeDir, prevCodeDir, installCode, rollbackCode, installOfficialOverride, restoreBuiltin };
+  async function rollbackToVersion(
+    id: string,
+    target: { snapshotId?: string; toBuiltin?: boolean },
+    storeMap: Record<string, any>,
+    options?: { isOfficial?: boolean },
+  ) {
+    const isOfficial = Boolean(options?.isOfficial);
+    const persist = isOfficial ? (saveOverrideVersion ?? saveCodeVersion) : saveCodeVersion;
+    const dir = codeDir(id);
+    const prevDir = prevCodeDir(id);
+    const old = storeMap[id];
+
+    // 分支 A：官方插件回滚到随包基线（保留 .history 以便随时切回已下载快照）
+    if (isOfficial && target?.toBuiltin) {
+      const builtinTarget = products.find((p) => p.id === id);
+      if (!builtinTarget) throw Error('未找到指定官方插件');
+      if (!old?.current) {
+        return { ok: true, id, version: builtinTarget.version, isBuiltin: true };
+      }
+      const nextHistory = fs.existsSync(dir)
+        ? archiveDirToHistory(id, dir, old.current, old.history)
+        : Array.isArray(old.history)
+          ? [...old.history]
+          : [];
+      const tempDir = path.join(installedRoot, '.restore-' + randomUUID().slice(0, 8));
+      const tempPrev = tempDir + '-prev';
+      let movedCur = false, movedPrev = false;
+      try {
+        await pluginHost.unregisterExternal(id);
+        if (fs.existsSync(dir)) {
+          fs.renameSync(dir, tempDir);
+          movedCur = true;
+        }
+        if (fs.existsSync(prevDir)) {
+          fs.renameSync(prevDir, tempPrev);
+          movedPrev = true;
+        }
+        if (nextHistory.length > 0) {
+          storeMap[id] = { current: null, previous: null, history: nextHistory, enabled: true };
+        } else {
+          delete storeMap[id];
+        }
+        persist(id, storeMap);
+      } catch (error) {
+        storeMap[id] = old;
+        if (movedCur && fs.existsSync(tempDir)) fs.renameSync(tempDir, dir);
+        if (movedPrev && fs.existsSync(tempPrev)) fs.renameSync(tempPrev, prevDir);
+        if (old?.current && fs.existsSync(dir)) {
+          await tryRegisterOfficialOverride(old.current, dir);
+        }
+        throw error;
+      }
+      if (movedCur) cleanupSnapshot(tempDir);
+      if (movedPrev) cleanupSnapshot(tempPrev);
+      if (pluginHost.loadOne) {
+        await pluginHost.loadOne(id, true).catch(() => {});
+      }
+      return { ok: true, id, version: builtinTarget.version, isBuiltin: true };
+    }
+
+    // 分支 B：按 snapshotId 回滚到指定本地快照
+    const snapshotId = typeof target?.snapshotId === 'string' ? target.snapshotId.trim() : '';
+    if (!snapshotId) throw Error('请指定要回滚的目标版本');
+
+    const histRoot = historyDir(id);
+    const historyList: PluginVersionSnapshot[] = Array.isArray(old?.history) ? old.history : [];
+    const matched = historyList.find((s) => s?.snapshotId === snapshotId);
+    let targetItem: any = null;
+    let snapDir = '';
+    if (matched) {
+      const candidate = path.join(histRoot, matched.snapshotId);
+      if (path.dirname(path.resolve(candidate)) !== path.resolve(histRoot)) {
+        throw Error('快照路径无效');
+      }
+      targetItem = matched.item;
+      snapDir = candidate;
+    } else if (snapshotId === 'previous' && old?.previous?.codePlugin) {
+      targetItem = old.previous;
+      snapDir = prevDir;
+    } else {
+      throw Error('未找到指定的本地版本快照');
+    }
+
+    const builtinIds = products.map((p) => p.id).filter((x): x is string => typeof x === 'string' && x.length > 0);
+    if (isOfficial) {
+      const builtinTarget = products.find((p) => p.id === id);
+      if (!builtinTarget || !isOfficialOverridePackage(targetItem?.packageName, id, builtinIds)) {
+        throw Error('快照不是合法的官方热覆盖版本');
+      }
+      if (targetItem.service !== builtinTarget.service) {
+        throw Error('官方热覆盖服务标识与内置插件不一致');
+      }
+    } else {
+      if (
+        targetItem?.id !== id ||
+        products.some((p) => p.service === targetItem.service) ||
+        Object.values(storeMap).some((x: any) => x?.current && x.current.id !== id && x.current.service === targetItem.service)
+      ) {
+        throw Error('目标版本插件标识或服务冲突');
+      }
+    }
+
+    verifyCodeSnapshot(snapDir, targetItem);
+
+    // 先将当前活跃版本归档到 history，保证回滚无损可逆
+    const nextHistory =
+      old?.current?.codePlugin && fs.existsSync(dir)
+        ? archiveDirToHistory(id, dir, old.current, historyList)
+        : [...historyList];
+
+    const stage = fs.mkdtempSync(path.join(installedRoot, '.rollback-stage-'));
+    const backup = stage + '-old';
+    const retiredPrevDir = stage + '-prev';
+    let movedCur = false, replaced = false, savedPrev = false, retiredPrev = false, hostRegistered = false;
+    try {
+      fs.cpSync(snapDir, stage, { recursive: true });
+      await pluginHost.unregisterExternal(id);
+      if (fs.existsSync(dir)) {
+        fs.renameSync(dir, backup);
+        movedCur = true;
+      }
+      fs.renameSync(stage, dir);
+      replaced = true;
+
+      if (isOfficial) {
+        hostRegistered = await tryRegisterOfficialOverride(targetItem, dir);
+      } else {
+        const enabled = old?.enabled ?? true;
+        if (enabled) pluginHost.registerExternal(targetItem, dir);
+      }
+
+      let previous = null;
+      if (movedCur && old?.current?.codePlugin) {
+        if (fs.existsSync(prevDir)) {
+          fs.renameSync(prevDir, retiredPrevDir);
+          retiredPrev = true;
+        }
+        fs.renameSync(backup, prevDir);
+        previous = old.current;
+        savedPrev = true;
+      }
+
+      if (isOfficial) {
+        storeMap[id] = {
+          current: { ...targetItem, officialOverride: true },
+          previous,
+          history: nextHistory,
+          enabled: true,
+        };
+      } else {
+        storeMap[id] = {
+          current: targetItem,
+          previous,
+          history: nextHistory,
+          enabled: old?.enabled ?? true,
+        };
+      }
+      persist(id, storeMap);
+      if (isOfficial && hostRegistered && pluginHost.loadOne) {
+        await pluginHost.loadOne(id, true).catch(() => {});
+      }
+    } catch (error) {
+      if (replaced) {
+        await pluginHost.unregisterExternal(id);
+        fs.renameSync(dir, stage);
+      }
+      if (movedCur) fs.renameSync(savedPrev ? prevDir : backup, dir);
+      if (retiredPrev) fs.renameSync(retiredPrevDir, prevDir);
+      if (isOfficial) {
+        if (old?.current && fs.existsSync(dir)) {
+          await tryRegisterOfficialOverride(old.current, dir);
+        }
+      } else if (old?.enabled && !pluginHost.has(id) && fs.existsSync(dir)) {
+        pluginHost.registerExternal(old.current, dir);
+      }
+      throw error;
+    } finally {
+      fs.rmSync(stage, { recursive: true, force: true });
+    }
+    if (retiredPrev) cleanupSnapshot(retiredPrevDir);
+    if (movedCur && !savedPrev) cleanupSnapshot(backup);
+    return { ok: true, id, version: targetItem.version, isBuiltin: false };
+  }
+
+  return {
+    codeDir,
+    prevCodeDir,
+    historyDir,
+    installCode,
+    rollbackCode,
+    installOfficialOverride,
+    restoreBuiltin,
+    rollbackToVersion,
+  };
 }

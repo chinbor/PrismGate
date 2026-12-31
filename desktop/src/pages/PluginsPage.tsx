@@ -334,7 +334,7 @@ export function PluginsPage({
       x.family || '',
       x.summary || '',
       x.usage?.summary || '',
-      x.officialOverride ? '已热更新 热覆盖' : '',
+      x.officialOverride ? '已更新 官方更新' : '',
       ...(x.capabilities || []).map(tr),
     ].join(' ');
     return (
@@ -498,12 +498,12 @@ export function PluginsPage({
                           className="shrink-0"
                           title={
                             x.builtinVersion
-                              ? `当前运行官方热更新版本 v${x.version}（随包内置版 v${x.builtinVersion}）`
-                              : `当前运行官方热更新版本 v${x.version}`
+                              ? `已更新至 v${x.version}（随包基线 v${x.builtinVersion}）`
+                              : `已更新至 v${x.version}`
                           }
                         >
                           <Tag accent className="h-5 px-1.5 text-[10.5px] leading-none">
-                            已热更新
+                            已更新
                           </Tag>
                         </span>
                       )}
