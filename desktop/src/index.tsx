@@ -232,6 +232,7 @@ function App() {
     [appUpdateChecking, setAppUpdateChecking] = useState(false),
     [seq, refresh] = useState(0);
   const previewSeqRef = useRef(0);
+  const versionSeqRef = useRef(0);
 
   const ext = cat.installed.find((x: any) => x.current.id === product);
   const codeEnabled = Boolean(ext?.enabled && ext.current.codePlugin);
@@ -690,7 +691,8 @@ function App() {
     install: '插件已安装',
     uninstall: '插件已卸载',
     rollback: '插件已回滚',
-    restoreBuiltin: '已恢复为随包内置版本',
+    rollbackToVersion: '已回滚至目标版本，账号与登录态已保留',
+    restoreBuiltin: '已回滚至随包基线版本，账号与登录态已保留',
     toggle: '插件状态已更新',
     power: '服务指令已发送',
     powerAll: '批量服务指令已发送',
@@ -707,6 +709,7 @@ function App() {
   const pluginLifecycleActions = new Set([
     'install',
     'rollback',
+    'rollbackToVersion',
     'uninstall',
     'restoreBuiltin',
     'toggle',
@@ -834,6 +837,29 @@ function App() {
       .catch((e: any) => {
         if (previewSeqRef.current !== seq) return;
         I({ error: e?.message || '拉取插件信息失败，请检查网络连接后重试', kind, spec: value });
+      });
+  }
+  function openVersionHistory(id: string) {
+    const reqSeq = ++versionSeqRef.current;
+    const foundName =
+      products.find((x: any) => x.id === id)?.name ||
+      cat.installed.find((x: any) => x.current?.id === id)?.current?.name ||
+      id;
+    E('');
+    I({ loading: true, id, name: foundName });
+    M('版本回滚');
+    api('pluginVersions', { id })
+      .then((res) => {
+        if (versionSeqRef.current !== reqSeq) return;
+        if (res) {
+          I(res);
+        } else {
+          I({ error: '未能读取到版本历史记录，请稍后重试', id, name: foundName });
+        }
+      })
+      .catch((e: any) => {
+        if (versionSeqRef.current !== reqSeq) return;
+        I({ error: e?.message || '读取版本历史失败', id, name: foundName });
       });
   }
   function install(kind = 0, s = '') {
@@ -1160,10 +1186,11 @@ function App() {
                   : pack.kind === 'tgz'
                     ? preview('tgz')
                     : install(pack.kind === 'npm' ? 1 : 0, pack.source),
+              versions: () => openVersionHistory(product),
               rollback: () =>
                 ext?.previous && confirm('回滚到 ' + ext.previous.version, 'rollback', { id: product }),
               restoreBuiltin: () =>
-                confirm('恢复为随包内置版本（保留当前账号与登录态）', 'restoreBuiltin', { id: product }),
+                confirm('回滚至随包基线版本（保留当前账号与登录态）', 'restoreBuiltin', { id: product }),
               uninstall: () => confirm('卸载扩展并清除回滚记录', 'uninstall', { id: product }),
               manageAuth: () => T(0),
               power: () =>
@@ -1594,6 +1621,7 @@ function App() {
         modal={modal}
         close={() => {
           previewSeqRef.current += 1;
+          versionSeqRef.current += 1;
           M('');
         }}
         spec={spec}
@@ -1631,6 +1659,7 @@ function App() {
         setPage={setPage}
         mutate={mutate}
         preview={preview}
+        openVersionHistory={openVersionHistory}
         copyText={copyText}
         runTestModel={() =>
           work(async () => {

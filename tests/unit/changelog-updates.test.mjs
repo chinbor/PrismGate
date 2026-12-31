@@ -36,7 +36,7 @@ const packagesMod = await loadTsModule('packages/gateway/src/packages.ts');
 const pluginsPageMod = await loadTsModule('desktop/src/pages/PluginsPage.tsx');
 
 const { compareSemver, extractChangelogRange, diffPermissions, fetchGitHubCompareSummary } = changelogMod;
-const { marketEntries, checkGitHubTopicUpdates, discover, preview, ids } = packagesMod;
+const { marketEntries, checkGitHubTopicUpdates, fetchPluginRemoteVersions, discover, preview, ids } = packagesMod;
 const { resolveDiscoverVersionDisplay, formatSyncTime } = pluginsPageMod;
 
 test('compareSemver 正确比较语义化版本与预发布号', () => {
@@ -748,4 +748,197 @@ test('旧社区 colab 记录在升级为官方内置插件后平滑接管且保�
   } finally {
     verifyDb.close();
   }
+});
+
+test('GitHub 仓库迁移规范解析：checkGitHubTopicUpdates / previewCore / 已验证迁移放行与恶意仓库拦截', async (t) => {
+  const oldSha = '1'.repeat(40);
+  const newSha = '2'.repeat(40);
+  const evilSha = 'e'.repeat(40);
+
+  // 1. checkGitHubTopicUpdates 识别迁移后的 canonicalRepo，返回 chinbor 规范地址与 transferredFrom
+  const updates = await checkGitHubTopicUpdates(
+    [
+      {
+        id: 'autodl',
+        current: {
+          kind: 'git',
+          source: `https://github.com/prismgate-dev/prismgate-plugin-autodl#${oldSha}`,
+          commit: oldSha,
+        },
+      },
+    ],
+    async (url) => {
+      const u = String(url);
+      if (u === 'https://api.github.com/repos/prismgate-dev/prismgate-plugin-autodl') {
+        return Response.json({
+          full_name: 'chinbor/prismgate-plugin-autodl',
+          default_branch: 'main',
+        });
+      }
+      if (u === 'https://api.github.com/repos/chinbor/prismgate-plugin-autodl/commits/main') {
+        return Response.json({ sha: newSha });
+      }
+      throw Error('unexpected url: ' + u);
+    },
+  );
+  assert.deepEqual(updates, [
+    {
+      id: 'autodl',
+      latestCommit: newSha,
+      compareUrl: `https://github.com/chinbor/prismgate-plugin-autodl/compare/${oldSha}...${newSha}`,
+      latestSpec: `https://github.com/chinbor/prismgate-plugin-autodl#${newSha}`,
+      transferredFrom: 'prismgate-dev/prismgate-plugin-autodl',
+    },
+  ]);
+
+  // 2. previewCore('git') 规范化 raw 地址与 source，已验证迁移放行并附带 repoTransferred，恶意仓库严格拦截
+  const makeGitFiles = (version) => ({
+    'package.json': JSON.stringify({
+      name: 'prismgate-plugin-autodl',
+      version,
+      files: ['README.md', 'prism-plugin.json', 'index.mjs'],
+      prismGate: { manifest: './prism-plugin.json' },
+    }),
+    'prism-plugin.json': JSON.stringify({
+      id: 'autodl-demo',
+      name: 'AutoDL Demo',
+      adapter: 'autodl-demo',
+      version,
+      protocolVersion: 1,
+      accountDriver: 'web',
+      capabilities: ['text'],
+      entry: 'index.mjs',
+    }),
+    'README.md': `# AutoDL Demo v${version}`,
+    'index.mjs': `export default () => ({ version: ${JSON.stringify(version)} });`,
+  });
+
+  const fetchedRawUrls = [];
+  t.mock.method(globalThis, 'fetch', async (url) => {
+    const u = String(url);
+    if (u === 'https://api.github.com/repos/prismgate-dev/prismgate-plugin-autodl') {
+      return Response.json({
+        full_name: 'chinbor/prismgate-plugin-autodl',
+        default_branch: 'main',
+      });
+    }
+    if (u === 'https://api.github.com/repos/chinbor/prismgate-plugin-autodl') {
+      return Response.json({
+        full_name: 'chinbor/prismgate-plugin-autodl',
+        default_branch: 'main',
+      });
+    }
+    if (
+      u === 'https://api.github.com/repos/chinbor/prismgate-plugin-autodl/commits/main' ||
+      u === `https://api.github.com/repos/chinbor/prismgate-plugin-autodl/commits/${newSha}`
+    ) {
+      return Response.json({ sha: newSha });
+    }
+    if (u === 'https://api.github.com/repos/evil-org/prismgate-plugin-autodl') {
+      return Response.json({
+        full_name: 'evil-org/prismgate-plugin-autodl',
+        default_branch: 'main',
+      });
+    }
+    if (u === 'https://api.github.com/repos/evil-org/prismgate-plugin-autodl/commits/main') {
+      return Response.json({ sha: evilSha });
+    }
+    if (u.startsWith('https://api.github.com/repos/') && u.includes('/compare/')) {
+      return Response.json({ commits: [] });
+    }
+    const rawNewPrefix = `https://raw.githubusercontent.com/chinbor/prismgate-plugin-autodl/${newSha}/`;
+    if (u.startsWith(rawNewPrefix)) {
+      fetchedRawUrls.push(u);
+      const name = u.slice(rawNewPrefix.length);
+      const map = makeGitFiles('1.2.0');
+      if (Object.hasOwn(map, name)) return new Response(map[name]);
+      return new Response('not found', { status: 404 });
+    }
+    const rawEvilPrefix = `https://raw.githubusercontent.com/evil-org/prismgate-plugin-autodl/${evilSha}/`;
+    if (u.startsWith(rawEvilPrefix)) {
+      const name = u.slice(rawEvilPrefix.length);
+      const map = makeGitFiles('9.9.9');
+      if (Object.hasOwn(map, name)) return new Response(map[name]);
+      return new Response('not found', { status: 404 });
+    }
+    throw Error('unexpected fetch: ' + u);
+  });
+
+  const beforeInstalled = {
+    id: 'autodl-demo',
+    kind: 'git',
+    packageName: 'prismgate-plugin-autodl',
+    version: '1.0.0',
+    commit: oldSha,
+    source: `https://github.com/prismgate-dev/prismgate-plugin-autodl#${oldSha}`,
+  };
+
+  // 使用旧地址拉取：应走 chinbor 规范仓拉取 raw 文件，且因 GitHub 官方确认迁移而放行
+  const transferred = await preview(
+    { kind: 'git', spec: 'https://github.com/prismgate-dev/prismgate-plugin-autodl' },
+    beforeInstalled,
+  );
+  assert.equal(transferred.source, 'https://github.com/chinbor/prismgate-plugin-autodl');
+  assert.equal(transferred.sourceConflict, undefined);
+  assert.deepEqual(transferred.repoTransferred, {
+    from: 'prismgate-dev/prismgate-plugin-autodl',
+    to: 'chinbor/prismgate-plugin-autodl',
+  });
+  assert.ok(fetchedRawUrls.some((u) => u.includes('raw.githubusercontent.com/chinbor/prismgate-plugin-autodl/')));
+
+  // 未经 GitHub 迁移确认的恶意第三方仓库：必须仍报 sourceConflict
+  const blocked = await preview(
+    { kind: 'git', spec: 'https://github.com/evil-org/prismgate-plugin-autodl' },
+    beforeInstalled,
+  );
+  assert.equal(blocked.repoTransferred, undefined);
+  assert.match(blocked.sourceConflict || '', /来源仓库变更/);
+});
+
+test('fetchPluginRemoteVersions 合并去重 tags 与 commits 并安全容错', async () => {
+  const sha1 = 'a'.repeat(40);
+  const sha2 = 'b'.repeat(40);
+  const sha3 = 'c'.repeat(40);
+
+  const versions = await fetchPluginRemoteVersions('https://github.com/prismgate-dev/prismgate-plugin-gemini', async (url) => {
+    const u = String(url);
+    if (u.endsWith('/tags?per_page=10')) {
+      return Response.json([
+        { name: 'v1.2.0', commit: { sha: sha1 } },
+        { name: 'v1.1.0', commit: { sha: sha2 } },
+      ]);
+    }
+    if (u.endsWith('/commits?per_page=10')) {
+      return Response.json([
+        { sha: sha1, commit: { message: 'release: v1.2.0\n\ndetails', author: { date: '2026-06-02T10:00:00Z' } } },
+        { sha: sha3, commit: { message: 'fix: hotfix', author: { date: '2026-06-01T10:00:00Z' } } },
+      ]);
+    }
+    throw Error('unexpected url: ' + u);
+  });
+
+  assert.equal(versions.length, 3);
+  assert.deepEqual(versions[0], {
+    ref: 'v1.2.0',
+    version: '1.2.0',
+    commit: sha1,
+    date: '2026-06-02T10:00:00Z',
+    message: 'release: v1.2.0',
+    spec: `https://github.com/prismgate-dev/prismgate-plugin-gemini#${sha1}`,
+    isTag: true,
+  });
+  assert.equal(versions[1].ref, 'v1.1.0');
+  assert.equal(versions[1].isTag, true);
+  assert.equal(versions[2].ref, sha3.slice(0, 7));
+  assert.equal(versions[2].isTag, false);
+  assert.equal(versions[2].message, 'fix: hotfix');
+
+  // 非 GitHub 地址或异常均安全返回 []
+  assert.deepEqual(await fetchPluginRemoteVersions('https://gitlab.com/a/b'), []);
+  assert.deepEqual(
+    await fetchPluginRemoteVersions('https://github.com/org/repo', async () => {
+      throw Error('offline');
+    }),
+    [],
+  );
 });

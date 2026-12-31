@@ -244,6 +244,13 @@ export function ConfirmInstallModal({
 
   const item = info.item;
   const sourceConflict = info?.sourceConflict || info?.item?.sourceConflict;
+  const transferred = info?.item?.repoTransferred || info?.repoTransferred;
+  const transferredNotice = transferred?.from && transferred?.to && (
+    <div className="my-2.5 rounded-panel border border-cyan/35 bg-cyan/10 px-3.5 py-2.5 text-xs text-ink leading-relaxed">
+      检测到原仓库已由 <span className="font-mono font-medium">{transferred.from}</span> 迁移至{' '}
+      <span className="font-mono font-medium">{transferred.to}</span>，本次更新将自动同步为新地址。
+    </div>
+  );
   const isSameVersion = isSamePluginVersion(info);
   const isUpgrade = Boolean(info.before && !isSameVersion);
   const isDowngrade = Boolean(
@@ -361,6 +368,7 @@ export function ConfirmInstallModal({
     return (
       <>
         {pluginHeader(true)}
+        {transferredNotice}
         <Notice>
           <strong className="text-ink">当前已是最新版本 v{item.version}，无需升级。</strong>
           {item.commit && (
@@ -403,15 +411,16 @@ export function ConfirmInstallModal({
             ? '本地压缩包'
             : '本地目录';
     const hasSha256 = Boolean(item.bundleSha256 || item.sha256);
-    const safetyHint = item.officialOverride
-      ? '更新将独立部署并保留随包内置版，随时可一键恢复内置版且不丢失账号'
-      : isDowngrade
-        ? '目标版本低于当前已装版本；降级将自动保留当前版本快照，随时可一键回滚且不丢失账号'
-        : '升级将自动保留上一版本快照，随时可一键回滚且不丢失账号';
+    const safetyHint = isDowngrade
+      ? '目标版本低于当前已装版本；回滚将自动保留当前版本快照，随时可切换其他版本且不丢失账号'
+      : item.officialOverride
+        ? '更新将独立部署并保留随包基线版本，随时可在「版本回滚」中切换且不丢失账号'
+        : '更新将自动保留上一版本快照，随时可在「版本回滚」中切换且不丢失账号';
 
     return (
       <>
         {pluginHeader(true)}
+        {transferredNotice}
         {unverifiedGitWarning}
         <div
           className={
@@ -568,7 +577,7 @@ export function ConfirmInstallModal({
             disabled={loading}
             onClick={() => mutate('install', { ticket: info.ticket })}
           >
-            {isDowngrade ? '确认降级' : '立即更新'}
+            {isDowngrade ? '立即回滚' : '立即更新'}
           </Button>
         </div>
       </>
@@ -579,6 +588,7 @@ export function ConfirmInstallModal({
   return (
     <>
       {pluginHeader(false)}
+      {transferredNotice}
       {unverifiedGitWarning}
       {item.codePlugin && (
         <Notice>

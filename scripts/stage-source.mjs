@@ -41,7 +41,7 @@ include(
 );
 include(
   'desktop/src/modals',
-  'AccountModals.tsx AppModals.tsx AppUpdateModal.tsx InstallPluginModal.tsx ModelTestModal.tsx QuickNavModal.tsx TaskDetailModal.tsx',
+  'AccountModals.tsx AppModals.tsx AppUpdateModal.tsx InstallPluginModal.tsx ModelTestModal.tsx QuickNavModal.tsx TaskDetailModal.tsx VersionHistoryModal.tsx',
 );
 include('packages/ui', 'package.json README.md');
 include('packages/ui/src', 'forms.tsx icons.ts index.ts layout.tsx overlay.tsx primitives.tsx theme.css theme.ts');

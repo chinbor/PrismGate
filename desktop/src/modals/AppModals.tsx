@@ -7,6 +7,7 @@ import { ConfirmInstallModal, InstallPluginModal, isSamePluginVersion } from './
 import { ModelTestModal } from './ModelTestModal.js';
 import { ConfirmActionModal, QuickNavModal } from './QuickNavModal.js';
 import { TaskDetailModal } from './TaskDetailModal.js';
+import { VersionHistoryModal } from './VersionHistoryModal.js';
 
 export type AppModalsProps = {
   modal: string;
@@ -42,6 +43,7 @@ export type AppModalsProps = {
   setPage: (p: number, prod?: string, detail?: boolean) => void;
   mutate: (action: string, args?: any) => void;
   preview: (source: string, spec: string) => void;
+  openVersionHistory?: (id: string) => void;
   copyText: (text: string, msg: string) => void;
   runTestModel: () => void;
 };
@@ -73,18 +75,39 @@ export function AppModals(props: AppModalsProps) {
               ? '已是最新版本'
               : info?.before
                 ? installIsDowngrade
-                  ? `降级 ${installItem.name}`
+                  ? `回滚 ${installItem.name}`
                   : `更新 ${installItem.name}`
                 : `安装 ${installItem.name}`
             : modal
-      : modal;
+      : modal === '版本回滚'
+        ? info?.name
+          ? `版本回滚 · ${info.name}`
+          : '版本回滚'
+        : modal;
   const modalSize =
-    modal === '任务与作品详情' || (modal === '确认安装' && !installIsSameVersion) ? 'lg' : 'default';
+    modal === '任务与作品详情' ||
+    modal === '版本回滚' ||
+    (modal === '确认安装' && !installIsSameVersion)
+      ? 'lg'
+      : 'default';
 
   const renderContent = () => {
     if (modal === '快速前往') return <QuickNavModal {...props} />;
     if (modal === '安装插件') return <InstallPluginModal {...props} />;
     if (modal === '确认安装') return <ConfirmInstallModal {...props} />;
+    if (modal === '版本回滚') {
+      return (
+        <VersionHistoryModal
+          info={info}
+          loading={loading}
+          close={close}
+          onRetry={(id) => props.openVersionHistory?.(id)}
+          onRollbackLocal={(args) => props.mutate('rollbackToVersion', args)}
+          onPreviewRemote={(source, spec) => props.preview(source, spec)}
+          onOpenUrl={props.onOpenUrl}
+        />
+      );
+    }
     if (ACCOUNT_MODAL_NAMES.has(modal)) return <AccountModals {...props} />;
     if (modal === '模型在线试运行') return <ModelTestModal {...props} />;
     if (modal === '任务与作品详情') return <TaskDetailModal {...props} />;

@@ -765,3 +765,238 @@ test('service 启动自动清理已晋升内置插件的旧社区 plugins 表记
   assert.equal(cat.overrides[0].current.version, '1.0.1');
   assert.equal(cat.products.find((p) => p.id === 'muse').version, '1.0.1');
 });
+
+test('官方插件多版本升级与「回滚到指定版本」全链路：v1.0.0(随包) → v1.0.1 → v1.0.2 → 指定回滚 v1.0.1 → 回滚随包基线 → 无损切回 v1.0.2', { timeout: 25000 }, async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'prism-official-rollback-'));
+  mkdirSync(home, { recursive: true });
+  const builtinGemini = builtinProducts.find((p) => p.id === 'gemini');
+  assert.ok(builtinGemini, '应存在内置 gemini 插件');
+
+  // 预先写入账号数据，验证全程 100% 保留
+  const seedDb = new DatabaseSync(join(home, 'gate.sqlite'));
+  try {
+    seedDb.exec('CREATE TABLE IF NOT EXISTS config(id TEXT PRIMARY KEY, value TEXT NOT NULL)');
+    seedDb.prepare('INSERT OR REPLACE INTO config VALUES(?, ?)').run(
+      'ext-accounts/gemini',
+      JSON.stringify([{ id: 'acc-gemini-1', label: 'Primary Gemini', enabled: true, cookie: 'secret-token' }]),
+    );
+  } finally {
+    seedDb.close();
+  }
+
+  const shaTag1 = '1'.repeat(40);
+  const shaTag2 = '2'.repeat(40);
+  const fetchMockHook = `
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = async (url, init) => {
+      const u = String(url);
+      if (u === 'https://api.github.com/repos/prismgate-dev/prismgate-plugin-gemini/tags?per_page=10') {
+        return Response.json([
+          { name: 'v1.0.2', commit: { sha: '${shaTag2}' } },
+          { name: 'v1.0.1', commit: { sha: '${shaTag1}' } },
+        ]);
+      }
+      if (u === 'https://api.github.com/repos/prismgate-dev/prismgate-plugin-gemini/commits?per_page=10') {
+        return Response.json([
+          { sha: '${shaTag2}', commit: { message: 'release: v1.0.2', author: { date: '2026-06-05T00:00:00Z' } } },
+          { sha: '${shaTag1}', commit: { message: 'release: v1.0.1', author: { date: '2026-06-01T00:00:00Z' } } },
+        ]);
+      }
+      return origFetch(url, init);
+    };
+  `;
+  const proc = fork(join(desktopDir, 'dist/service.cjs'), [], {
+    cwd: desktopDir,
+    execArgv: ['--import', 'data:text/javascript,' + encodeURIComponent(fetchMockHook)],
+    env: { ...process.env, NODE_ENV: 'production', PRISMGATE_API_PORT: '0', PRISMGATE_NEXT_HOME: home },
+  });
+  const exited = once(proc, 'exit');
+  t.after(async () => {
+    if (proc.exitCode === null && !proc.signalCode) proc.kill();
+    await exited;
+    rmSync(home, { recursive: true, force: true, maxRetries: 4 });
+  });
+
+  let runtime;
+  for (let i = 0; i < 200; i++) {
+    try {
+      runtime = JSON.parse(readFileSync(join(home, 'runtime.json'), 'utf8'));
+    } catch {}
+    if (runtime?.pid === proc.pid) break;
+    await wait(50);
+  }
+  assert.equal(runtime?.pid, proc.pid);
+
+  async function rpc(action, args = {}) {
+    const response = await fetch('http://127.0.0.1:' + runtime.port + '/rpc', {
+      method: 'POST',
+      headers: { authorization: 'Bearer ' + runtime.token, 'content-type': 'application/json' },
+      body: JSON.stringify({ action, args }),
+    });
+    const payload = await response.json();
+    if (payload.error) throw Error(payload.error);
+    return payload.data;
+  }
+
+  function assertAccountPreserved() {
+    const checkDb = new DatabaseSync(join(home, 'gate.sqlite'), { readOnly: true });
+    try {
+      const saved = JSON.parse(String(checkDb.prepare('SELECT value FROM config WHERE id=?').get('ext-accounts/gemini')?.value || '[]'));
+      assert.equal(saved.length, 1);
+      assert.equal(saved[0].id, 'acc-gemini-1');
+      assert.equal(saved[0].cookie, 'secret-token');
+    } finally {
+      checkDb.close();
+    }
+  }
+
+  // 1. 升级至 v1.0.1，再升级至 v1.0.2
+  const p101 = await rpc('preview', makeOfficialOverridePayload('gemini', '1.0.1', '@prismgate/plugin-gemini', { service: builtinGemini.service }));
+  await rpc('install', { ticket: p101.ticket });
+  const p102 = await rpc('preview', makeOfficialOverridePayload('gemini', '1.0.2', '@prismgate/plugin-gemini', { service: builtinGemini.service }));
+  await rpc('install', { ticket: p102.ticket });
+
+  // 2. 查询 pluginVersions：包含当前 v1.0.2、本地快照 v1.0.1、随包基线、远端版本
+  const vInfo1 = await rpc('pluginVersions', { id: 'gemini' });
+  assert.equal(vInfo1.isOfficial, true);
+  assert.equal(vInfo1.current.version, '1.0.2');
+  assert.equal(vInfo1.current.isBuiltin, false);
+  assert.equal(vInfo1.current.updated, true);
+  assert.ok(vInfo1.localVersions.some((v) => v.isBuiltin === true && v.version === builtinGemini.version && v.label === '随包基线'));
+  const snap101 = vInfo1.localVersions.find((v) => v.version === '1.0.1' && v.snapshotId);
+  assert.ok(snap101, '应包含 v1.0.1 本地快照');
+  assert.equal(vInfo1.remoteVersions.length, 2);
+  assert.equal(vInfo1.remoteVersions[0].version, '1.0.2');
+  assertAccountPreserved();
+
+  // 3. 指定回滚至 v1.0.1
+  await rpc('rollbackToVersion', { id: 'gemini', snapshotId: snap101.snapshotId });
+  const cat101 = await rpc('catalog');
+  assert.equal(cat101.products.find((p) => p.id === 'gemini').version, '1.0.1');
+  assert.equal(cat101.products.find((p) => p.id === 'gemini').officialOverride, true);
+  assertAccountPreserved();
+
+  // 4. 指定回滚至随包基线（toBuiltin: true），保留历史快照且 catalog 视图视为内置态
+  await rpc('rollbackToVersion', { id: 'gemini', toBuiltin: true });
+  const catBuiltin = await rpc('catalog');
+  const geminiBuiltinView = catBuiltin.products.find((p) => p.id === 'gemini');
+  assert.equal(geminiBuiltinView.version, builtinGemini.version);
+  assert.equal(geminiBuiltinView.officialOverride, undefined);
+  assert.equal(catBuiltin.overrides.length, 0);
+  assert.equal(existsSync(join(home, 'installed-plugins', 'gemini.history')), true);
+  assertAccountPreserved();
+
+  // 5. 从随包基线无损切回本地快照 v1.0.2
+  const vInfoBuiltin = await rpc('pluginVersions', { id: 'gemini', includeRemote: false });
+  assert.equal(vInfoBuiltin.current.isBuiltin, true);
+  assert.equal(vInfoBuiltin.current.updated, false);
+  const snap102 = vInfoBuiltin.localVersions.find((v) => v.version === '1.0.2' && v.snapshotId);
+  assert.ok(snap102, '回滚至随包基线后仍应保留 v1.0.2 本地快照');
+
+  await rpc('rollbackToVersion', { id: 'gemini', snapshotId: snap102.snapshotId });
+  const catRestored102 = await rpc('catalog');
+  assert.equal(catRestored102.products.find((p) => p.id === 'gemini').version, '1.0.2');
+  assert.equal(catRestored102.products.find((p) => p.id === 'gemini').officialOverride, true);
+  assertAccountPreserved();
+});
+
+test('社区插件多版本升级、按 snapshotId 回滚指定版本、卸载清理 .history 目录', { timeout: 25000 }, async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'prism-community-rollback-'));
+  const proc = spawn(process.execPath, [join(desktopDir, 'dist/service.cjs')], {
+    cwd: desktopDir,
+    windowsHide: true,
+    env: {
+      ...process.env,
+      NODE_ENV: 'production',
+      PRISMGATE_API_PORT: '0',
+      PRISMGATE_NEXT_HOME: home,
+    },
+  });
+  const exited = once(proc, 'exit');
+  t.after(async () => {
+    if (proc.exitCode === null && !proc.signalCode) proc.kill();
+    await exited;
+    rmSync(home, { recursive: true, force: true, maxRetries: 4 });
+  });
+
+  let runtime;
+  for (let i = 0; i < 200; i++) {
+    try {
+      runtime = JSON.parse(readFileSync(join(home, 'runtime.json'), 'utf8'));
+    } catch {}
+    if (runtime?.pid === proc.pid) break;
+    await wait(50);
+  }
+  assert.equal(runtime?.pid, proc.pid);
+
+  async function rpc(action, args = {}) {
+    const response = await fetch('http://127.0.0.1:' + runtime.port + '/rpc', {
+      method: 'POST',
+      headers: { authorization: 'Bearer ' + runtime.token, 'content-type': 'application/json' },
+      body: JSON.stringify({ action, args }),
+    });
+    const payload = await response.json();
+    if (payload.error) throw Error(payload.error);
+    return payload.data;
+  }
+
+  const makeCommunity = (version) => ({
+    kind: 'folder',
+    package: JSON.stringify({
+      name: 'demo-multi-ver',
+      version,
+      files: ['README.md', 'prism-plugin.json', 'index.mjs'],
+      prismGate: { manifest: './prism-plugin.json' },
+    }),
+    manifest: JSON.stringify({
+      id: 'demo-multi-ver',
+      name: 'Demo Multi Ver',
+      adapter: 'demo-multi-ver',
+      version,
+      protocolVersion: 1,
+      accountDriver: 'web',
+      capabilities: ['text'],
+      entry: 'index.mjs',
+    }),
+    bundleFiles: {
+      'README.md': `# Demo Multi Ver v${version}`,
+      'index.mjs': `export default ({ webProvider }) => webProvider({
+        id: 'demo-multi-ver',
+        webUrl: 'https://example.invalid',
+        execute: () => ({ status: 200, body: { text: ${JSON.stringify(version)} } }),
+        discoverModels: () => [{ id: 'model-${version}', category: 'text' }],
+      });`,
+    },
+  });
+
+  // 1. 依次安装 v1.0.0 → v1.1.0 → v1.2.0，并写入账号
+  for (const ver of ['1.0.0', '1.1.0', '1.2.0']) {
+    const p = await rpc('preview', makeCommunity(ver));
+    await rpc('install', { ticket: p.ticket });
+    if (ver === '1.0.0') {
+      await rpc('syncWebAccount', { product: 'demo-multi-ver', profileId: 'prof-1', label: 'Demo User' });
+    }
+  }
+  assert.equal((await rpc('models', { product: 'demo-multi-ver' }))[0].id, 'model-1.2.0');
+  assert.equal(existsSync(join(home, 'installed-plugins', 'demo-multi-ver.history')), true);
+
+  // 2. 查询 pluginVersions，应含 v1.0.0 和 v1.1.0 两个本地快照
+  const versions = await rpc('pluginVersions', { id: 'demo-multi-ver', includeRemote: false });
+  assert.equal(versions.isOfficial, false);
+  assert.equal(versions.current.version, '1.2.0');
+  const snap100 = versions.localVersions.find((v) => v.version === '1.0.0' && v.snapshotId);
+  const snap110 = versions.localVersions.find((v) => v.version === '1.1.0' && v.snapshotId);
+  assert.ok(snap100, '应包含 v1.0.0 快照');
+  assert.ok(snap110, '应包含 v1.1.0 快照');
+
+  // 3. 指定回滚至 v1.0.0，校验模型和账号保留
+  await rpc('rollbackToVersion', { id: 'demo-multi-ver', snapshotId: snap100.snapshotId });
+  assert.equal((await rpc('models', { product: 'demo-multi-ver' }))[0].id, 'model-1.0.0');
+  assert.equal((await rpc('accounts', { product: 'demo-multi-ver' })).length, 1);
+
+  // 4. 卸载社区插件后，.history 目录必须被彻底清理
+  await rpc('uninstall', { id: 'demo-multi-ver' });
+  assert.equal(existsSync(join(home, 'installed-plugins', 'demo-multi-ver')), false);
+  assert.equal(existsSync(join(home, 'installed-plugins', 'demo-multi-ver.prev')), false);
+  assert.equal(existsSync(join(home, 'installed-plugins', 'demo-multi-ver.history')), false);
+});

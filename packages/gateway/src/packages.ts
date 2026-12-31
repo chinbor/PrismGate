@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import { capabilities as allowedCapabilities, codeFiles, isCodeManifest, safeFile, readBundle, safeSvgDataUrl, safeIconDataUrl, validatePermissions, validatePrerequisites } from './code-bundle.js';
 import { diffPermissions, extractChangelogRange, fetchGitHubCompareSummary } from './changelog.js';
-import { samePluginSource } from './code-install.js';
+import { extractGitHubRepo, samePluginSource, SOURCE_CONFLICT_REPO_ERROR } from './code-install.js';
 import { isOfficialOverridePackage } from './plugin-registry.js';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
@@ -330,6 +330,7 @@ for (const id of ids) {
 type FetchOptions = {
   noCache?: boolean;
   headers?: Record<string, string>;
+  allowRedirect?: boolean;
 };
 
 async function get(url: string, max = 262144, options: FetchOptions = {}) {
@@ -343,7 +344,7 @@ async function get(url: string, max = 262144, options: FetchOptions = {}) {
     headers.pragma = 'no-cache';
   }
   const init: RequestInit = {
-    redirect: 'error',
+    redirect: options.allowRedirect ? 'follow' : 'error',
     signal: AbortSignal.timeout(15000),
     ...(Object.keys(headers).length ? { headers } : {}),
     ...(options.noCache ? { cache: 'no-store' as RequestCache } : {}),
@@ -417,7 +418,133 @@ export type GitHubTopicUpdate = {
   latestCommit: string;
   compareUrl: string;
   latestSpec: string;
+  transferredFrom?: string;
 };
+
+export type PluginRemoteVersion = {
+  ref: string;
+  version?: string;
+  commit: string;
+  date?: string;
+  message?: string;
+  spec: string;
+  isTag: boolean;
+};
+
+export async function fetchPluginRemoteVersions(
+  repoUrl: string,
+  fetchImpl: typeof fetch = globalThis.fetch,
+): Promise<PluginRemoteVersion[]> {
+  const repo = extractGitHubRepo(repoUrl);
+  if (!repo || !SAFE_REPO_FULLNAME_RE.test(repo)) return [];
+  const headers = {
+    accept: 'application/vnd.github+json',
+    'user-agent': 'PrismGate',
+    'cache-control': 'no-cache',
+    pragma: 'no-cache',
+  };
+  const fetchJson = async (url: string) => {
+    const res = await fetchImpl(url, {
+      signal: AbortSignal.timeout(5000),
+      headers,
+      cache: 'no-store',
+    });
+    if (!res.ok) return null;
+    return res.json();
+  };
+  try {
+    const [tagsRaw, commitsRaw] = await Promise.all([
+      fetchJson(`https://api.github.com/repos/${repo}/tags?per_page=10`).catch(() => null),
+      fetchJson(`https://api.github.com/repos/${repo}/commits?per_page=10`).catch(() => null),
+    ]);
+    const byCommit = new Map<string, PluginRemoteVersion>();
+    const order: string[] = [];
+
+    if (Array.isArray(tagsRaw)) {
+      for (const tag of tagsRaw) {
+        const name = typeof tag?.name === 'string' ? tag.name.trim() : '';
+        const sha = typeof tag?.commit?.sha === 'string' ? tag.commit.sha.trim() : '';
+        if (!name || !/^[a-f0-9]{40}$/.test(sha)) continue;
+        if (byCommit.has(sha)) continue;
+        const verMatch = name.match(/^v?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)$/);
+        byCommit.set(sha, {
+          ref: name,
+          ...(verMatch ? { version: verMatch[1] } : {}),
+          commit: sha,
+          spec: `https://github.com/${repo}#${sha}`,
+          isTag: true,
+        });
+        order.push(sha);
+      }
+    }
+
+    if (Array.isArray(commitsRaw)) {
+      for (const c of commitsRaw) {
+        const sha = typeof c?.sha === 'string' ? c.sha.trim() : '';
+        if (!/^[a-f0-9]{40}$/.test(sha)) continue;
+        const date = typeof c?.commit?.author?.date === 'string' ? c.commit.author.date : undefined;
+        const firstLine =
+          typeof c?.commit?.message === 'string'
+            ? c.commit.message.split(/\r?\n/, 1)[0].trim().slice(0, 120)
+            : undefined;
+        const existing = byCommit.get(sha);
+        if (existing) {
+          if (date && !existing.date) existing.date = date;
+          if (firstLine && !existing.message) existing.message = firstLine;
+        } else {
+          byCommit.set(sha, {
+            ref: sha.slice(0, 7),
+            commit: sha,
+            ...(date ? { date } : {}),
+            ...(firstLine ? { message: firstLine } : {}),
+            spec: `https://github.com/${repo}#${sha}`,
+            isTag: false,
+          });
+          order.push(sha);
+        }
+      }
+    }
+
+    return order.slice(0, 10).map((sha) => byCommit.get(sha)!);
+  } catch {
+    return [];
+  }
+}
+
+export async function verifyGitHubRepoTransfer(
+  before: any,
+  next: any,
+  fetchImpl: typeof fetch = globalThis.fetch,
+): Promise<{ from: string; to: string } | null> {
+  if (!before || !next || before.kind !== 'git' || next.kind !== 'git') return null;
+  const beforeRepo = extractGitHubRepo(before.source ?? before.spec);
+  const nextRepo = extractGitHubRepo(next.source ?? next.spec);
+  if (!beforeRepo || !nextRepo || beforeRepo === nextRepo) return null;
+  try {
+    const res = await fetchImpl(`https://api.github.com/repos/${beforeRepo}`, {
+      signal: AbortSignal.timeout(8000),
+      headers: {
+        accept: 'application/vnd.github+json',
+        'user-agent': 'PrismGate',
+        'cache-control': 'no-cache',
+        pragma: 'no-cache',
+      },
+      cache: 'no-store',
+    });
+    if (!res.ok) return null;
+    const meta: any = await res.json();
+    const resolvedFullName =
+      typeof meta?.full_name === 'string' && SAFE_REPO_FULLNAME_RE.test(meta.full_name.trim())
+        ? meta.full_name.trim()
+        : '';
+    if (resolvedFullName && resolvedFullName.toLowerCase() === nextRepo.toLowerCase()) {
+      return { from: beforeRepo, to: nextRepo };
+    }
+  } catch {
+    // 校验异常时严格保持拒绝，防止伪造迁移
+  }
+  return null;
+}
 
 export async function checkGitHubTopicUpdates(
   installedList: any[],
@@ -464,16 +591,22 @@ export async function checkGitHubTopicUpdates(
         const repoMeta: any = await fetchJson(`https://api.github.com/repos/${repo}`);
         const defaultBranch = typeof repoMeta?.default_branch === 'string' ? repoMeta.default_branch.trim() : '';
         if (!defaultBranch) return null;
+        const canonicalRepo =
+          typeof repoMeta?.full_name === 'string' && SAFE_REPO_FULLNAME_RE.test(repoMeta.full_name.trim())
+            ? repoMeta.full_name.trim()
+            : repo;
         const commitMeta: any = await fetchJson(
-          `https://api.github.com/repos/${repo}/commits/${encodeURIComponent(defaultBranch)}`,
+          `https://api.github.com/repos/${canonicalRepo}/commits/${encodeURIComponent(defaultBranch)}`,
         );
         const latestCommit = typeof commitMeta?.sha === 'string' ? commitMeta.sha.trim() : '';
         if (!/^[a-f0-9]{40}$/.test(latestCommit) || latestCommit === localCommit) return null;
+        const transferred = canonicalRepo.toLowerCase() !== repo.toLowerCase();
         return {
           id,
           latestCommit,
-          compareUrl: `https://github.com/${repo}/compare/${localCommit}...${latestCommit}`,
-          latestSpec: `https://github.com/${repo}#${latestCommit}`,
+          compareUrl: `https://github.com/${canonicalRepo}/compare/${localCommit}...${latestCommit}`,
+          latestSpec: `https://github.com/${canonicalRepo}#${latestCommit}`,
+          ...(transferred ? { transferredFrom: repo } : {}),
         };
       } catch {
         return null;
@@ -790,10 +923,16 @@ async function previewCore(a: any) {
     const repo = sub ? sub[1] : m![1];
     const subdir = sub ? sub[3] : '';
     const api = 'https://api.github.com/repos/' + repo;
-    const ref = (sub ? sub[2] : m![2]) || (await json(api, { noCache: true })).default_branch;
-    const commit = (await json(api + '/commits/' + encodeURIComponent(ref), { noCache: true })).sha;
+    const repoMeta = await json(api, { noCache: true, allowRedirect: true });
+    const canonicalRepo =
+      typeof repoMeta?.full_name === 'string' && SAFE_REPO_FULLNAME_RE.test(repoMeta.full_name.trim())
+        ? repoMeta.full_name.trim()
+        : repo;
+    const ref = (sub ? sub[2] : m![2]) || repoMeta?.default_branch;
+    const canonicalApi = 'https://api.github.com/repos/' + canonicalRepo;
+    const commit = (await json(canonicalApi + '/commits/' + encodeURIComponent(ref), { noCache: true, allowRedirect: true })).sha;
     check(/^[a-f0-9]{40}$/.test(commit) && (!/^[a-f0-9]{40}$/.test(ref) || commit === ref));
-    const base = 'https://raw.githubusercontent.com/' + repo + '/' + commit + '/' + (subdir ? subdir + '/' : '');
+    const base = 'https://raw.githubusercontent.com/' + canonicalRepo + '/' + commit + '/' + (subdir ? subdir + '/' : '');
     const [pkgBuf, manifestBuf, readmeBuf, changelogBuf, iconBuf] = await Promise.all([
       get(base + 'package.json', 262144, { noCache: true }),
       get(base + 'prism-plugin.json', 262144, { noCache: true }),
@@ -809,7 +948,7 @@ async function previewCore(a: any) {
         icon: iconBuf?.toString('utf8'),
       }, async name => (await get(base + name, 262144, { noCache: true })).toString());
     if (parsed.officialOverride) {
-      const normalizedRepo = repo.replace(/\.git$/i, '').toLowerCase();
+      const normalizedRepo = canonicalRepo.replace(/\.git$/i, '').toLowerCase();
       const isOfficialRepo =
         normalizedRepo === `prismgate-dev/prismgate-plugin-${parsed.id}` ||
         (normalizedRepo === 'prismgate-dev/prismgate' && subdir === `plugins/${parsed.id}`);
@@ -818,7 +957,7 @@ async function previewCore(a: any) {
     return {
       ...parsed,
       kind,
-      source: spec,
+      source: `https://github.com/${canonicalRepo}${subdir ? `/tree/${commit}/${subdir}` : ''}`,
       commit,
     };
   }
@@ -861,21 +1000,32 @@ export async function preview(a: any, before?: any) {
     before.kind !== undefined ||
     before.source !== undefined ||
     before.spec !== undefined;
+  let repoTransferred: { from: string; to: string } | undefined;
   if (hasSourceIdentity) {
     const sourceCheck = samePluginSource(before, item, {
       allowOfficialOverride: Boolean(item.officialOverride && isOfficialOverridePackage(item.packageName, item.id, ids)),
     });
     if (!sourceCheck.ok) {
-      return {
-        ...item,
-        sourceConflict: sourceCheck.reason,
-      };
+      if (sourceCheck.reason === SOURCE_CONFLICT_REPO_ERROR) {
+        const verified = await verifyGitHubRepoTransfer(before, item);
+        if (verified) {
+          repoTransferred = verified;
+        }
+      }
+      if (!repoTransferred) {
+        return {
+          ...item,
+          sourceConflict: sourceCheck.reason,
+        };
+      }
     }
   }
 
   const versionChanged = Boolean(before.version && item.version && before.version !== item.version);
   const commitChanged = Boolean(before.commit && item.commit && before.commit !== item.commit);
-  if (!versionChanged && !commitChanged) return item;
+  if (!versionChanged && !commitChanged) {
+    return repoTransferred ? { ...item, repoTransferred } : item;
+  }
 
   const changelogRange =
     typeof item.changelog === 'string' && item.changelog.trim()
@@ -891,6 +1041,7 @@ export async function preview(a: any, before?: any) {
 
   return {
     ...item,
+    ...(repoTransferred ? { repoTransferred } : {}),
     ...(changelogRange ? { changelogRange } : {}),
     permissionDiff,
     ...(compareCommits ? { compareCommits } : {}),
