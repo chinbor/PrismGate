@@ -9,7 +9,7 @@
 | Flow Music | 1.0.0 | music | 网页登录（原生协议） |
 | Gemini | 1.0.0 | text, image, speech | 网页登录（原生协议） |
 | Grok | 1.0.0 | text, image, video | 网页登录（原生协议） |
-| Muse | 1.0.0 | image, video, text | 网页登录（原生协议） |
+| Muse | 1.0.1 | image, video, text | 网页登录（原生协议） |
 | Vids | 1.0.0 | image, video, speech, music | 网页登录（原生协议） |
 
 ## 离线参考模型

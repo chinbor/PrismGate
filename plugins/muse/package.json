@@ -1,11 +1,12 @@
 {
   "name": "@prismgate/plugin-muse",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "license": "MIT",
   "private": true,
   "files": [
     "prism-plugin.json",
     "README.md",
+    "CHANGELOG.md",
     "icon.svg",
     "index.mjs"
   ],

@@ -114,10 +114,10 @@
     {
       "id": "muse",
       "name": "Muse",
-      "version": "1.0.0",
+      "version": "1.0.1",
       "packageName": "@prismgate/plugin-muse",
       "family": "Muse",
-      "summary": "使用 Muse 网页账号进行对话、图片生成（含 2.0）与两阶段异步视频创作。",
+      "summary": "使用 Muse 网页账号进行对话、生图（含 2.0）与两阶段异步视频创作，支持周用量同步与本地流式预览。",
       "capabilities": [
         "image",
         "video",
@@ -130,7 +130,8 @@
       "spec": "https://github.com/prismgate-dev/PrismGate/tree/main/plugins/muse",
       "repository": "https://github.com/prismgate-dev/PrismGate",
       "pluginDir": "plugins/muse",
-      "icon": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA0OCA0OCIgZmlsbD0ibm9uZSI+CiAgPHBhdGggZD0iTTUgMzRWMTRMMTkgMzAgMjggMTRWMzRNMzUgMTRWMzQiIHN0cm9rZT0iI2VlNjU1NSIgc3Ryb2tlLXdpZHRoPSI2IiBmaWxsPSJub25lIiBzdHJva2UtbGluZWNhcD0icm91bmQiIHN0cm9rZS1saW5lam9pbj0icm91bmQiLz4KPC9zdmc+"
+      "icon": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA0OCA0OCIgZmlsbD0ibm9uZSI+CiAgPHBhdGggZD0iTTUgMzRWMTRMMTkgMzAgMjggMTRWMzRNMzUgMTRWMzQiIHN0cm9rZT0iI2VlNjU1NSIgc3Ryb2tlLXdpZHRoPSI2IiBmaWxsPSJub25lIiBzdHJva2UtbGluZWNhcD0icm91bmQiIHN0cm9rZS1saW5lam9pbj0icm91bmQiLz4KPC9zdmc+",
+      "recentChangelog": "## [1.0.1] - 2026-12-31\n\n### 优化\n- 优化 Muse 插件使用说明（`README.md`），补充周用量面板刷新引导与免重发客户端热更新/恢复内置版说明。\n- 精简插件摘要文案，突出本地流式预览与周用量同步能力。\n\n## [1.0.0] - 2026-12-20\n\n### 新增\n- 初始随包内置版本：支持 Muse 隔离网页登录、对话、生图（含 2.0）与两阶段异步视频生成。"
     },
     {
       "id": "vids",

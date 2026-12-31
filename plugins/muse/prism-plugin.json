@@ -1,11 +1,11 @@
 {
   "id": "muse",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "protocolVersion": 1,
   "name": "Muse",
   "family": "Muse",
   "service": "muse2api",
-  "summary": "使用 Muse 网页账号进行对话、图片生成（含 2.0）与两阶段异步视频创作。",
+  "summary": "使用 Muse 网页账号进行对话、生图（含 2.0）与两阶段异步视频创作，支持周用量同步与本地流式预览。",
   "notices": [
     "查询用量需先在 Muse 网页中打开设置的用量面板并保持窗口打开，再回 PrismGate 刷新账号。",
     "仅读取当前可见的套餐和周用量；未打开用量面板时可能没有可核实的数据。"
