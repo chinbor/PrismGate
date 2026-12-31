@@ -1,27 +1,27 @@
-/* 主题 1：暗夜深色（默认） */
+/* Titanium Carbon + Signal Orange · 曜石暗夜（默认） */
 :root,
 :root[data-theme='dark'] {
   color-scheme: dark;
   --prism-font-sans: 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', system-ui, sans-serif;
   --prism-font-mono: 'Cascadia Code', Consolas, 'JetBrains Mono', monospace;
-  --prism-bg-base: #0b0c10;
-  --prism-bg-surface: #111318;
-  --prism-bg-raised: #171a22;
-  --prism-bg-hover: #1e222e;
-  --prism-border: rgba(255, 255, 255, 0.08);
+  --prism-bg-base: #09090b;
+  --prism-bg-surface: #111114;
+  --prism-bg-raised: #17171c;
+  --prism-bg-hover: #202027;
+  --prism-border: rgba(255, 255, 255, 0.075);
   --prism-border-strong: rgba(255, 255, 255, 0.14);
-  --prism-text: #eef0f6;
-  --prism-text-soft: #949cb0;
-  --prism-text-muted: #677085;
+  --prism-text: #f4f4f6;
+  --prism-text-soft: #a1a1aa;
+  --prism-text-muted: #71717a;
   --prism-text-on-accent: #ffffff;
-  --prism-accent: #7c8cff;
-  --prism-accent-bright: #9aa7ff;
-  --prism-accent-soft: rgba(124, 140, 255, 0.13);
-  --prism-info: #7dd3fc;
-  --prism-success: #3ecf8e;
-  --prism-warning: #f5a623;
-  --prism-danger: #f06565;
-  --prism-chart: #8576ff;
+  --prism-accent: #f05110;
+  --prism-accent-bright: #ff7a3d;
+  --prism-accent-soft: rgba(255, 85, 0, 0.13);
+  --prism-info: #38bdf8;
+  --prism-success: #34d399;
+  --prism-warning: #eab308;
+  --prism-danger: #f87171;
+  --prism-chart: #f97316;
   --prism-tint-subtle: rgba(255, 255, 255, 0.025);
   --prism-tint: rgba(255, 255, 255, 0.05);
   --prism-tint-hover: rgba(255, 255, 255, 0.08);
@@ -29,37 +29,37 @@
   --prism-backdrop: rgba(0, 0, 0, 0.65);
   --prism-radius-control: 7px;
   --prism-radius-panel: 11px;
-  scrollbar-color: rgba(255, 255, 255, 0.16) transparent;
+  scrollbar-color: rgba(196, 196, 204, 0.28) transparent;
   scrollbar-width: thin;
 }
 
-/* 主题 2：极简浅色 */
+/* Porcelain Aluminum + Burnt Signal Orange · 极简瓷白 */
 :root[data-theme='light'] {
   color-scheme: light;
-  --prism-bg-base: #eff2f7;
+  --prism-bg-base: #f6f7f9;
   --prism-bg-surface: #ffffff;
-  --prism-bg-raised: #f7f9fc;
-  --prism-bg-hover: #eaeff6;
-  --prism-border: rgba(15, 23, 42, 0.095);
-  --prism-border-strong: rgba(15, 23, 42, 0.17);
-  --prism-text: #0f172a;
-  --prism-text-soft: #475569;
-  --prism-text-muted: #5a6679;
+  --prism-bg-raised: #f0f2f5;
+  --prism-bg-hover: #e7eaf0;
+  --prism-border: rgba(15, 23, 42, 0.075);
+  --prism-border-strong: rgba(15, 23, 42, 0.15);
+  --prism-text: #111318;
+  --prism-text-soft: #525866;
+  --prism-text-muted: #868c98;
   --prism-text-on-accent: #ffffff;
-  --prism-accent: #4f5ef0;
-  --prism-accent-bright: #3d4be0;
-  --prism-accent-soft: rgba(79, 94, 240, 0.1);
-  --prism-info: #0369a1;
+  --prism-accent: #d9480f;
+  --prism-accent-bright: #c2410c;
+  --prism-accent-soft: rgba(217, 72, 15, 0.085);
+  --prism-info: #0284c7;
   --prism-success: #15803d;
-  --prism-warning: #b45309;
+  --prism-warning: #a16207;
   --prism-danger: #dc2626;
-  --prism-chart: #5b6cf0;
+  --prism-chart: #ea580c;
   --prism-tint-subtle: rgba(15, 23, 42, 0.028);
   --prism-tint: rgba(15, 23, 42, 0.052);
   --prism-tint-hover: rgba(15, 23, 42, 0.088);
   --prism-media-bg: rgba(15, 23, 42, 0.06);
   --prism-backdrop: rgba(15, 23, 42, 0.35);
-  scrollbar-color: rgba(15, 23, 42, 0.22) transparent;
+  scrollbar-color: rgba(82, 88, 102, 0.32) transparent;
   scrollbar-width: thin;
 }
 
@@ -106,7 +106,7 @@
   button:focus-visible,
   input:focus-visible,
   select:focus-visible {
-    @apply outline-2 outline-accent/80 -outline-offset-2;
+    @apply outline-2 outline-accent-bright -outline-offset-2;
   }
   svg,
   img {
@@ -135,7 +135,7 @@
 
 @layer components {
   .app {
-    @apply flex h-dvh bg-surface text-ink overflow-hidden;
+    @apply flex h-dvh bg-base text-ink overflow-hidden;
   }
   .fill {
     @apply flex-1 min-w-0 wrap-anywhere;
@@ -162,10 +162,10 @@
     @apply justify-between;
   }
   aside {
-    @apply flex flex-col shrink-0 w-44 lg:w-[214px] px-3 pb-3 overflow-y-auto bg-base border-r border-edge;
+    @apply flex flex-col shrink-0 w-44 lg:w-[224px] px-3 pb-3 overflow-y-auto bg-surface border-r border-edge;
   }
   .brand {
-    @apply min-h-[58px] shrink-0 px-2 gap-2 text-[16px] font-semibold tracking-tight text-ink;
+    @apply min-h-[46px] shrink-0 px-2 gap-2 text-[16px] font-semibold tracking-tight text-ink;
     font-family: 'Segoe UI', system-ui, sans-serif;
   }
   .caption,
@@ -182,30 +182,37 @@
     background-color: var(--prism-tint);
   }
   .menu {
-    @apply w-full min-h-[34px] my-0.5 px-2.5 gap-2.5 rounded-control text-soft text-left font-medium shrink-0 transition-colors duration-150 hover:text-ink;
+    @apply relative w-full min-h-[34px] my-0.5 px-3 gap-2.5 rounded-full text-soft text-left font-medium shrink-0 transition-colors duration-150 hover:text-ink;
   }
   .menu:hover {
     background-color: var(--prism-tint);
   }
-  .menu[aria-current='page'] {
-    @apply bg-picked text-ink;
-    box-shadow: inset 2px 0 0 var(--prism-accent);
+  .menu::before {
+    content: '';
+    @apply absolute left-1 h-3.5 w-[3px] rounded-full bg-accent-bright opacity-0 scale-y-50 transition duration-150;
   }
-  .menu[aria-current='page'] svg {
+  .menu:is(.active, [aria-current='page']) {
+    @apply bg-picked text-ink;
+  }
+  .menu:is(.active, [aria-current='page'])::before {
+    @apply opacity-100 scale-y-100;
+  }
+  .menu:is(.active, [aria-current='page']) svg {
     @apply text-accent-bright;
   }
   .local {
     @apply border-t border-edge mt-3 pt-3 px-2;
   }
   .main {
-    @apply flex flex-col flex-1 min-w-0 bg-surface;
+    @apply flex flex-col flex-1 min-w-0 bg-base;
   }
   header,
   footer {
     @apply px-gutter text-soft shrink-0;
   }
   header {
-    @apply h-[52px] border-b border-edge bg-surface/95;
+    @apply h-[46px] border-b border-edge bg-surface/80;
+    backdrop-filter: blur(14px);
   }
   footer {
     @apply h-8 border-t border-edge bg-base/80 text-[11px];
@@ -214,7 +221,10 @@
     @apply overflow-auto flex-1;
   }
   .heading {
-    @apply px-gutter pt-6 pb-4 flex-wrap gap-3;
+    @apply px-gutter pt-2.5 pb-1.5 flex-wrap gap-2;
+  }
+  .heading h1 {
+    @apply text-[18px] leading-6 font-semibold tracking-[-0.02em];
   }
   .toolbar {
     @apply px-gutter pb-3.5 flex-wrap gap-2;
@@ -228,26 +238,35 @@
     @apply min-h-8 rounded-control border border-edge text-xs transition-colors duration-150;
   }
   .btn {
-    @apply h-8 px-3 py-0 justify-center font-medium gap-1.5 leading-none whitespace-nowrap bg-raised text-ink hover:bg-hover hover:border-edge-strong;
+    @apply h-8 px-3 py-0 justify-center font-medium gap-1.5 leading-none whitespace-nowrap bg-raised text-ink enabled:hover:bg-hover enabled:hover:border-edge-strong transition duration-150 ease-out enabled:active:scale-[0.985];
   }
   :root[data-theme='light'] .btn:not(.primary):not(.danger):not(.ghost) {
     box-shadow: 0 1px 1px rgba(15, 23, 42, 0.04);
   }
   .btn.primary {
-    @apply text-on-accent border-transparent font-medium;
-    background: linear-gradient(180deg, #6d7eff 0%, #4f5ef0 100%);
-    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.22), 0 1px 2px rgba(15, 23, 42, 0.22);
+    @apply text-on-accent border-transparent bg-accent font-medium;
+    background-image: linear-gradient(rgba(0, 0, 0, 0.15), rgba(0, 0, 0, 0.21));
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.22),
+      0 1px 3px rgba(240, 81, 16, 0.34);
   }
-  .btn.primary:hover:not(:disabled) {
-    background: linear-gradient(180deg, #7c8cff 0%, #5b6cf0 100%);
+  :root[data-theme='light'] .btn.primary {
+    background-image: linear-gradient(rgba(0, 0, 0, 0.11), rgba(0, 0, 0, 0.17));
+  }
+  .btn.primary:focus-visible {
+    @apply outline-offset-2;
+  }
+  .btn.primary:enabled:hover {
+    @apply border-transparent;
+    background-color: color-mix(in srgb, var(--prism-accent), black 6%);
   }
   .btn.danger {
-    @apply text-critical bg-critical/[0.08] border-critical/25 hover:bg-critical/[0.16] hover:border-critical/40;
+    @apply text-critical bg-critical/[0.08] border-critical/25 enabled:hover:bg-critical/[0.16] enabled:hover:border-critical/40;
   }
   .btn.ghost {
     @apply bg-transparent border-transparent text-soft hover:text-ink;
   }
-  .btn.ghost:hover {
+  .btn.ghost:enabled:hover {
+    @apply border-transparent;
     background-color: var(--prism-tint);
   }
   .btn.sm {
@@ -283,14 +302,20 @@
     @apply block text-xs font-medium text-soft mb-1.5;
   }
   .tabs {
-    @apply flex mx-gutter gap-6 mb-4 border-b border-edge overflow-x-auto;
+    @apply flex mx-gutter gap-2 mb-3 border-b border-edge overflow-x-auto;
   }
   .tabs button {
-    @apply py-2.5 text-[13px] font-medium text-soft whitespace-nowrap transition-colors duration-150 hover:text-ink;
+    @apply relative px-2.5 py-2 rounded-t-control text-[13px] font-medium text-soft whitespace-nowrap transition-colors duration-150 hover:text-ink hover:bg-surface;
+  }
+  .tabs button::after {
+    content: '';
+    @apply absolute inset-x-1 bottom-0 h-0.5 rounded-full bg-accent-bright opacity-0 scale-x-50 transition duration-150;
   }
   .tabs button[aria-pressed='true'] {
     @apply text-ink;
-    box-shadow: inset 0 -2px 0 var(--prism-accent);
+  }
+  .tabs button[aria-pressed='true']::after {
+    @apply opacity-100 scale-x-100;
   }
   .group {
     @apply h-8 px-gutter border-y border-edge text-[11px] leading-none font-semibold tracking-wide text-soft tabular-nums;
@@ -303,7 +328,7 @@
     background-color: var(--prism-tint);
   }
   button.line:focus-visible {
-    @apply outline-2 outline-accent/80 -outline-offset-2;
+    @apply outline-2 outline-accent-bright -outline-offset-2;
   }
   .logo-box {
     @apply grid place-items-center size-9 rounded-lg border border-edge shrink-0;
@@ -335,6 +360,10 @@
     @apply text-soft border-edge;
     background-color: var(--prism-tint);
   }
+  :root[data-theme='light'] .status:is(.success, .warn, .danger, .neutral) {
+    background-color: color-mix(in srgb, currentColor 8%, var(--prism-bg-surface));
+    border-color: color-mix(in srgb, currentColor 14%, transparent);
+  }
   .dot {
     @apply block size-1.5 rounded-full bg-current shrink-0;
   }
@@ -347,12 +376,29 @@
   .avatar {
     @apply grid place-items-center size-8 rounded-full bg-picked border border-accent/25 text-xs font-semibold text-accent-bright shrink-0;
   }
-  .panel {
-    @apply p-4 bg-raised border border-edge rounded-panel mb-3.5 leading-6 wrap-anywhere;
+  .panel,
+  .stat-card,
+  .card-list {
+    @apply bg-surface border border-edge rounded-panel;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.045), 0 1px 2px rgba(0, 0, 0, 0.28);
   }
-  :root[data-theme='light'] .panel,
-  :root[data-theme='light'] .stat-card {
-    box-shadow: 0 1px 2px rgba(15, 23, 42, 0.035);
+  :root[data-theme='light'] :is(.panel, .stat-card, .card-list) {
+    box-shadow: 0 1px 2px rgba(15, 23, 42, 0.045), 0 4px 12px rgba(15, 23, 42, 0.025);
+  }
+  .panel {
+    @apply p-4 mb-3.5 leading-6 wrap-anywhere;
+  }
+  .card-list {
+    @apply overflow-hidden;
+  }
+  .card-list > .line {
+    @apply px-4 border-b-0;
+  }
+  .card-list > .line + .line {
+    @apply border-t border-edge;
+  }
+  .card-list > .line:hover {
+    background-color: var(--prism-tint-subtle);
   }
   .panel-title {
     @apply text-[13.5px] leading-5 font-semibold text-ink mb-1;
@@ -367,7 +413,7 @@
     @apply grid grid-cols-1 sm:grid-cols-3 gap-3 mb-3.5;
   }
   .stat-card {
-    @apply p-4 bg-raised border border-edge rounded-panel flex flex-col gap-1.5 min-w-0;
+    @apply px-4 py-3.5 flex flex-col gap-1 min-w-0;
   }
   .stat-card b {
     @apply text-[26px] leading-8 font-semibold tracking-tight tabular-nums text-ink;
@@ -390,7 +436,7 @@
   }
   .bar i {
     @apply block h-full rounded-full;
-    background: linear-gradient(90deg, #8576ff 0%, #6192ff 60%, #38bdf8 100%);
+    background: linear-gradient(90deg, var(--prism-chart), var(--prism-accent-bright));
   }
   .blank {
     @apply text-center py-14 px-gutter text-soft text-[13px];
@@ -403,13 +449,16 @@
     background-color: var(--prism-tint-subtle);
   }
   .theme-switch {
-    @apply inline-flex items-center h-8 p-0.5 rounded-control border border-edge bg-base gap-0.5;
+    @apply inline-flex items-center h-8 p-0.5 rounded-control border border-edge bg-raised gap-0.5;
   }
   .theme-switch button {
-    @apply inline-flex items-center h-full gap-1 px-2.5 rounded-[5px] text-[11px] leading-none font-medium text-soft transition-colors duration-150 hover:text-ink;
+    @apply inline-flex items-center h-full gap-1 px-2.5 rounded-[5px] text-[11px] leading-none font-medium text-soft transition duration-150 hover:text-ink hover:bg-surface/60 active:scale-[0.985];
   }
   .theme-switch button[aria-pressed='true'] {
-    @apply bg-raised text-ink shadow-xs;
+    @apply bg-surface text-ink shadow-sm ring-1 ring-edge;
+  }
+  .theme-switch button[aria-pressed='true'] svg {
+    @apply text-accent-bright;
   }
   .select-wrap {
     @apply relative w-full;
@@ -460,8 +509,12 @@
     @apply px-3 py-2.5 border-b border-edge text-ink align-middle;
   }
   .dialog {
-    @apply fixed inset-0 m-auto p-5 w-[min(460px,94vw)] max-h-[90dvh] overflow-auto bg-raised rounded-2xl shadow-2xl border border-edge-strong text-ink wrap-anywhere;
-    color: var(--prism-text);
+    @apply fixed inset-0 m-auto p-5 w-[min(460px,94vw)] max-h-[90dvh] overflow-auto bg-surface rounded-2xl border border-edge-strong text-ink wrap-anywhere;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.09),
+      0 8px 24px rgba(0, 0, 0, 0.32), 0 32px 88px rgba(0, 0, 0, 0.48);
+  }
+  :root[data-theme='light'] .dialog {
+    box-shadow: 0 4px 12px rgba(15, 23, 42, 0.08), 0 24px 64px rgba(15, 23, 42, 0.16);
   }
   .dialog.dialog-lg {
     @apply w-[min(760px,94vw)];
@@ -488,6 +541,21 @@
   }
   .dialog-footer {
     @apply flex items-center justify-end gap-2 mt-4 pt-3 border-t border-edge;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .btn,
+    .menu,
+    .menu::before,
+    .tabs button,
+    .tabs button::after,
+    .theme-switch button,
+    .line {
+      transition: none;
+    }
+    .btn:enabled:active,
+    .theme-switch button:active {
+      scale: none;
+    }
   }
   .toast {
     @apply fixed bottom-11 left-1/2 -translate-x-1/2 z-50 px-4 py-2 rounded-lg bg-hover border border-edge-strong text-ink text-xs font-medium shadow-xl pointer-events-none;

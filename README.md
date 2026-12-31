@@ -1,4 +1,10 @@
-# PrismGate
+<p align="center">
+  <img src="./assets/logo.png" width="96" height="96" style="border-radius: 22px" alt="PrismGate Logo" />
+</p>
+<h1 align="center">PrismGate</h1>
+<p align="center">
+  <img src="https://img.shields.io/badge/Microkernel-v3-f05110?style=flat&amp;labelColor=17171c" alt="Microkernel v3" />
+</p>
 
 本地多模态网关。Windows 客户端使用 Electron 和 React，独立 Node.js 后台提供本机 HTTP 接口、SQLite 任务记录和独立插件进程。关闭窗口会隐藏到托盘。
 
@@ -50,7 +56,13 @@ npm test --prefix my-provider
 npm pack ./my-provider
 ```
 
-使用 `npm run dev --prefix my-provider` 监听清单。插件体系采用「官方插件（8 个随包官方插件，支持从 `prismgate-dev/prismgate-plugin-<id>` 在线免发包热更新与恢复内置版）+ 社区插件（由 GitHub `topic:prismgate-plugin` 自动发现）」两层模型。市场预览从 npm、GitHub 和本地目录读取文件，不执行安装脚本。社区 webProvider 安装启用后可在独立 Node 进程中执行代码，具有本机文件和网络访问权限，请仅安装可信来源。独立 SDK 调试服务仅实现模型列表和非流式对话。完整的桌面接口由桌面后台提供。
+使用 `npm run dev --prefix my-provider` 监听清单。[Microkernel v3](docs/plugin-development.md) 将插件分为三类。
+
+- **内置功能**可在「插件 → 内置功能」逐项开关，也可通过工作区预设一次切换 8 项核心模块。
+- **官方插件**通过 `prismgate-dev/plugin-registry` 注册表分发。客户端验证 Ed25519 签名后可热更新，也可恢复内置版本。
+- **社区插件**通过 GitHub 搜索 [`topic:prismgate-plugin`](https://github.com/topics/prismgate-plugin) 自动发现。发布时给公开仓库添加 `prismgate-plugin` 主题即可。
+
+市场预览从 npm、GitHub 和本地目录读取文件，不执行安装脚本。社区 webProvider 安装启用后可在独立 Node 进程中执行代码，具有本机文件和网络访问权限，请仅安装可信来源。独立 SDK 调试服务仅实现模型列表和非流式对话。完整的桌面接口由桌面后台提供。
 
 - [插件开发指南](packages/plugin-sdk/README.md)
 - [架构和迁移范围](docs/architecture.md)

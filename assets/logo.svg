@@ -1,9 +1,262 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="512" height="512">
-  <path fill="#8576ff" d="M6 16 22 6V48.3L6 58Z"/>
-  <path fill="#bcb4ff" d="M6 16 22 6H58L42 16Z"/>
-  <path fill="#6192ff" d="M6 58 22 48H58L42 58Z"/>
-  <path fill="#66e6eb" d="M42 34 58 24V48L42 58Z"/>
-  <path fill="#bcb4ff" d="M29 34 45 24H58L42 34Z"/>
-  <path fill="#9b91ff" d="M29 34H42V40H29Z"/>
-  <path fill="#e3feff" d="M42 34 58 24 42 45Z"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <!-- 底座外超椭圆与内炭黑面板裁切 -->
+    <clipPath id="outer-squircle-clip">
+      <rect x="24" y="24" width="464" height="464" rx="112" ry="112" />
+    </clipPath>
+    <clipPath id="inner-plate-clip">
+      <rect x="33" y="33" width="446" height="446" rx="103" ry="103" />
+    </clipPath>
+
+    <!-- CNC 阳极氧化金属外倒角边框渐变 -->
+    <linearGradient id="bezel-metal" x1="24" y1="24" x2="488" y2="488" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#c6cad2" />
+      <stop offset="16%" stop-color="#9ca1aa" />
+      <stop offset="38%" stop-color="#484b52" />
+      <stop offset="68%" stop-color="#222428" />
+      <stop offset="88%" stop-color="#3a3d44" />
+      <stop offset="100%" stop-color="#5c6068" />
+    </linearGradient>
+
+    <!-- 顶部 2px 金属/玻璃内高光边线渐变 -->
+    <linearGradient id="bezel-top-rim" x1="256" y1="24" x2="256" y2="488" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.62" />
+      <stop offset="18%" stop-color="#e4e7ec" stop-opacity="0.22" />
+      <stop offset="62%" stop-color="#ffffff" stop-opacity="0.04" />
+      <stop offset="100%" stop-color="#ffffff" stop-opacity="0.14" />
+    </linearGradient>
+
+    <!-- 底座深炭黑阳极氧化面板渐变 -->
+    <linearGradient id="chassis-bg" x1="256" y1="33" x2="256" y2="479" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#2b2c30" />
+      <stop offset="44%" stop-color="#191a1d" />
+      <stop offset="100%" stop-color="#0d0e10" />
+    </linearGradient>
+
+    <!-- 面板顶部极克制的工业磨砂柔光 -->
+    <radialGradient id="chassis-sheen" cx="50%" cy="6%" r="68%">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.07" />
+      <stop offset="55%" stop-color="#ffffff" stop-opacity="0.015" />
+      <stop offset="100%" stop-color="#000000" stop-opacity="0" />
+    </radialGradient>
+
+    <!-- 左侧 3 条输入钛银导轨金属渐变（延伸至外框，末端承接微妙暖橙反光） -->
+    <linearGradient id="rail-metal-h" x1="24" y1="256" x2="252" y2="256" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#969aa2" />
+      <stop offset="6%" stop-color="#d8dbe1" />
+      <stop offset="28%" stop-color="#eceef2" />
+      <stop offset="64%" stop-color="#cfd2d9" />
+      <stop offset="86%" stop-color="#b4b8c0" />
+      <stop offset="100%" stop-color="#d19a78" />
+    </linearGradient>
+    <linearGradient id="rail-highlight-h" x1="24" y1="256" x2="252" y2="256" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#c4c8d0" />
+      <stop offset="8%" stop-color="#ffffff" />
+      <stop offset="74%" stop-color="#f0f2f5" />
+      <stop offset="100%" stop-color="#ffcba8" />
+    </linearGradient>
+
+    <!-- 右侧统一粗壮钛银输出主干渐变（贯通至外框，左侧接网关阴影 -> 右侧明亮纯钛白） -->
+    <linearGradient id="output-bus-main" x1="312" y1="256" x2="488" y2="256" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#52555d" />
+      <stop offset="16%" stop-color="#8c9099" />
+      <stop offset="48%" stop-color="#d2d5dc" />
+      <stop offset="86%" stop-color="#f2f4f7" />
+      <stop offset="94%" stop-color="#ffffff" />
+      <stop offset="100%" stop-color="#adb1ba" />
+    </linearGradient>
+    <linearGradient id="output-bus-bevel-v" x1="400" y1="240" x2="400" y2="272" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.46" />
+      <stop offset="18%" stop-color="#ffffff" stop-opacity="0.06" />
+      <stop offset="78%" stop-color="#000000" stop-opacity="0.05" />
+      <stop offset="100%" stop-color="#000000" stop-opacity="0.34" />
+    </linearGradient>
+
+    <!-- 3D 雕塑网关：一体成型圆角外挤出厚壁（从顶坡 -> 圆弧转角 -> 柱面侧面 -> 底坡无缝连续过渡） -->
+    <linearGradient id="gate-ext-unified" x1="256" y1="126" x2="296" y2="386" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#d8dce3" />
+      <stop offset="16%" stop-color="#bcc0c9" />
+      <stop offset="28%" stop-color="#9ea2ac" />
+      <stop offset="48%" stop-color="#7c8089" />
+      <stop offset="72%" stop-color="#575a62" />
+      <stop offset="86%" stop-color="#35373d" />
+      <stop offset="100%" stop-color="#1c1e22" />
+    </linearGradient>
+
+    <!-- 3D 雕塑网关：挤出壳体微妙顶坡与侧面的水平折光叠层 -->
+    <linearGradient id="gate-ext-sheen" x1="210" y1="126" x2="324" y2="180" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.22" />
+      <stop offset="55%" stop-color="#ffffff" stop-opacity="0.04" />
+      <stop offset="100%" stop-color="#000000" stop-opacity="0.16" />
+    </linearGradient>
+
+    <!-- 3D 雕塑网关：前立面拉丝钛银主面 -->
+    <linearGradient id="gate-front-face" x1="204" y1="126" x2="296" y2="386" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#f4f6f9" />
+      <stop offset="24%" stop-color="#daddE4" />
+      <stop offset="56%" stop-color="#b4b8c1" />
+      <stop offset="84%" stop-color="#8c9099" />
+      <stop offset="100%" stop-color="#767a83" />
+    </linearGradient>
+
+    <!-- 前立面精准亮银倒角边线 -->
+    <linearGradient id="gate-front-rim" x1="204" y1="126" x2="292" y2="386" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.96" />
+      <stop offset="35%" stop-color="#e5e7eb" stop-opacity="0.64" />
+      <stop offset="72%" stop-color="#9ca3af" stop-opacity="0.34" />
+      <stop offset="100%" stop-color="#ffffff" stop-opacity="0.22" />
+    </linearGradient>
+
+    <!-- 门洞内壁上/下/右反射切面 -->
+    <linearGradient id="cavity-wall-top" x1="224" y1="164" x2="262" y2="210" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#585b63" />
+      <stop offset="65%" stop-color="#2c2e33" />
+      <stop offset="100%" stop-color="#141518" />
+    </linearGradient>
+    <linearGradient id="cavity-wall-bot" x1="224" y1="348" x2="262" y2="302" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#8c909a" />
+      <stop offset="45%" stop-color="#5c5f68" />
+      <stop offset="100%" stop-color="#222429" />
+    </linearGradient>
+
+    <!-- 网关在炭黑底座上的深邃环境阴影 -->
+    <radialGradient id="gate-drop-shadow" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#000000" stop-opacity="0.82" />
+      <stop offset="64%" stop-color="#000000" stop-opacity="0.38" />
+      <stop offset="100%" stop-color="#000000" stop-opacity="0" />
+    </radialGradient>
+
+    <!-- 国际信号橙 #FF5500 核心多层纯平工业 LED 发光 -->
+    <radialGradient id="orange-ambient" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#ff5500" stop-opacity="0.60" />
+      <stop offset="30%" stop-color="#ff4800" stop-opacity="0.28" />
+      <stop offset="64%" stop-color="#ff3d00" stop-opacity="0.08" />
+      <stop offset="100%" stop-color="#ff3d00" stop-opacity="0" />
+    </radialGradient>
+    <radialGradient id="orange-halo" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#ff6e1a" stop-opacity="0.96" />
+      <stop offset="48%" stop-color="#ff5500" stop-opacity="0.52" />
+      <stop offset="84%" stop-color="#ff3b00" stop-opacity="0.10" />
+      <stop offset="100%" stop-color="#ff3b00" stop-opacity="0" />
+    </radialGradient>
+    <radialGradient id="orange-core-led" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#ff9947" />
+      <stop offset="38%" stop-color="#ff620a" />
+      <stop offset="82%" stop-color="#ff4800" />
+      <stop offset="100%" stop-color="#e03a00" />
+    </radialGradient>
+
+    <!-- 输入轨尖端与下内壁承接的柔和暖橙漫反射 -->
+    <radialGradient id="orange-rail-bounce" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#ff6214" stop-opacity="0.44" />
+      <stop offset="54%" stop-color="#ff5500" stop-opacity="0.12" />
+      <stop offset="100%" stop-color="#ff5500" stop-opacity="0" />
+    </radialGradient>
+  </defs>
+
+  <!-- 1. CNC 阳极氧化金属超椭圆外框底座 -->
+  <g clip-path="url(#outer-squircle-clip)">
+    <!-- 外金属倒角壳体 -->
+    <rect x="24" y="24" width="464" height="464" fill="url(#bezel-metal)" />
+    <!-- 内炭黑阳极氧化面板 -->
+    <rect x="33" y="33" width="446" height="446" rx="103" ry="103" fill="url(#chassis-bg)" />
+    <!-- 面板顶部极细腻工业反光 -->
+    <rect x="33" y="33" width="446" height="240" rx="103" ry="103" fill="url(#chassis-sheen)" />
+    <!-- 内外倒角交界极细暗槽 -->
+    <rect x="33" y="33" width="446" height="446" rx="103" ry="103" fill="none" stroke="#08090b" stroke-width="2" />
+
+    <!-- 2. 面板内部阴刻铣槽与网关主体（裁切在内面板内，导轨实心本体在下方贯通至外框） -->
+    <g clip-path="url(#inner-plate-clip)">
+      <!-- 2A. 右侧统一输出主干道的阴刻铣槽 -->
+      <rect x="308" y="231" width="180" height="50" fill="#090a0c" />
+      <line x1="312" y1="281.5" x2="482" y2="281.5" stroke="#ffffff" stroke-opacity="0.13" stroke-width="1.2" />
+      <line x1="312" y1="230.5" x2="482" y2="230.5" stroke="#000000" stroke-opacity="0.7" stroke-width="1.4" />
+
+      <!-- 2B. 左侧 3 条多模态输入导轨的阴刻铣槽（更早优雅折弯，与上下翼板留出完美均等间隙） -->
+      <g fill="none" stroke-linecap="butt" stroke-linejoin="round">
+        <!-- 凹槽下缘极细顶光反光线 -->
+        <path d="M 24 202.5 L 134 202.5 Q 148 202.5, 160 210.5 L 196 238.5 Q 204 244.5, 214 244.5 L 252 244.5" stroke="#ffffff" stroke-opacity="0.12" stroke-width="1.4" />
+        <path d="M 24 268.5 L 240 268.5" stroke="#ffffff" stroke-opacity="0.12" stroke-width="1.4" />
+        <path d="M 24 334.5 L 134 334.5 Q 148 334.5, 160 326.5 L 196 298.5 Q 204 292.5, 214 292.5 L 252 292.5" stroke="#ffffff" stroke-opacity="0.12" stroke-width="1.4" />
+
+        <!-- 深黑 CNC 凹槽 -->
+        <path d="M 24 190 L 134 190 Q 148 190, 160 198 L 196 226 Q 204 232, 214 232 L 252 232" stroke="#090a0c" stroke-width="24" />
+        <path d="M 24 256 L 240 256" stroke="#090a0c" stroke-width="24" />
+        <path d="M 24 322 L 134 322 Q 148 322, 160 314 L 196 286 Q 204 280, 214 280 L 252 280" stroke="#090a0c" stroke-width="24" />
+      </g>
+
+      <!-- 2C. 中央 3D 网关的深黑底座阴刻凹窝与投影 -->
+      <ellipse cx="268" cy="264" rx="88" ry="144" fill="url(#gate-drop-shadow)" />
+      <path d="M 200 120 Q 194 120, 194 128 L 194 384 Q 194 392, 202 392 L 244 392 Q 252 392, 259 388 L 324 348 Q 332 343, 332 333 L 332 179 Q 332 169, 324 164 L 259 124 Q 252 120, 244 120 Z" fill="#08090b" stroke="#ffffff" stroke-opacity="0.09" stroke-width="1.4" />
+    </g>
+
+    <!-- 3. 右侧粗壮统一输出主干道（32px 宽，顺滑贯通至最外层 CNC 金属边框） -->
+    <g>
+      <rect x="310" y="240" width="178" height="32" fill="url(#output-bus-main)" />
+      <rect x="310" y="240" width="178" height="32" fill="url(#output-bus-bevel-v)" />
+      <!-- 上沿亮白 CNC 倒角线 -->
+      <line x1="312" y1="240.8" x2="488" y2="240.8" stroke="#ffffff" stroke-opacity="0.76" stroke-width="1.4" />
+      <!-- 下沿深灰暗边 -->
+      <line x1="312" y1="271.2" x2="488" y2="271.2" stroke="#18191c" stroke-opacity="0.65" stroke-width="1.4" />
+      <!-- 与外边框交界处的微妙折光垂直棱线 -->
+      <line x1="479" y1="240" x2="479" y2="272" stroke="#000000" stroke-opacity="0.22" stroke-width="1.2" />
+    </g>
+
+    <!-- 4. 3D 雕塑网关后腔体 + 左侧 3 条贯通外框的多模态输入导轨 + 国际橙核心 + 立体外壳 -->
+    <g>
+      <!-- 门洞深黑内腔 -->
+      <path d="M 206 164 L 284 196 L 284 316 L 206 348 Z" fill="#08090b" />
+
+      <!-- 门洞内部上下斜壁（金属厚壁内倒角） -->
+      <polygon points="208,162 254,190 254,210 208,210" fill="url(#cavity-wall-top)" />
+      <polygon points="208,350 254,322 254,302 208,302" fill="url(#cavity-wall-bot)" />
+
+      <!-- 左侧 3 条多模态钛银输入导轨（顺滑贯通外边框 -> 优雅收束 -> 直指网关聚合核心） -->
+      <g fill="none" stroke-linecap="butt" stroke-linejoin="round">
+        <!-- 导轨暗底斜边 -->
+        <path d="M 24 192 L 134 192 Q 148 192, 160 200 L 196 228 Q 204 234, 214 234 L 252 234" stroke="#34373e" stroke-width="14" />
+        <path d="M 24 258 L 238 258" stroke="#34373e" stroke-width="14" />
+        <path d="M 24 324 L 134 324 Q 148 324, 160 316 L 196 288 Q 204 282, 214 282 L 252 282" stroke="#34373e" stroke-width="14" />
+
+        <!-- 导轨拉丝钛银主体 -->
+        <path d="M 24 190 L 134 190 Q 148 190, 160 198 L 196 226 Q 204 232, 214 232 L 252 232" stroke="url(#rail-metal-h)" stroke-width="12.5" />
+        <path d="M 24 256 L 238 256" stroke="url(#rail-metal-h)" stroke-width="12.5" />
+        <path d="M 24 322 L 134 322 Q 148 322, 160 314 L 196 286 Q 204 280, 214 280 L 252 280" stroke="url(#rail-metal-h)" stroke-width="12.5" />
+
+        <!-- 导轨顶面高光脊线 -->
+        <path d="M 24 187.4 L 134 187.4 Q 148 187.4, 160 195.4 L 196 223.4 Q 204 229.4, 214 229.4 L 252 229.4" stroke="url(#rail-highlight-h)" stroke-width="4" />
+        <path d="M 24 253.4 L 238 253.4" stroke="url(#rail-highlight-h)" stroke-width="4" />
+        <path d="M 24 319.4 L 134 319.4 Q 148 319.4, 160 311.4 L 196 283.4 Q 204 277.4, 214 277.4 L 252 277.4" stroke="url(#rail-highlight-h)" stroke-width="4" />
+      </g>
+
+      <!-- 导轨与左外框倒角交界处的微妙折光棱线 -->
+      <line x1="33" y1="183.5" x2="33" y2="196.5" stroke="#000000" stroke-opacity="0.24" stroke-width="1.2" />
+      <line x1="33" y1="249.5" x2="33" y2="262.5" stroke="#000000" stroke-opacity="0.24" stroke-width="1.2" />
+      <line x1="33" y1="315.5" x2="33" y2="328.5" stroke="#000000" stroke-opacity="0.24" stroke-width="1.2" />
+
+      <!-- 输入轨尖端的微妙暖橙漫反射 -->
+      <circle cx="242" cy="256" r="44" fill="url(#orange-rail-bounce)" />
+
+      <!-- 5. 国际信号橙 #FF5500 核心聚合指示灯（纯平工业 LED 质感） -->
+      <g>
+        <circle cx="257" cy="256" r="46" fill="url(#orange-ambient)" />
+        <circle cx="257" cy="256" r="20" fill="url(#orange-halo)" />
+        <circle cx="257" cy="256" r="9.2" fill="url(#orange-core-led)" />
+      </g>
+
+      <!-- 6. 3D 雕塑网关：一体成型无缝圆角外挤出厚壁（消除生硬拼接折线） -->
+      <path d="M 212 128 L 240 128 Q 248 128, 255 132 L 315 167 Q 324 172, 324 183 L 324 329 Q 324 340, 315 345 L 255 380 Q 248 384, 240 384 L 212 384 L 284 344 Q 292 339, 292 329 L 292 183 Q 292 173, 284 168 Z" fill="url(#gate-ext-unified)" />
+      <path d="M 212 128 L 240 128 Q 248 128, 255 132 L 315 167 Q 324 172, 324 183 L 324 329 Q 324 340, 315 345 L 255 380 Q 248 384, 240 384 L 212 384 L 284 344 Q 292 339, 292 329 L 292 183 Q 292 173, 284 168 Z" fill="url(#gate-ext-sheen)" />
+
+      <!-- 7. 3D 雕塑网关前立面（CNC 铣削 C/D 形拉丝钛银门框，上下翼收口干净不擦轨） -->
+      <path d="M 204 134 Q 204 128, 211 128 L 217 128 Q 223 128, 229 131.5 L 286 165 Q 293 169, 293 178 L 293 334 Q 293 343, 286 347 L 229 380.5 Q 223 384, 217 384 L 211 384 Q 204 384, 204 378 L 204 307 Q 204 301, 210 301 L 224 301 Q 228 301, 228 305 L 228 338 Q 228 344, 234 341 L 269 321 Q 274 318, 274 312 L 274 200 Q 274 194, 269 191 L 234 171 Q 228 168, 228 174 L 228 207 Q 228 211, 224 211 L 210 211 Q 204 211, 204 205 Z" fill="url(#gate-front-face)" />
+
+      <!-- 前立面精准亮银倒角高光边 -->
+      <path d="M 204 134 Q 204 128, 211 128 L 217 128 Q 223 128, 229 131.5 L 286 165 Q 293 169, 293 178 L 293 334 Q 293 343, 286 347 L 229 380.5 Q 223 384, 217 384 L 211 384 Q 204 384, 204 378 L 204 307 Q 204 301, 210 301 L 224 301 Q 228 301, 228 305 L 228 338 Q 228 344, 234 341 L 269 321 Q 274 318, 274 312 L 274 200 Q 274 194, 269 191 L 234 171 Q 228 168, 228 174 L 228 207 Q 228 211, 224 211 L 210 211 Q 204 211, 204 205 Z" fill="none" stroke="url(#gate-front-rim)" stroke-width="2" stroke-linejoin="round" />
+    </g>
+  </g>
+
+  <!-- 8. 顶部 2px 金属内高光边线 + 1px 外轮廓压边（深浅背景全兼容） -->
+  <rect x="25" y="25" width="462" height="462" rx="111" ry="111" fill="none" stroke="url(#bezel-top-rim)" stroke-width="2" />
+  <rect x="24" y="24" width="464" height="464" rx="112" ry="112" fill="none" stroke="#000000" stroke-opacity="0.48" stroke-width="1" />
 </svg>

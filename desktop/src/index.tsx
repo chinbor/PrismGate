@@ -240,6 +240,10 @@ function App() {
     [appUpdate, setAppUpdate] = useState<AppUpdateInfo | null>(null),
     [appUpdateOpen, setAppUpdateOpen] = useState(false),
     [appUpdateChecking, setAppUpdateChecking] = useState(false),
+    [settingsSectionReq, setSettingsSectionReq] = useState<{
+      section: 'general' | 'runtime' | 'cache' | 'diag';
+      seq: number;
+    } | null>(null),
     [seq, refresh] = useState(0);
   const previewSeqRef = useRef(0);
   const versionSeqRef = useRef(0);
@@ -1075,6 +1079,11 @@ function App() {
             jobs={jobs}
             onManageKeys={() => setPage(5)}
             onManageRoutes={() => setPage(2)}
+            onBrowseOfficial={() => {
+              setPage(1);
+              setPluginsTab('official');
+              ensureMarketSynced('official');
+            }}
             onCopyEndpoint={() => copyText(endpointUrl, '接口地址已复制')}
           />
         );
@@ -1116,6 +1125,10 @@ function App() {
             renderLogo={(item, boxed = true) => logo(item, boxed)}
             onOpenPlugin={(id) => setPage(1, id, true)}
             onOpenInstall={() => install()}
+            onOpenPageKey={(pageKey) => {
+              const targetIdx = pageKeys.indexOf(pageKey as (typeof pageKeys)[number]);
+              if (targetIdx >= 0) setPage(targetIdx);
+            }}
             onPowerAll={(op) =>
               confirm(
                 op === 'start' ? '启动所有未运行的内置产品网关' : '停止所有运行中的产品网关（可能中断进行中任务）',
@@ -1408,6 +1421,7 @@ function App() {
             cacheStats={cacheStats}
             cacheBusy={cacheBusy}
             showStorageSection={workbench.isCoreEnabled('core.storage')}
+            sectionRequest={settingsSectionReq}
             appUpdate={appUpdate}
             appUpdateChecking={appUpdateChecking}
             onCheckAppUpdate={() => void checkAppUpdate(true)}
@@ -1534,9 +1548,15 @@ function App() {
   return (
     <section className="app">
       <aside>
-        <Button variant="brand" onClick={() => setPage(workbench.isPageEnabled(pages[0][0]) ? 0 : 1)}>
-          <img width="28" height="28" src="logo.svg" alt="PrismGate" />
-          <span>PrismGate</span>
+        <Button
+          variant="brand"
+          className="group/brand w-full justify-start"
+          onClick={() => setPage(workbench.isPageEnabled(pages[0][0]) ? 0 : 1)}
+        >
+          <span className="inline-flex size-8 items-center justify-center rounded-[9px] bg-raised/90 border border-edge-strong/60 shadow-xs overflow-hidden shrink-0 transition-transform duration-150 group-hover/brand:scale-[1.03]">
+            <img width="24" height="24" src="logo.svg" alt="PrismGate" className="size-6 object-contain" />
+          </span>
+          <span className="font-semibold tracking-tight text-[15.5px] text-ink truncate">PrismGate</span>
         </Button>
         {(() => {
           const workspaceIndices = [0, 1, 2, 3].filter((i) => workbench.isPageEnabled(pages[i][0]));
@@ -1589,13 +1609,41 @@ function App() {
             </>
           );
         })()}
-        <div className="local r split">
-          <Badge good={online} value={online ? '网关在线' : '网关离线'} />
-          {online && (
-            <span className="font-mono text-[11px] text-muted">
-              {runningCount}/{totalActivePlugins}
-            </span>
-          )}
+        <div className="local !border-t-0 !px-0 !pt-2 mt-2">
+          <button
+            type="button"
+            onClick={() => {
+              setSettingsSectionReq((prev) => ({ section: 'diag', seq: (prev?.seq ?? 0) + 1 }));
+              setPage(6);
+            }}
+            title="点击查看服务诊断与日志"
+            className="w-full text-left rounded-[var(--prism-radius-panel)] border border-edge bg-surface/85 hover:bg-raised hover:border-edge-strong px-2.5 py-2 transition-colors duration-150 shadow-xs cursor-pointer group/pulse"
+          >
+            <div className="flex items-center justify-between gap-1.5 min-w-0">
+              <span className="inline-flex items-center gap-1.5 min-w-0">
+                <span
+                  aria-hidden="true"
+                  className={
+                    'size-2 rounded-full shrink-0 ' +
+                    (online
+                      ? 'bg-positive animate-pulse shadow-[0_0_8px_var(--prism-success)]'
+                      : 'bg-critical')
+                  }
+                />
+                <span className="text-[11.5px] font-semibold text-ink truncate">
+                  {online ? '网关在线' : '网关离线'}
+                </span>
+              </span>
+              <span className="text-[10px] text-muted group-hover/pulse:text-accent-bright transition-colors shrink-0">
+                诊断 ↗
+              </span>
+            </div>
+            <div className="mt-1 text-[10.5px] leading-4 text-muted font-mono tabular-nums truncate">
+              {online
+                ? `${runningCount}/${totalActivePlugins} 服务 · ${totalReadyAccounts} 可用账号`
+                : '等待后台服务连接'}
+            </div>
+          </button>
         </div>
       </aside>
       <div className="main">
@@ -1654,18 +1702,20 @@ function App() {
           {workbench.isCoreEnabled('core.themes') && (
             <ThemeToggle compact value={resolveTheme(themeMode)} onChange={changeTheme} />
           )}
-          <Button
-            variant="ghost"
-            size="sm"
+          <button
+            type="button"
             onClick={() => {
               Q('');
               M('快速前往');
             }}
+            className="inline-flex items-center justify-between gap-2.5 h-8 px-3 rounded-full border border-edge-strong/75 bg-base/85 hover:bg-raised hover:border-edge-strong text-xs text-muted hover:text-ink transition-colors duration-150 shrink-0 min-w-[144px] sm:min-w-[196px] cursor-pointer"
           >
-            <Icon i={6} size={14} />
-            <span>快速前往</span>
-            <kbd className="kbd">Ctrl K</kbd>
-          </Button>
+            <span className="inline-flex items-center gap-1.5 min-w-0">
+              <Icon i={6} size={13} />
+              <span className="truncate">快速前往</span>
+            </span>
+            <kbd className="kbd shrink-0">Ctrl K</kbd>
+          </button>
         </header>
         <div className="scroll" key={activePanel ? `panel:${activePanel.id}` : page + product + details}>
           <PageHeader>
@@ -1688,7 +1738,7 @@ function App() {
               </div>
             </div>
             {!activePanel && mode === 'plugins' && (
-              <>
+              <div className="flex items-center flex-wrap gap-2 shrink-0">
                 <Button
                   variant="ghost"
                   size="sm"
@@ -1707,32 +1757,51 @@ function App() {
                   <Icon i={5} size={14} />
                   安装插件
                 </Button>
-              </>
+              </div>
             )}
-            {!activePanel && details && (!ext || codeEnabled) && p && p.accountDriver !== 'none' && state(p) && (
-              <Button
-                variant={state(p)?.running ? 'default' : 'primary'}
-                onClick={() =>
-                  confirm(state(p)?.running ? '停止服务可能中断任务' : '启动服务', 'power', {
-                    product: p.id,
-                    op: state(p)?.running ? 'stop' : 'start',
-                  })
-                }
-              >
-                {state(p)?.running ? '停止服务' : '启动服务'}
-              </Button>
-            )}
-            {!activePanel && mode === 'accounts' && isHttpExt && (
-              <Button variant={canWebLogin ? 'default' : 'primary'} disabled={!online || (ext && !ext.enabled)} onClick={() => login()}>
-                添加 API Key
-              </Button>
-            )}
-            {!activePanel && mode === 'accounts' && canWebLogin && (
-              <Button variant="primary" loading={busyKey === 'quickLogin'} disabled={!online || loading} onClick={() => work(async () => {
-                showToast('请在独立窗口完成登录，账号同步成功后窗口会自动关闭');
-                await api('quickAddProfile', { product: target.id });
-                refresh(n => n + 1);
-              }, 'quickLogin')}>一键网页登录</Button>
+            {!activePanel && details && (
+              <div className="flex items-center flex-wrap gap-2 shrink-0">
+                {(!ext || codeEnabled) && p && p.accountDriver !== 'none' && state(p) && (
+                  <Button
+                    size="sm"
+                    variant={state(p)?.running ? 'ghost' : 'default'}
+                    className={state(p)?.running ? 'border border-edge text-soft hover:text-ink' : undefined}
+                    onClick={() =>
+                      confirm(state(p)?.running ? '停止服务可能中断任务' : '启动服务', 'power', {
+                        product: p.id,
+                        op: state(p)?.running ? 'stop' : 'start',
+                      })
+                    }
+                  >
+                    {state(p)?.running ? '停止服务' : '启动服务'}
+                  </Button>
+                )}
+                {mode === 'accounts' && isHttpExt && (
+                  <Button
+                    variant={canWebLogin ? 'default' : 'primary'}
+                    disabled={!online || (ext && !ext.enabled)}
+                    onClick={() => login()}
+                  >
+                    添加 API Key
+                  </Button>
+                )}
+                {mode === 'accounts' && canWebLogin && (
+                  <Button
+                    variant="primary"
+                    loading={busyKey === 'quickLogin'}
+                    disabled={!online || loading}
+                    onClick={() =>
+                      work(async () => {
+                        showToast('请在独立窗口完成登录，账号同步成功后窗口会自动关闭');
+                        await api('quickAddProfile', { product: target.id });
+                        refresh((n) => n + 1);
+                      }, 'quickLogin')
+                    }
+                  >
+                    一键网页登录
+                  </Button>
+                )}
+              </div>
             )}
           </PageHeader>
           {!activePanel && details && (
@@ -1770,13 +1839,11 @@ function App() {
           )}
         </div>
         <footer>
-          <span className="fill">
-            {products.length} 个官方 · {cat.installed.length} 个扩展
-            {online
-              ? ` · ${runningCount}/${totalActivePlugins} 运行中 · ${totalReadyAccounts}/${totalAccounts} 可用账号`
-              : ''}
+          <span className="fill truncate">
+            {products.length} 官方 · {cat.installed.length} 扩展
+            {online && cat.apiPort ? ` · 127.0.0.1:${cat.apiPort}` : ''}
           </span>
-          <span className="inline-flex items-center gap-1.5">
+          <span className="inline-flex items-center gap-1.5 shrink-0">
             {loading ? (
               <>
                 <Spinner size={12} />
