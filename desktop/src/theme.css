@@ -10,14 +10,15 @@
 
 @layer components {
   /* Magpie 风格一体化无边框顶栏：拖拽区 + 交互防穿透 + 原生窗口控件留白 */
-  .app > aside > .sidebar-top,
+  .app aside > .sidebar-top,
   .main > header {
     -webkit-app-region: drag;
     min-height: 46px;
     height: 46px;
   }
-  .app > aside > .sidebar-top button,
-  .app > aside > .sidebar-top a,
+  .app aside > .sidebar-top button,
+  .app aside > .sidebar-top a,
+  .sidebar-rail-handle,
   .main > header button,
   .main > header input,
   .main > header a,
@@ -27,25 +28,128 @@
     -webkit-app-region: no-drag;
   }
   .main > header {
+    padding-left: 24px;
     padding-right: 146px;
     @apply whitespace-nowrap overflow-hidden;
+  }
+  .main > header::before {
+    content: '';
+    position: absolute;
+    left: 0;
+    top: 0;
+    width: 24px;
+    height: 46px;
+    -webkit-app-region: no-drag;
+    pointer-events: none;
+  }
+  .main > header {
+    position: relative;
   }
   .main > header .theme-switch,
   .main > header .theme-switch button {
     @apply whitespace-nowrap shrink-0;
   }
-  .app > aside {
-    transition: width 160ms ease, padding 160ms ease, opacity 140ms ease;
+  .app aside {
+    padding-left: 10px;
+    padding-right: 10px;
+    overflow-x: hidden;
+    transition: width 220ms cubic-bezier(0.22, 1, 0.36, 1);
+    will-change: width;
   }
-  .app.sidebar-collapsed > aside {
-    width: 0;
-    min-width: 0;
-    padding-left: 0;
-    padding-right: 0;
-    border-right-width: 0;
+  .sidebar-rail-handle {
+    position: absolute;
+    top: 32px;
+    right: -14px;
+    z-index: 40;
+    @apply inline-flex size-7 items-center justify-center rounded-full bg-surface border border-edge-strong text-soft shadow-md cursor-pointer transition-all duration-150 hover:text-accent-bright hover:border-accent/60 hover:bg-raised hover:scale-105 active:scale-95;
+  }
+  .app aside .sidebar-top {
+    position: relative;
+    width: 100%;
     overflow: hidden;
+  }
+  .app aside .sidebar-top::after {
+    content: '';
+    position: absolute;
+    right: 0;
+    top: 0;
+    width: 18px;
+    height: 46px;
+    -webkit-app-region: no-drag;
+    pointer-events: none;
+  }
+  .app aside .brand {
+    width: 100%;
+    padding-left: 8px !important;
+    padding-right: 8px !important;
+    justify-content: flex-start;
+    gap: 10px;
+    overflow: hidden;
+    white-space: nowrap;
+  }
+  .app aside .menu {
+    width: 100%;
+    min-height: 40px;
+    padding-left: 13.5px;
+    padding-right: 12px;
+    justify-content: flex-start;
+    gap: 11px;
+    border-radius: 10px;
+    overflow: hidden;
+    white-space: nowrap;
+  }
+  .app aside .menu::before {
+    left: 2px;
+  }
+  .app aside .sidebar-label,
+  .app aside .menu > span,
+  .app aside .pulse-meta {
+    transition: opacity 150ms ease;
+    white-space: nowrap;
+  }
+  .app aside .caption {
+    white-space: nowrap;
+    overflow: hidden;
+    transition: opacity 150ms ease, margin 220ms cubic-bezier(0.22, 1, 0.36, 1), height 220ms cubic-bezier(0.22, 1, 0.36, 1), padding 220ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  .app aside .pulse-card {
+    width: 100%;
+    min-height: 40px;
+    padding: 8px 10px 8px 17px;
+    overflow: hidden;
+    transition: padding 220ms cubic-bezier(0.22, 1, 0.36, 1), background-color 150ms ease, border-color 150ms ease;
+  }
+  .app.sidebar-collapsed aside {
+    width: 64px;
+    min-width: 64px;
+  }
+  .app.sidebar-collapsed aside .sidebar-label,
+  .app.sidebar-collapsed aside .menu > span,
+  .app.sidebar-collapsed aside .count,
+  .app.sidebar-collapsed aside .pulse-meta {
     opacity: 0;
     pointer-events: none;
+  }
+  .app.sidebar-collapsed aside .caption {
+    font-size: 0;
+    line-height: 0;
+    padding: 0;
+    margin: 10px auto 6px;
+    width: 24px;
+    height: 1px;
+    background-color: var(--prism-border);
+  }
+  .app.sidebar-collapsed aside .menu {
+    padding-right: 0;
+  }
+  .app.sidebar-collapsed aside .pulse-card {
+    height: 40px;
+    padding: 0 0 0 17px;
+    display: flex;
+    align-items: center;
+  }
+  .app.sidebar-collapsed aside .pulse-card > div:not(:first-child) {
+    display: none;
   }
 
   @media (max-width: 1024px) {

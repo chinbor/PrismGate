@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Badge, Button, CodeBar, Empty, Panel, Row, Tabs } from '../components.js';
+import { Badge, Button, CodeBar, EmptyState, Panel, Row, Tabs } from '../components.js';
 
 const snippetTabs = ['cURL', 'OpenAI Python', 'OpenAI Node', '通用客户端'];
 
@@ -62,8 +62,9 @@ export function AccessPage({ endpointUrl, loaded, rows, onCreateKey, onCopyEndpo
   }
 
   return (
-    <div className="pad min-w-0 space-y-3.5">
-      <Panel className="mb-0 min-w-0">
+    <div className="pad min-w-0 flex flex-col gap-4 lg:gap-5">
+      <div className="grid grid-cols-1 xl:grid-cols-12 gap-4 items-start min-w-0">
+      <Panel className="mb-0 min-w-0 xl:col-span-5">
         <div className="r split wrap items-start sm:items-center gap-3">
           <div className="min-w-0">
             <div className="panel-title mb-0.5">OpenAI 兼容接口</div>
@@ -86,7 +87,7 @@ export function AccessPage({ endpointUrl, loaded, rows, onCreateKey, onCopyEndpo
           {endpointUrl || '接口未启动，请检查端口占用'}
         </CodeBar>
       </Panel>
-      <Panel className="mb-0 min-w-0">
+      <Panel className="mb-0 min-w-0 xl:col-span-7">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h2 className="panel-title mb-0">客户端接入代码片段</h2>
           <div className="flex flex-wrap items-center gap-2">
@@ -119,9 +120,10 @@ export function AccessPage({ endpointUrl, loaded, rows, onCreateKey, onCopyEndpo
             )}
           </>
         ) : (
-          <Empty>接口启动后可复制接入代码</Empty>
+          <EmptyState compact title="接口尚未启动" description="本地网关启动后将自动生成可复制的客户端接入代码。" />
         )}
       </Panel>
+      </div>
       <section className="min-w-0">
         <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
           <h2 className="panel-title mb-0">
@@ -137,8 +139,14 @@ export function AccessPage({ endpointUrl, loaded, rows, onCreateKey, onCopyEndpo
           </Button>
         </div>
         <div className="card-list">
-          {loaded && !visible.length && <Empty>{rows.length ? '暂无有效的客户端授权' : '暂无客户端授权'}</Empty>}
-          {!loaded && !rows.length && <Empty>正在加载客户端授权…</Empty>}
+          {loaded && !visible.length && (
+            <EmptyState
+              compact
+              title={rows.length ? '暂无有效的客户端授权' : '暂无客户端授权'}
+              description="点击上方「创建子密钥」签发专用访问凭证，用于本地客户端或工作流鉴权。"
+            />
+          )}
+          {!loaded && !rows.length && <EmptyState compact loading title="正在加载客户端授权…" />}
           {visible.map((x) => (
             <Row key={x.id} className="flex-wrap sm:flex-nowrap">
               <span className="fill min-w-0 font-medium text-ink truncate" title={x.name}>

@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { Badge, Button, CodeBar, Empty, Panel, Tag } from '../../desktop/src/components.js';
+import { Badge, Button, CodeBar, EmptyState, Panel, Tag } from '../../desktop/src/components.js';
 
 export type McpPageProps = {
   mcpInfo: {
@@ -95,7 +95,7 @@ export function McpPage({ mcpInfo, loading, onRefresh, onCopy, onOpenConfig, onE
   );
 
   return (
-    <div className="pad space-y-3.5 min-w-0">
+    <div className="pad min-w-0 flex flex-col gap-4 lg:gap-5">
       {/* 顶部状态卡片 */}
       <Panel className="mb-0 min-w-0">
         <div className="flex flex-wrap items-start sm:items-center justify-between gap-3">
@@ -148,8 +148,9 @@ export function McpPage({ mcpInfo, loading, onRefresh, onCopy, onOpenConfig, onE
         </div>
       </Panel>
 
-      {/* 一键客户端接入卡片 */}
-      <Panel className="mb-0 min-w-0 space-y-3">
+      {/* 一键客户端接入 + 工具清单：大屏双栏并行展示 */}
+      <div className="grid grid-cols-1 xl:grid-cols-12 gap-4 items-start min-w-0">
+      <Panel className="mb-0 min-w-0 space-y-3 xl:col-span-6">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="min-w-0">
             <div className="panel-title mb-0.5">一键客户端接入</div>
@@ -222,7 +223,7 @@ export function McpPage({ mcpInfo, loading, onRefresh, onCopy, onOpenConfig, onE
       </Panel>
 
       {/* 已暴露多模态工具清单卡片 */}
-      <Panel className="mb-0 min-w-0">
+      <Panel className="mb-0 min-w-0 xl:col-span-6">
         <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
           <div className="min-w-0">
             <div className="panel-title mb-0.5">已暴露多模态工具清单</div>
@@ -232,9 +233,12 @@ export function McpPage({ mcpInfo, loading, onRefresh, onCopy, onOpenConfig, onE
         </div>
 
         {tools.length === 0 ? (
-          <Empty className="py-8">
-            {loading ? '正在加载 MCP 工具清单…' : '暂无已暴露的 MCP 工具，请确认桥接服务已启用并点击刷新。'}
-          </Empty>
+          <EmptyState
+            compact
+            loading={loading}
+            title={loading ? '正在加载 MCP 工具清单…' : '暂无已暴露的 MCP 工具'}
+            description={loading ? undefined : '请确认 MCP 桥接服务已启用，或点击右上角刷新重新探测。'}
+          />
         ) : (
           <div className="divide-y divide-edge rounded-control border border-edge bg-raised/35 overflow-hidden">
             {tools.map((tool) => {
@@ -274,6 +278,7 @@ export function McpPage({ mcpInfo, loading, onRefresh, onCopy, onOpenConfig, onE
           </div>
         )}
       </Panel>
+      </div>
     </div>
   );
 }

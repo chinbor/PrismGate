@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Button, Empty, Field, Panel, Row, Select, Tag } from '../components.js';
+import { Button, EmptyState, Field, Panel, Row, Select, Tag } from '../components.js';
 
 const AUTO_ALIASES = ['auto/text-best', 'auto/image-best', 'auto/video-best', 'auto/tts-best', 'auto/music-best'];
 
@@ -63,8 +63,8 @@ export function RoutesPage({
   };
 
   return (
-    <div className="pad min-w-0 space-y-3.5">
-      <Panel className="mb-0 min-w-0 py-3">
+    <div className="pad min-w-0 flex flex-col gap-4 lg:gap-5">
+      <Panel className="mb-0 min-w-0">
         <h2 className="panel-title mb-2">内置智能路由别名</h2>
         <div className="flex flex-wrap gap-2">
           {AUTO_ALIASES.map((id) => (
@@ -133,7 +133,11 @@ export function RoutesPage({
               </Row>
             ))
           ) : (
-            <Empty>尚未创建路由组，可在下方按能力类型组合多个候选模型</Empty>
+            <EmptyState
+              compact
+              title="尚未创建路由组"
+              description="可在下方按能力类型组合多个候选模型，客户端通过 group/组名 自动容灾调度。"
+            />
           )}
         </div>
       </section>

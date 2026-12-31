@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Badge, Button, Empty, Icon, SearchBox, Tag, Toolbar } from '../components.js';
+import { Badge, Button, EmptyState, Icon, SearchBox, Tag, Toolbar } from '../components.js';
 
 export type TasksPageProps = {
   q: string;
@@ -391,23 +391,30 @@ export function TasksPage({
           )}
         </div>
       </Toolbar>
-      <div className="flex flex-wrap gap-x-4 gap-y-2 border-t border-edge px-gutter py-2.5">
+      <div className="flex flex-wrap gap-x-5 gap-y-2.5 px-gutter pb-3.5">
         <FilterChips label="视图" options={{ list: '列表', gallery: '作品画廊' }} value={view} onChange={setView} />
         <FilterChips label="模态" options={modalities} value={modality} onChange={setModality} />
         <FilterChips label="状态" options={statuses} value={status} onChange={setStatus} />
       </div>
       {view === 'list' ? (
-        <div className="min-w-0 border-t border-edge [&_.line]:flex-wrap sm:[&_.line]:flex-nowrap [&_.line>.fill]:min-w-0 [&_.line>.fill>b]:block [&_.line>.fill>b]:truncate [&_.line>.fill>br]:hidden [&_.line>.fill>small]:block [&_.line>.fill>small]:mt-0.5 [&_.line>.fill>small]:truncate [&_.status]:min-w-[74px] [&_.status]:justify-center [&_.status]:shrink-0 [&_.btn]:shrink-0 [&_.tag]:shrink-0">
-          {displayedJobs.length ? (
-            displayedJobs
-          ) : (
-            <Empty>{waitingForRows || loading ? '正在加载任务…' : '暂无匹配的任务'}</Empty>
-          )}
+        <div className="pad min-w-0">
+          <div className="card-list shadow-sm min-w-0 [&_.line]:flex-wrap sm:[&_.line]:flex-nowrap [&_.line>.fill]:min-w-0 [&_.line>.fill>b]:block [&_.line>.fill>b]:truncate [&_.line>.fill>br]:hidden [&_.line>.fill>small]:block [&_.line>.fill>small]:mt-0.5 [&_.line>.fill>small]:truncate [&_.status]:min-w-[74px] [&_.status]:justify-center [&_.status]:shrink-0 [&_.btn]:shrink-0 [&_.tag]:shrink-0">
+            {displayedJobs.length ? (
+              displayedJobs
+            ) : (
+              <EmptyState
+                compact
+                loading={waitingForRows || loading}
+                title={waitingForRows || loading ? '正在加载任务…' : '暂无匹配的任务'}
+                description={waitingForRows || loading ? undefined : '可以调整上方搜索词或筛选条件，或前往演练场发起新任务。'}
+              />
+            )}
+          </div>
         </div>
       ) : (
-        <div className="border-t border-edge p-gutter">
+        <div className="pad min-w-0">
           {works.length ? (
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+            <div className="grid grid-cols-1 gap-3.5 lg:gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5">
               {works.map(({ row, media, kind }) => {
                 const state = statusOf(row.status);
                 const model = row.model || row.id;
@@ -454,9 +461,16 @@ export function TasksPage({
               })}
             </div>
           ) : (
-            <Empty>
-              {loading || waitingForRows || waitingForDetails ? '正在加载作品…' : '本页暂无符合筛选条件的媒体作品'}
-            </Empty>
+            <EmptyState
+              bordered
+              loading={loading || waitingForRows || waitingForDetails}
+              title={loading || waitingForRows || waitingForDetails ? '正在加载作品…' : '本页暂无符合筛选条件的媒体作品'}
+              description={
+                loading || waitingForRows || waitingForDetails
+                  ? '正在读取本页任务产出的图片、视频与音频预览'
+                  : '切换模态筛选或生成新的图像/视频/音频作品后将在此以画廊卡片展示。'
+              }
+            />
           )}
         </div>
       )}
