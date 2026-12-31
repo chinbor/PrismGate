@@ -61,13 +61,13 @@ async function api(action: string, args: any = {}) {
 const pages = [
   ['overview', '概览', 16],
   ['plugins', '插件', 0],
-  ['route', '路由策略', 4],
+  ['route', '路由策略', 21],
   ['tasks', '任务与作品', 2],
   ['usage', '用量统计', 14],
   ['keys', 'API 接入', 15],
   ['settings', '设置', 3],
-  ['playground', '演练场', 6],
-  ['mcp', 'MCP 服务', 15],
+  ['playground', '演练场', 20],
+  ['mcp', 'MCP 服务', 22],
 ] as const;
 const pageKeys = pages.map((x) => x[0]);
 const nav = pages.map((x) => x[1]);
