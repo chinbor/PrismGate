@@ -166,7 +166,13 @@ function describe(ids, [packageText, manifestText, readme], source, dir) {
 export async function buildIndex(submissions) {
   const ids = new Set();
   const official = readdirSync(new URL('plugins/', root), { withFileTypes: true })
-    .filter(d => d.isDirectory() && !d.name.startsWith('_'))
+    .filter(
+      (d) =>
+        d.isDirectory() &&
+        !d.name.startsWith('_') &&
+        existsSync(new URL('plugins/' + d.name + '/package.json', root)) &&
+        existsSync(new URL('plugins/' + d.name + '/prism-plugin.json', root)),
+    )
     .map(d => d.name).sort()
     .map(dir => {
       const iconUrl = new URL('plugins/' + dir + '/icon.svg', root);

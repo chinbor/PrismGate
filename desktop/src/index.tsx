@@ -39,8 +39,11 @@ import { PluginAboutView } from './pages/PluginAboutView.js';
 import { PluginsPage, findCommunityUpdate, findOfficialUpdate } from './pages/PluginsPage.js';
 import { AppModals } from './modals/AppModals.js';
 import { AppUpdateModal, type AppUpdateInfo } from './modals/AppUpdateModal.js';
+import { CorePluginConfigModal } from './modals/CorePluginConfigModal.js';
+import { PlaygroundPage } from '../../plugins/core-playground/PlaygroundPage.js';
+import { McpPage } from '../../plugins/core-mcp/McpPage.js';
 import { defaultPromptForModel, type ModelTestInfo } from './modals/ModelTestModal.js';
-import { resolveCorePlugins, resolveWorkbenchState, resolveWorkspaceProfiles } from './workbench/kernel.js';
+import { type CorePluginItem, resolveCorePlugins, resolveWorkbenchState, resolveWorkspaceProfiles } from './workbench/kernel.js';
 declare global {
   interface Window {
     gate: {
@@ -63,6 +66,8 @@ const pages = [
   ['usage', '用量统计', 14],
   ['keys', 'API 接入', 15],
   ['settings', '设置', 3],
+  ['playground', '演练场', 6],
+  ['mcp', 'MCP 服务', 15],
 ] as const;
 const pageKeys = pages.map((x) => x[0]);
 const nav = pages.map((x) => x[1]);
@@ -194,6 +199,9 @@ function App() {
     [catalogLoaded, setCatalogLoaded] = useState(false),
     [marketSyncing, setMarketSyncing] = useState(false),
     [themeMode, setThemeMode] = useState<ThemeMode>(() => getStoredTheme()),
+    [sidebarCollapsed, setSidebarCollapsed] = useState(false),
+    [coreConfigPlugin, setCoreConfigPlugin] = useState<CorePluginItem | null>(null),
+    [mcpInfo, setMcpInfo] = useState<any>(null),
     [activePanelId, setActivePanelId] = useState(''),
     [page, P] = useState(1),
     [services, S] = useState<any[]>([]),
@@ -325,17 +333,25 @@ function App() {
   };
 
   useEffect(() => {
+    const syncOverlay = (resolved: 'dark' | 'light') => {
+      void api('setWindowTheme', { theme: resolved }).catch(() => {});
+    };
     if (activeCustomTheme) {
       const resolvedMode: ThemeMode = activeCustomTheme.mode === 'light' ? 'light' : 'dark';
       applyTheme(resolvedMode);
       applyCustomThemeTokens(activeCustomTheme.tokens);
+      syncOverlay(resolvedMode);
       return;
     }
     clearCustomThemeTokens();
     applyTheme(themeMode);
     setStoredTheme(themeMode);
+    syncOverlay(resolveTheme(themeMode));
     if (themeMode !== 'system') return;
-    return subscribeSystemTheme((prefersDark) => applyTheme('system', document.documentElement, prefersDark));
+    return subscribeSystemTheme((prefersDark) => {
+      applyTheme('system', document.documentElement, prefersDark);
+      syncOverlay(prefersDark ? 'dark' : 'light');
+    });
   }, [themeMode, activeCustomTheme]);
 
   const changeTheme = (next: ThemeMode) => {
@@ -656,10 +672,22 @@ function App() {
         if (stop) stop();
       };
     }
-    if (mode === 'route') {
+    if (mode === 'route' || mode === 'playground') {
       api('options')
         .then((x) => {
           if (live) J(x);
+        })
+        .catch((e) => {
+          if (live) E(e.message);
+        });
+      return () => {
+        live = false;
+      };
+    }
+    if (mode === 'mcp') {
+      api('mcpConfig')
+        .then((x) => {
+          if (live) setMcpInfo(x);
         })
         .catch((e) => {
           if (live) E(e.message);
@@ -1138,6 +1166,7 @@ function App() {
             }
             onPreview={(kind, specValue) => preview(kind, specValue)}
             onAutoSync={(kind) => ensureMarketSynced(kind)}
+            onOpenCoreConfig={(item) => setCoreConfigPlugin(item)}
             onToggleCorePlugin={(id, enabled) =>
               work(async () => {
                 const res = await api('toggleCorePlugin', { id, enabled });
@@ -1402,6 +1431,46 @@ function App() {
             onRevoke={(id) => confirm('撤销此客户端授权', 'revoke', { id })}
           />
         );
+      case 'playground':
+        return (
+          <PlaygroundPage
+            options={Array.isArray(options) ? options : []}
+            products={products}
+            installed={cat.installed || []}
+            online={online}
+            loading={loading}
+            onRunTest={({ product: prodId, model, prompt }) =>
+              api('testModel', { product: prodId, model, prompt })
+            }
+            onCopy={copyText}
+            onOpenUrl={(url) =>
+              work(async () => {
+                await api('openUrl', { url });
+              })
+            }
+            onBrowsePlugins={() => setPage(1)}
+            fetchMediaPreview={(args) => api('fetchMediaPreview', args)}
+          />
+        );
+      case 'mcp':
+        return (
+          <McpPage
+            mcpInfo={mcpInfo}
+            loading={loading}
+            onRefresh={() =>
+              work(async () => {
+                const fresh = await api('mcpConfig');
+                setMcpInfo(fresh);
+                showToast('MCP 配置已刷新');
+              }, 'refresh-mcp')
+            }
+            onCopy={copyText}
+            onOpenConfig={() => {
+              const mcpCore = resolveCorePlugins(cat.corePlugins).find((item) => item.id === 'core.mcp');
+              if (mcpCore) setCoreConfigPlugin(mcpCore);
+            }}
+          />
+        );
       case 'settings':
         return (
           <SettingsPage
@@ -1421,6 +1490,7 @@ function App() {
             cacheStats={cacheStats}
             cacheBusy={cacheBusy}
             showStorageSection={workbench.isCoreEnabled('core.storage')}
+            showBackupSection={workbench.isCoreEnabled('core.backup')}
             sectionRequest={settingsSectionReq}
             appUpdate={appUpdate}
             appUpdateChecking={appUpdateChecking}
@@ -1546,21 +1616,35 @@ function App() {
     }
   }
   return (
-    <section className="app">
+    <section className={'app' + (sidebarCollapsed ? ' sidebar-collapsed' : '')}>
       <aside>
-        <Button
-          variant="brand"
-          className="group/brand w-full justify-start"
-          onClick={() => setPage(workbench.isPageEnabled(pages[0][0]) ? 0 : 1)}
-        >
-          <span className="inline-flex size-8 items-center justify-center rounded-[9px] bg-raised/90 border border-edge-strong/60 shadow-xs overflow-hidden shrink-0 transition-transform duration-150 group-hover/brand:scale-[1.03]">
-            <img width="24" height="24" src="logo.svg" alt="PrismGate" className="size-6 object-contain" />
-          </span>
-          <span className="font-semibold tracking-tight text-[15.5px] text-ink truncate">PrismGate</span>
-        </Button>
+        <div className="sidebar-top flex items-center justify-between gap-1 shrink-0">
+          <Button
+            variant="brand"
+            className="group/brand flex-1 min-w-0 justify-start !px-1.5"
+            onClick={() => setPage(workbench.isPageEnabled(pages[0][0]) ? 0 : 1)}
+          >
+            <span className="inline-flex size-7 items-center justify-center rounded-[8px] bg-raised/90 border border-edge-strong/60 shadow-xs overflow-hidden shrink-0 transition-transform duration-150 group-hover/brand:scale-[1.03]">
+              <img width="22" height="22" src="logo.svg" alt="PrismGate" className="size-[22px] object-contain" />
+            </span>
+            <span className="font-semibold tracking-tight text-[15px] text-ink truncate">PrismGate</span>
+          </Button>
+          <button
+            type="button"
+            title="收起侧边栏"
+            aria-label="收起侧边栏"
+            onClick={() => setSidebarCollapsed(true)}
+            className="inline-flex size-7 items-center justify-center rounded-[7px] text-muted hover:text-ink hover:bg-raised/80 transition-colors cursor-pointer shrink-0"
+          >
+            <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+              <rect x="2" y="2.5" width="12" height="11" rx="2" />
+              <line x1="6" y1="2.5" x2="6" y2="13.5" />
+            </svg>
+          </button>
+        </div>
         {(() => {
-          const workspaceIndices = [0, 1, 2, 3].filter((i) => workbench.isPageEnabled(pages[i][0]));
-          const manageIndices = [4, 5, 6].filter((i) => workbench.isPageEnabled(pages[i][0]));
+          const workspaceIndices = [0, 1, 7, 2, 3].filter((i) => workbench.isPageEnabled(pages[i][0]));
+          const manageIndices = [4, 5, 8, 6].filter((i) => workbench.isPageEnabled(pages[i][0]));
           return (
             <>
               {workspaceIndices.length > 0 && <div className="caption">工作区</div>}
@@ -1648,6 +1732,20 @@ function App() {
       </aside>
       <div className="main">
         <header>
+          {sidebarCollapsed && (
+            <button
+              type="button"
+              title="展开侧边栏"
+              aria-label="展开侧边栏"
+              onClick={() => setSidebarCollapsed(false)}
+              className="inline-flex size-7 items-center justify-center rounded-[7px] text-muted hover:text-ink hover:bg-raised/80 transition-colors cursor-pointer shrink-0 mr-1"
+            >
+              <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+                <rect x="2" y="2.5" width="12" height="11" rx="2" />
+                <line x1="6" y1="2.5" x2="6" y2="13.5" />
+              </svg>
+            </button>
+          )}
           <span className="text-muted">
             <Icon i={activePanel ? 0 : glyph[page]} size={15} />
           </span>
@@ -1699,9 +1797,7 @@ function App() {
               </span>
             </button>
           )}
-          {workbench.isCoreEnabled('core.themes') && (
-            <ThemeToggle compact value={resolveTheme(themeMode)} onChange={changeTheme} />
-          )}
+          <ThemeToggle compact value={resolveTheme(themeMode)} onChange={changeTheme} />
           <button
             type="button"
             onClick={() => {
@@ -1912,6 +2008,25 @@ function App() {
             });
             setTestResult(res);
           })
+        }
+      />
+      <CorePluginConfigModal
+        plugin={coreConfigPlugin}
+        loading={loading}
+        onClose={() => setCoreConfigPlugin(null)}
+        onSave={(id, config) =>
+          work(async () => {
+            const res = await api('saveCorePluginConfig', { id, config });
+            if (Array.isArray(res?.corePlugins)) {
+              setCat((prev: any) => ({ ...prev, corePlugins: res.corePlugins }));
+            }
+            if (id === 'core.mcp') {
+              const freshMcp = await api('mcpConfig').catch(() => null);
+              if (freshMcp) setMcpInfo(freshMcp);
+            }
+            setCoreConfigPlugin(null);
+            showToast('内置插件配置已保存');
+          }, 'save-core-config-' + id)
         }
       />
       <AppUpdateModal

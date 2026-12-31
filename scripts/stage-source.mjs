@@ -41,7 +41,7 @@ include(
 );
 include(
   'desktop/src/modals',
-  'AccountModals.tsx AppModals.tsx AppUpdateModal.tsx InstallPluginModal.tsx ModelTestModal.tsx QuickNavModal.tsx TaskDetailModal.tsx VersionHistoryModal.tsx',
+  'AccountModals.tsx AppModals.tsx AppUpdateModal.tsx CorePluginConfigModal.tsx InstallPluginModal.tsx ModelTestModal.tsx QuickNavModal.tsx TaskDetailModal.tsx VersionHistoryModal.tsx',
 );
 include('packages/ui', 'package.json README.md');
 include('packages/ui/src', 'forms.tsx icons.ts index.ts layout.tsx overlay.tsx primitives.tsx theme.css theme.ts');
@@ -58,6 +58,22 @@ include(
   'contract.test.mjs native-gateway.test.mjs process-isolation.test.mjs session-isolation.test.mjs',
 );
 include('tests/e2e', 'desktop.test.mjs portable.test.mjs');
+const CORE_PLUGIN_DIRS = [
+  'core-overview',
+  'core-playground',
+  'core-routes',
+  'core-tasks',
+  'core-analytics',
+  'core-access',
+  'core-mcp',
+  'core-storage',
+  'core-backup',
+];
+for (const dir of CORE_PLUGIN_DIRS) {
+  include('plugins/' + dir, 'plugin.json');
+}
+include('plugins/core-playground', 'PlaygroundPage.tsx');
+include('plugins/core-mcp', 'McpPage.tsx');
 const SAFE_PLUGIN_FILE = /^[A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)*$/;
 for (const id of plugins) {
   if (!/^[a-z][a-z0-9-]*$/.test(id)) throw Error('无效插件 ID');

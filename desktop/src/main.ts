@@ -476,7 +476,17 @@ else {
         minWidth: 760,
         minHeight: 580,
         autoHideMenuBar: true,
-        backgroundColor: '#0e1016',
+        titleBarStyle: process.platform === 'darwin' ? 'hiddenInset' : 'hidden',
+        ...(process.platform !== 'darwin'
+          ? {
+              titleBarOverlay: {
+                color: '#00000000',
+                symbolColor: '#a1a1aa',
+                height: 46,
+              },
+            }
+          : {}),
+        backgroundColor: '#09090b',
         icon: path.join(__dirname, '../../assets/logo.png'),
         webPreferences: {
           preload: path.join(__dirname, 'preload.cjs'),
@@ -619,6 +629,24 @@ else {
             }
             if (parsed.protocol !== 'https:' && !allowLocalMedia) return { error: '仅允许打开 HTTPS 链接' };
             await shell.openExternal(parsed.toString());
+            return { data: true };
+          }
+          if (action === 'setWindowTheme') {
+            const isLight = args?.theme === 'light';
+            if (win && !win.isDestroyed()) {
+              try {
+                win.setBackgroundColor(isLight ? '#f6f7f9' : '#09090b');
+              } catch {}
+              if (process.platform !== 'darwin' && typeof win.setTitleBarOverlay === 'function') {
+                try {
+                  win.setTitleBarOverlay({
+                    color: '#00000000',
+                    symbolColor: isLight ? '#3f4451' : '#a1a1aa',
+                    height: 46,
+                  });
+                } catch {}
+              }
+            }
             return { data: true };
           }
           if (action === 'revealFile') {

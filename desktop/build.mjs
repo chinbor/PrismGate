@@ -15,6 +15,7 @@ await build({
   entryPoints: ['src/index.tsx'],
   outfile: 'dist/view.js',
   bundle: true,
+  jsx: 'automatic',
   nodePaths: ['node_modules'],
   define: { 'process.env.NODE_ENV': '"production"' },
   platform: 'browser',

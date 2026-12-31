@@ -71,6 +71,7 @@ export type PluginsPageProps = {
   onOpenPlugin: (id: string) => void;
   onOpenInstall?: () => void;
   onOpenPageKey?: (pageKey: string) => void;
+  onOpenCoreConfig?: (item: CorePluginItem) => void;
   onPowerAll: (op: 'start' | 'stop') => void;
   onPreview: (kind: string, spec?: string) => void;
   onDiscover: (kind: 'official' | 'topic' | 'community', silent?: boolean) => void;
@@ -328,6 +329,7 @@ export function PluginsPage({
   onOpenPlugin,
   onOpenInstall,
   onOpenPageKey,
+  onOpenCoreConfig,
   onPowerAll,
   onPreview,
   onDiscover,
@@ -1157,10 +1159,17 @@ export function PluginsPage({
       'core.storage': 3,
       'core.mcp': 0,
     };
-    if (item.id === 'core.themes') {
+    if (item.id === 'core.playground') {
       return (
         <span className="logo-box text-accent-bright">
-          <Icon size={16} path="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z" />
+          <Icon size={16} path="M9 3h6M10 3v5l-5.5 9.5A2 2 0 0 0 6.2 20h11.6a2 2 0 0 0 1.7-2.5L14 8V3" />
+        </span>
+      );
+    }
+    if (item.id === 'core.backup') {
+      return (
+        <span className="logo-box text-soft">
+          <Icon size={16} path="M21 8v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8M3 4h18v4H3zM10 12h4" />
         </span>
       );
     }
@@ -1180,7 +1189,13 @@ export function PluginsPage({
     const disabledProfile = loading || !onApplyWorkspaceProfile;
 
     const workspaceItems = coreList.filter((item) => item.category === 'workspace');
-    const manageAndSystemItems = coreList.filter((item) => item.category !== 'workspace');
+    const manageProtocolItems = coreList.filter(
+      (item) => item.category === 'manage' || item.category === 'protocol',
+    );
+    const systemItems = coreList.filter(
+      (item) =>
+        item.category !== 'workspace' && item.category !== 'manage' && item.category !== 'protocol',
+    );
 
     const renderCoreSection = (sectionTitle: string, items: CorePluginItem[]) => {
       if (items.length === 0) return null;
@@ -1199,6 +1214,7 @@ export function PluginsPage({
             {items.map((item) => {
               const enabled = item.enabled !== false;
               const catLabel = CORE_PLUGIN_CATEGORY_LABELS[item.category] || '系统能力';
+              const hasConfig = Array.isArray(item.configSchema) && item.configSchema.length > 0;
               return (
                 <div key={item.id} className="line hover:bg-hover/30">
                   {renderCoreIcon(item)}
@@ -1212,8 +1228,16 @@ export function PluginsPage({
                     <div className="text-xs text-soft truncate mt-0.5" title={item.description}>
                       {item.description}
                     </div>
+                    {item.disableImpact && (
+                      <div
+                        className="text-[11px] text-muted truncate mt-0.5"
+                        title={item.disableImpact}
+                      >
+                        {item.disableImpact}
+                      </div>
+                    )}
                   </div>
-                  <div className="flex items-center gap-2.5 shrink-0">
+                  <div className="flex items-center gap-2 shrink-0">
                     {item.pageKey && enabled && onOpenPageKey && (
                       <Button
                         size="sm"
@@ -1222,6 +1246,16 @@ export function PluginsPage({
                         onClick={() => onOpenPageKey(item.pageKey!)}
                       >
                         打开 ↗
+                      </Button>
+                    )}
+                    {hasConfig && onOpenCoreConfig && (
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        className="text-soft hover:text-ink"
+                        onClick={() => onOpenCoreConfig(item)}
+                      >
+                        配置 ⚙
                       </Button>
                     )}
                     <button
@@ -1263,7 +1297,7 @@ export function PluginsPage({
                 : '当前为自定义组合'}
             </span>
           </div>
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5">
             {profiles.map((profile) => {
               const active = currentProfileId === profile.id;
               return (
@@ -1299,8 +1333,9 @@ export function PluginsPage({
           </div>
         </div>
 
-        {renderCoreSection('工作区页面', workspaceItems)}
-        {renderCoreSection('管理与系统能力', manageAndSystemItems)}
+        {renderCoreSection('核心工作台', workspaceItems)}
+        {renderCoreSection('管理与协议', manageProtocolItems)}
+        {renderCoreSection('系统维护', systemItems)}
 
         <div className="mx-[var(--spacing-gutter)] mb-6 rounded-control border border-edge bg-base/45 px-3.5 py-2.5 text-[11.5px] leading-relaxed text-muted">
           「插件中心」与「设置」为微内核常驻基石不可关闭；关闭任何内置功能仅隐藏其入口并暂停对应面板轮询，不会删除你的历史数据、任务或已登录账号。

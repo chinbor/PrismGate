@@ -1,0 +1,18 @@
+{
+  "id": "core.overview",
+  "dir": "core-overview",
+  "name": "工作台概览",
+  "description": "展示运行状态、网关地址、可用账号与近期任务。",
+  "category": "workspace",
+  "pageKey": "overview",
+  "defaultEnabled": true,
+  "disableImpact": "隐藏概览入口，打开应用时自动进入插件中心",
+  "configSchema": [
+    {
+      "key": "showRecentTasks",
+      "label": "展示近期任务卡片",
+      "type": "boolean",
+      "default": true
+    }
+  ]
+}
