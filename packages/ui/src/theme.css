@@ -509,9 +509,13 @@
     @apply px-3 py-2.5 border-b border-edge text-ink align-middle;
   }
   .dialog {
-    @apply fixed inset-0 m-auto p-5 w-[min(460px,94vw)] max-h-[90dvh] overflow-auto bg-surface rounded-2xl border border-edge-strong text-ink wrap-anywhere;
+    @apply fixed inset-0 m-auto p-0 w-[min(460px,94vw)] max-h-[min(86dvh,calc(100dvh-72px))] overflow-hidden bg-surface rounded-2xl border border-edge-strong text-ink wrap-anywhere;
     box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.09),
       0 8px 24px rgba(0, 0, 0, 0.32), 0 32px 88px rgba(0, 0, 0, 0.48);
+  }
+  .dialog[open] {
+    display: flex;
+    flex-direction: column;
   }
   :root[data-theme='light'] .dialog {
     box-shadow: 0 4px 12px rgba(15, 23, 42, 0.08), 0 24px 64px rgba(15, 23, 42, 0.16);

@@ -1090,15 +1090,25 @@ function App() {
     if (details && !target) return <Empty>插件已移除</Empty>;
     if (ext && !ext.enabled && mode !== 'about') return <Empty>扩展已停用，请在使用说明中启用。</Empty>;
     switch (mode) {
-      case 'overview':
+      case 'overview': {
+        const isOfficialExt = (entry: any) =>
+          entry?.tier === 'official' ||
+          entry?.current?.tier === 'official' ||
+          /^@prismgate\/plugin-/.test(String(entry?.current?.packageName || ''));
+        const enabledOfficialCount =
+          products.length +
+          enabledExtensions.filter((e: any) => isOfficialExt(e) && !products.some((p) => p.id === e?.current?.id))
+            .length;
+        const communityTotalCount = (cat.installed || []).filter((e: any) => !isOfficialExt(e)).length;
+        const enabledCommunityCount = enabledExtensions.filter((e: any) => !isOfficialExt(e)).length;
         return (
           <OverviewPage
             online={online}
             runningCount={runningCount}
             totalActivePlugins={totalActivePlugins}
-            productsCount={products.length}
-            installedCount={cat.installed.length}
-            enabledExtensionsCount={enabledExtensions.length}
+            productsCount={enabledOfficialCount}
+            installedCount={communityTotalCount}
+            enabledExtensionsCount={enabledCommunityCount}
             totalReadyAccounts={totalReadyAccounts}
             totalAccounts={totalAccounts}
             warnProductsCount={warnProductsCount}
@@ -1115,6 +1125,7 @@ function App() {
             onCopyEndpoint={() => copyText(endpointUrl, '接口地址已复制')}
           />
         );
+      }
       case 'plugins':
         return (
           <PluginsPage
@@ -1733,18 +1744,31 @@ function App() {
       <div className="main">
         <header>
           {sidebarCollapsed && (
-            <button
-              type="button"
-              title="展开侧边栏"
-              aria-label="展开侧边栏"
-              onClick={() => setSidebarCollapsed(false)}
-              className="inline-flex size-7 items-center justify-center rounded-[7px] text-muted hover:text-ink hover:bg-raised/80 transition-colors cursor-pointer shrink-0 mr-1"
-            >
-              <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
-                <rect x="2" y="2.5" width="12" height="11" rx="2" />
-                <line x1="6" y1="2.5" x2="6" y2="13.5" />
-              </svg>
-            </button>
+            <div className="inline-flex items-center gap-1.5 mr-1.5 pr-2 border-r border-edge shrink-0">
+              <button
+                type="button"
+                title="返回首页"
+                onClick={() => setPage(workbench.isPageEnabled(pages[0][0]) ? 0 : 1)}
+                className="inline-flex items-center gap-1.5 rounded-[7px] px-1 py-0.5 hover:bg-raised/80 transition-colors cursor-pointer"
+              >
+                <span className="inline-flex size-6 items-center justify-center rounded-[7px] bg-raised/90 border border-edge-strong/60 shadow-xs overflow-hidden shrink-0">
+                  <img width="18" height="18" src="logo.svg" alt="PrismGate" className="size-[18px] object-contain" />
+                </span>
+                <span className="font-semibold tracking-tight text-[13.5px] text-ink">PrismGate</span>
+              </button>
+              <button
+                type="button"
+                title="展开侧边栏"
+                aria-label="展开侧边栏"
+                onClick={() => setSidebarCollapsed(false)}
+                className="inline-flex size-7 items-center justify-center rounded-[7px] text-muted hover:text-ink hover:bg-raised/80 transition-colors cursor-pointer shrink-0"
+              >
+                <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+                  <rect x="2" y="2.5" width="12" height="11" rx="2" />
+                  <line x1="6" y1="2.5" x2="6" y2="13.5" />
+                </svg>
+              </button>
+            </div>
           )}
           <span className="text-muted">
             <Icon i={activePanel ? 0 : glyph[page]} size={15} />
@@ -1940,8 +1964,7 @@ function App() {
               const isOfficialExt = (entry: any) =>
                 entry?.tier === 'official' ||
                 entry?.current?.tier === 'official' ||
-                /^@prismgate\/plugin-/.test(String(entry?.current?.packageName || '')) ||
-                /^https:\/\/github\.com\/prismgate-dev\//i.test(String(entry?.spec || entry?.current?.source || ''));
+                /^@prismgate\/plugin-/.test(String(entry?.current?.packageName || ''));
               const officialCount =
                 products.length +
                 (cat.installed || []).filter((e: any) => isOfficialExt(e) && !products.some((p) => p.id === e?.current?.id))

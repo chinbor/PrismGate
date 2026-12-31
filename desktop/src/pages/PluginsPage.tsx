@@ -427,8 +427,7 @@ export function PluginsPage({
   const isOfficialInstalled = (entry: any) =>
     entry?.tier === 'official' ||
     entry?.current?.tier === 'official' ||
-    /^@prismgate\/plugin-/.test(String(entry?.current?.packageName || '')) ||
-    /^https:\/\/github\.com\/prismgate-dev\//i.test(String(entry?.spec || entry?.current?.source || ''));
+    /^@prismgate\/plugin-/.test(String(entry?.current?.packageName || ''));
 
   const officialFromInstalled = installed
     .filter(isOfficialInstalled)
@@ -721,7 +720,7 @@ export function PluginsPage({
           </section>
         )}
 
-        {!isFiltering && installed.length === 0 && visibleOfficial.length > 0 && (
+        {!isFiltering && communityInstalled.length === 0 && visibleOfficial.length > 0 && (
           <div className="px-gutter py-3 text-xs text-muted flex items-center justify-between gap-2">
             <span>尚未安装社区插件</span>
             <button

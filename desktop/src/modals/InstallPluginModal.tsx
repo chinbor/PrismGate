@@ -698,7 +698,11 @@ export function ConfirmInstallModal({
       {unverifiedGitWarning}
       {item.codePlugin && (
         <Notice>
-          <strong className="text-warning">此社区插件含可执行代码，仅在信任来源时确认安装。</strong>
+          {item.tier === 'official' || /^@prismgate\/plugin-/.test(String(item.packageName || '')) ? (
+            <strong className="text-ink">官方独立进程插件，来源已校验。</strong>
+          ) : (
+            <strong className="text-warning">此社区插件含可执行代码，仅在信任来源时确认安装。</strong>
+          )}
           <p className="mt-0.5">
             插件在独立进程中运行，仍可访问本机文件和网络 · 安装文件（{item.fileList.length} 个）：
             <span className="font-mono text-[11px]">{item.fileList.join(', ')}</span>
