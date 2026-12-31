@@ -1,4 +1,6 @@
 import { randomUUID } from 'node:crypto';
+import { evaluateEntitlement, formatUnavailableReason } from './entitlement.mjs';
+export { evaluateEntitlement, formatUnavailableReason } from './entitlement.mjs';
 
 export function summarizeAccounts(items = []) {
   const total = items.length;
@@ -48,6 +50,7 @@ export function createOpenAIHttpPlugin({ id, baseUrl, capabilities = ['text'], g
   const listAccounts = (ctx) => ctx.store.read(storeKey) || [];
   const saveAccounts = (ctx, list) => ctx.store.save(storeKey, list);
 
+  let catalog;
   return definePlugin({
     id,
     service: id,
@@ -68,8 +71,10 @@ export function createOpenAIHttpPlugin({ id, baseUrl, capabilities = ['text'], g
         ...(g.length ? { guides: g } : {}),
       };
     },
-    async models(ctx) {
-      const active = listAccounts(ctx).find((a) => a.enabled !== false);
+    async models(ctx, { accountId } = {}) {
+      const active = listAccounts(ctx).find((a) => a.enabled !== false && (!accountId || a.id === accountId));
+      catalog = undefined;
+      if (!active) return [];
       const headers = active?.apiKey ? { Authorization: 'Bearer ' + active.apiKey } : {};
       const r = await fetch(baseUrl + '/models', {
         redirect: 'error',
@@ -79,18 +84,31 @@ export function createOpenAIHttpPlugin({ id, baseUrl, capabilities = ['text'], g
       if (!r.ok) throw new Error('无法拉取插件模型列表 HTTP ' + r.status);
       const body = await r.json();
       const items = Array.isArray(body?.data) ? body.data : [];
-      return items
+      const models = items
         .filter((m) => typeof m?.id === 'string')
         .map((m) => ({
           id: m.id,
+          ...Object.fromEntries(['allowed', 'enabled', 'tier', 'requiredTier', 'quota', 'remaining',
+            'quotaState', 'offline', 'unavailableReason'].filter(key => Object.hasOwn(m, key)).map(key => [key, m[key]])),
           category: typeof m.category === 'string' ? m.category : capabilities[0] || 'text',
         }));
+      catalog = { id: active.id, apiKey: active.apiKey, models: structuredClone(models), expiresAt: Date.now() + 300000 };
+      return models;
     },
-    async execute(ctx, body) {
+    async execute(ctx, body, { accountId } = {}) {
       if (!body || typeof body.model !== 'string' || !body.model || body.stream)
         throw Error('仅支持指定模型的非流式请求');
-      const active = listAccounts(ctx).find((a) => a.enabled !== false);
+      const active = listAccounts(ctx).find((a) => a.enabled !== false && (!accountId || a.id === accountId));
       if (!active) throw Error('请先为该插件启用账号');
+      const models = catalog && catalog.expiresAt > Date.now() && catalog.id === active.id && catalog.apiKey === active.apiKey
+        ? catalog.models : await this.models(ctx, { accountId });
+      const current = listAccounts(ctx).find(a => a.enabled !== false && a.id === active.id && a.apiKey === active.apiKey);
+      if (!current) return { status: 403, body: { error: '账号已变化，请重新选择' } };
+      const model = models.find(m => m.id === body.model);
+      // 独立 SDK 宿主的旧账号可能只有密钥，没有持久化 ID。
+      const option = evaluateEntitlement({ account: { ...current, id: current.id || 'local' }, model, evidence: !!model });
+      if (option.state !== 'authorized') return { status: option.unavailableReason === 'exhausted' ? 429 : 403,
+        body: { error: formatUnavailableReason(option.unavailableReason, option) } };
       const r = await fetch(baseUrl + '/chat/completions', {
         method: 'POST',
         redirect: 'error',
@@ -100,12 +118,12 @@ export function createOpenAIHttpPlugin({ id, baseUrl, capabilities = ['text'], g
       });
       return { status: r.status, body: await r.json() };
     },
-    async testModel(ctx, { model, prompt }) {
+    async testModel(ctx, { model, prompt, accountId }) {
       const t0 = Date.now();
       const { status, body } = await this.execute(ctx, {
         model,
         messages: [{ role: 'user', content: String(prompt || '') }],
-      });
+      }, { accountId });
       const r = { status, ok: status >= 200 && status < 300 };
       const text = body?.choices?.[0]?.message?.content || '';
       return {
@@ -139,6 +157,7 @@ export function createOpenAIHttpPlugin({ id, baseUrl, capabilities = ['text'], g
           existing.apiKey = apiKey;
           existing.baseUrl = baseUrl;
           existing.enabled = true;
+          existing.revision = randomUUID();
         } else {
           list.push({ id: randomUUID().slice(0, 8), label, apiKey, baseUrl, enabled: true });
         }

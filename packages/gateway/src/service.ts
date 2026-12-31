@@ -31,6 +31,7 @@ import { PluginHost } from './plugin-host.js';
 import {
   createCodeInstaller,
   extractGitHubRepo,
+  reconcileStagedOrphans,
   samePluginSource,
   SOURCE_CONFLICT_REPO_ERROR,
 } from './code-install.js';
@@ -161,6 +162,11 @@ function saveRemovedBuiltins(idsList: string[]) {
 }
 const persistedPlugins = read('plugins') || {};
 const persistedOverrides = read('overrides') || {};
+try {
+  reconcileStagedOrphans(home, { ...persistedPlugins, ...persistedOverrides });
+} catch {
+  // 保守对账异常不阻塞网关启动
+}
 let cleanedLegacyPlugins = false;
 for (const id of Object.keys(persistedPlugins)) {
   if (builtinIds.includes(id) && !Object.hasOwn(persistedOverrides, id)) {
@@ -1052,7 +1058,7 @@ async function dispatch(action: string, a: any): Promise<any> {
       const canaryVerify = isActualUpgrade
         ? async (pluginId: string) => {
             if (!pluginHost.has(pluginId)) return;
-            await pluginHost.loadOne(pluginId, true);
+            await pluginHost.probeLoadedPlugin(pluginId);
           }
         : undefined;
       if (products.some((p) => p.id === item.id)) {

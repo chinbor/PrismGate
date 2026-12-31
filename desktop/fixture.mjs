@@ -1,7 +1,7 @@
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 
-export function respond(manifest, action, plugin) {
+export function respond(manifest, action, plugin, ctx) {
   const { id, service } = manifest;
   const accounts = id === 'flow' ? [] : [{ id: 'fixture', label: 'test', enabled: true, status: 'ok' }];
   if (action === 'accounts') return accounts;
@@ -20,6 +20,18 @@ export function respond(manifest, action, plugin) {
       guides: plugin.guides(),
     };
   if (action === 'testModel') return { ok: true, text: '测试响应', images: [], videos: [], audios: [] };
-  if (action === 'models' && !manifest.prerequisites?.length)
-    return [{ id: id === 'flow' ? 'fixture'.repeat(30) : 'vid', category: 'video' }];
+  if (action === 'models' && !manifest.prerequisites?.length) {
+    if (ctx?.store && !ctx.store.read('ext-accounts/' + id)?.length) {
+      ctx.store.save('ext-accounts/' + id, [{ id: 'fixture', label: 'test', enabled: true, status: 'ok' }]);
+    }
+    return [
+      {
+        id: id === 'flow' ? 'fixture'.repeat(30) : 'vid',
+        category: 'video',
+        accountId: 'fixture',
+        accountIds: ['fixture'],
+        accountOptions: [{ accountId: 'fixture', allowed: true }],
+      },
+    ];
+  }
 }

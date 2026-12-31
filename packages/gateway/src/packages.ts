@@ -5,7 +5,7 @@ import { capabilities as allowedCapabilities, codeFiles, isCodeManifest, safeFil
 import * as sdkValidation from '../../plugin-sdk/validation.mjs';
 import { diffPermissions, extractChangelogRange, fetchGitHubCompareSummary } from './changelog.js';
 import { createCodeInstaller, extractGitHubRepo, samePluginSource, SOURCE_CONFLICT_REPO_ERROR } from './code-install.js';
-import { isOfficialOverridePackage } from './plugin-registry.js';
+import { isOfficialOverridePackage, OFFICIAL_PLUGIN_PREFIX } from './plugin-registry.js';
 import { fetchSignedRegistry } from './registry-client.js';
 import { getAppVersion } from './app-updater.js';
 import path from 'node:path';
@@ -1122,6 +1122,45 @@ async function bundled(input: any, load: (name: string) => Promise<string | unde
   return { ...parsed, ...await readBundle(JSON.parse(input.package), JSON.parse(input.manifest), input, load) };
 }
 
+const OFFICIAL_PACKAGE_SOURCE_ERROR = '非受信任来源不得使用 @prismgate/ 官方包名';
+
+function officialPackageNameFor(id: unknown): string {
+  return OFFICIAL_PLUGIN_PREFIX + String(id || '');
+}
+
+/**
+ * npm / 本地目录 / .tgz 不得仅凭包名静默获得官方身份。
+ * 本地目录对随包内置 ID 的精确 `@prismgate/plugin-<id>` 热覆盖仍放行，以兼容现有官方测试夹具。
+ */
+function assertTrustedOfficialSource(parsed: any, kind: string) {
+  const pkg = typeof parsed?.packageName === 'string' ? parsed.packageName : '';
+  const id = typeof parsed?.id === 'string' ? parsed.id : '';
+  const expected = officialPackageNameFor(id);
+  const builtin = ids.includes(id);
+  const claimsOfficialScope = pkg.startsWith('@prismgate/');
+  const claimsOfficialIdentity = Boolean(
+    parsed?.officialOverride || parsed?.tier === 'official' || (claimsOfficialScope && pkg === expected),
+  );
+
+  if (claimsOfficialScope && pkg !== expected) {
+    throw Error(builtin ? '内置产品不可覆盖' : OFFICIAL_PACKAGE_SOURCE_ERROR);
+  }
+  if (kind === 'git') return parsed;
+  if (
+    process.env.PRISMGATE_ALLOW_LOCAL_OFFICIAL_OVERRIDE === '1' &&
+    kind === 'folder' &&
+    builtin &&
+    parsed?.officialOverride === true &&
+    pkg === expected
+  ) {
+    return parsed;
+  }
+  if (claimsOfficialIdentity || builtin) {
+    throw Error(builtin ? '内置产品不可覆盖' : OFFICIAL_PACKAGE_SOURCE_ERROR);
+  }
+  return parsed;
+}
+
 function extractTgzFiles(raw: Buffer): Map<string, string> {
   const chunksByFile = new Map<string, Buffer[]>();
   const tar = list({
@@ -1159,7 +1198,13 @@ function extractTgzFiles(raw: Buffer): Map<string, string> {
 async function previewCore(a: any) {
   const { kind, spec = '' } = a;
   check(typeof spec === 'string' && spec.length <= 300 && !spec.includes('..'));
-  if (kind === 'folder') return { ...await bundled(a, async name => a.bundleFiles?.[name]), kind, source: '本地文件夹' };
+  if (kind === 'folder') {
+    const parsed = assertTrustedOfficialSource(
+      await bundled(a, async name => a.bundleFiles?.[name]),
+      kind,
+    );
+    return { ...parsed, kind, source: '本地文件夹' };
+  }
   if (kind === 'tgz') {
     check(typeof a.archiveBase64 === 'string' && a.archiveBase64.length > 0, '请选择有效的 .tgz 压缩包');
     const maxBytes = 8 * 1024 * 1024;
@@ -1174,15 +1219,18 @@ async function previewCore(a: any) {
       if (err instanceof Error && err.message === '插件包格式错误') throw err;
       throw Error('无法解析 .tgz 压缩包，请确认是有效的 npm 归档');
     }
-    const parsed = await bundled(
-      {
-        package: files.get('package/package.json'),
-        manifest: files.get('package/prism-plugin.json'),
-        readme: files.get('package/README.md'),
-        changelog: files.get('package/CHANGELOG.md'),
-        icon: files.get('package/icon.svg'),
-      },
-      async (name) => files.get('package/' + name),
+    const parsed = assertTrustedOfficialSource(
+      await bundled(
+        {
+          package: files.get('package/package.json'),
+          manifest: files.get('package/prism-plugin.json'),
+          readme: files.get('package/README.md'),
+          changelog: files.get('package/CHANGELOG.md'),
+          icon: files.get('package/icon.svg'),
+        },
+        async (name) => files.get('package/' + name),
+      ),
+      'tgz',
     );
     const safeFileName = path
       .basename(String(a.fileName || ''))
@@ -1286,13 +1334,13 @@ async function previewCore(a: any) {
     '归档完整性错误',
   );
   const files = extractTgzFiles(raw);
-  const parsed = await bundled({
+  const parsed = assertTrustedOfficialSource(await bundled({
     package: files.get('package/package.json'),
     manifest: files.get('package/prism-plugin.json'),
     readme: files.get('package/README.md'),
     changelog: files.get('package/CHANGELOG.md'),
     icon: files.get('package/icon.svg'),
-  }, async name => files.get('package/' + name));
+  }, async name => files.get('package/' + name)), 'npm');
   check(parsed.packageName === name && parsed.version === meta.version);
   return { ...parsed, source: spec, kind, integrity: meta.dist.integrity };
 }

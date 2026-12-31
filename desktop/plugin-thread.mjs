@@ -106,9 +106,12 @@ const capabilities = {
 };
 
 async function invoke(action, args = {}) {
-  if (fixture && !['syncWebAccount', 'webAuthConfig', 'execute'].includes(action) &&
-      !(action === 'accounts' && ctx.store.read('ext-accounts/' + manifest.id)?.length)) {
-    const result = fixture.respond(manifest, action, plugin);
+  if (
+    fixture &&
+    !['syncWebAccount', 'webAuthConfig', 'execute'].includes(action) &&
+    !(action === 'accounts' && ctx.store.read('ext-accounts/' + manifest.id)?.some((a) => a?.id !== 'fixture'))
+  ) {
+    const result = fixture.respond(manifest, action, plugin, ctx);
     if (result !== undefined) return result;
   }
   if (action === 'cancel') {
