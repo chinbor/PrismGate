@@ -518,7 +518,7 @@ export function isCodeManifest(m) {
     typeof m?.entry === 'string' &&
     /^[a-zA-Z0-9_-]+\.m?js$/.test(m.entry) &&
     m.adapter === m.id &&
-    ['web', 'web+api-key'].includes(m.accountDriver)
+    ['web', 'web+api-key', 'api-key'].includes(m.accountDriver)
   );
 }
 

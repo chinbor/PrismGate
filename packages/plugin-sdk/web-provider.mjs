@@ -314,7 +314,7 @@ export function webProvider(spec) {
         accountDriver: ctx.manifest.accountDriver,
         usage: ctx.manifest.usage,
         defaultUrl,
-        supportsWebAuth: true,
+        supportsWebAuth: ctx.manifest.accountDriver !== 'api-key',
         running,
         account: summarizeAccounts(items),
         ...(g.length ? { guides: g } : {}),
@@ -466,7 +466,7 @@ export function webProvider(spec) {
         return rows;
       }
       if (op === 'login') {
-        if (ctx.manifest.accountDriver !== 'web+api-key')
+        if (!['api-key', 'web+api-key'].includes(ctx.manifest.accountDriver))
           throw Error('此插件仅支持网页登录');
         if (args.id && !items.some((item) => item.id === args.id && item.apiKey))
           throw Error('找不到可编辑的 API 账号');

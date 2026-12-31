@@ -4,7 +4,15 @@ import { MarkdownView } from '../../desktop/src/pages/MarkdownView.js';
 import { type FetchMediaPreview, MediaPreview } from '../../desktop/src/pages/MediaPreview.js';
 
 export type PlaygroundPageProps = {
-  options: Array<{ id: string; label?: string; kind?: string; product?: string; name?: string; offline?: boolean }>;
+  options: Array<{
+    id: string;
+    label?: string;
+    kind?: string;
+    category?: string;
+    product?: string;
+    name?: string;
+    offline?: boolean;
+  }>;
   products: any[];
   installed: any[];
   online: boolean;
@@ -136,9 +144,9 @@ function inferModality(kind?: string, textHint?: string): Exclude<ModalityKey, '
   if (raw === 'text' || raw === 'chat' || raw === 'llm') return 'chat';
 
   const hint = String(textHint || '').toLowerCase();
-  if (/video|veo|sora|kling|runway|luma|vids|视频/.test(hint)) return 'video';
+  if (/video|视频/.test(hint)) return 'video';
   if (/music|audio|speech|tts|voice|sound|音乐|语音|音频/.test(hint)) return 'audio';
-  if (/image|imagen|flux|dall|midjourney|banana|draw|画图|生图|图像/.test(hint)) return 'image';
+  if (/image|draw|画图|生图|图像/.test(hint)) return 'image';
   return 'chat';
 }
 
@@ -282,7 +290,7 @@ export function PlaygroundPage({
             ? id.slice(slashIdx + 1)
             : id);
       const label = opt.label || model || id;
-      const modality = inferModality(opt.kind, `${label} ${model} ${id}`);
+      const modality = inferModality(opt.kind ?? opt.category, `${label} ${model}`);
       const groupName = productNameMap.get(product) || product;
       return {
         id,
@@ -790,36 +798,60 @@ export function PlaygroundPage({
               <div className="flex gap-1.5 overflow-x-auto pb-1 min-w-0">
                 {history.map((item) => {
                   const isActive = activeRun?.id === item.id;
+                  const replayModel = normalizedOptions.find((option) =>
+                    option.product === item.product && option.model === item.model);
                   const dotCls = item.pending
                     ? 'bg-warning'
                     : item.ok
                       ? 'bg-positive'
                       : 'bg-critical';
                   return (
-                    <button
+                    <div
                       key={item.id}
-                      type="button"
-                      onClick={() => {
-                        setActiveRunId(item.id);
-                        setPrompt(item.prompt);
-                      }}
                       className={
-                        'shrink-0 max-w-[196px] px-2.5 py-1.5 rounded-control border text-left transition-colors duration-150 ' +
+                        'shrink-0 w-[196px] max-w-full rounded-control border ' +
                         (isActive
                           ? 'border-accent/45 bg-picked text-ink'
-                          : 'border-edge bg-raised/70 text-soft hover:text-ink hover:border-edge-strong')
+                          : 'border-edge bg-raised/70 text-soft')
                       }
-                      title={`${item.modelLabel} · ${formatClock(item.createdAt)}\n${item.prompt}`}
                     >
-                      <div className="flex items-center gap-1.5 text-[11px] min-w-0">
-                        <span className={`size-1.5 rounded-full shrink-0 ${dotCls}`} aria-hidden="true" />
-                        <span className="font-medium text-ink truncate flex-1">{item.modelLabel}</span>
-                        <span className="font-mono text-[10px] text-muted tabular-nums shrink-0">
-                          {formatDuration(item.elapsedMs)}
+                      <button
+                        type="button"
+                        aria-pressed={isActive}
+                        className="block w-full min-w-0 px-2.5 py-1.5 text-left hover:text-ink"
+                        onClick={() => {
+                          setActiveRunId(item.id);
+                          setPrompt(item.prompt);
+                        }}
+                        title={`${item.modelLabel} · ${formatClock(item.createdAt)}\n${item.prompt}`}
+                      >
+                        <span className="flex items-center gap-1.5 text-[11px] min-w-0">
+                          <span className={`size-1.5 rounded-full shrink-0 ${dotCls}`} aria-hidden="true" />
+                          <span className="font-medium text-ink truncate flex-1">{item.modelLabel}</span>
+                          <span className="font-mono text-[10px] text-muted tabular-nums shrink-0">
+                            {formatDuration(item.elapsedMs)}
+                          </span>
                         </span>
+                        <span className="block text-[10.5px] text-muted truncate mt-0.5">{item.prompt}</span>
+                      </button>
+                      <div className="flex justify-end border-t border-edge px-2 py-1">
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          disabled={!replayModel}
+                          title={replayModel ? undefined : '历史模型已不在当前模型列表中'}
+                          onClick={() => {
+                            if (!replayModel) return;
+                            setActiveRunId(item.id);
+                            setPrompt(item.prompt);
+                            setModalityFilter(replayModel.modality);
+                            setSelectedId(replayModel.id);
+                          }}
+                        >
+                          填入复跑
+                        </Button>
                       </div>
-                      <div className="text-[10.5px] text-muted truncate mt-0.5">{item.prompt}</div>
-                    </button>
+                    </div>
                   );
                 })}
               </div>

@@ -202,6 +202,8 @@ function App() {
     [sidebarCollapsed, setSidebarCollapsed] = useState(false),
     [coreConfigPlugin, setCoreConfigPlugin] = useState<CorePluginItem | null>(null),
     [mcpInfo, setMcpInfo] = useState<any>(null),
+    [overviewStats, setOverviewStats] = useState<any>(null),
+    [overviewQuotas, setOverviewQuotas] = useState<any[]>([]),
     [activePanelId, setActivePanelId] = useState(''),
     [page, P] = useState(1),
     [services, S] = useState<any[]>([]),
@@ -684,6 +686,58 @@ function App() {
         live = false;
       };
     }
+    if (mode === 'overview') {
+      api('usage', { days: 7 })
+        .then((u) => {
+          if (live && u) setOverviewStats(u);
+        })
+        .catch(() => {});
+      const activeList = [
+        ...products.map((x) => ({ id: x.id, name: x.name || x.id })),
+        ...enabledExtensions
+          .map((e: any) => e?.current)
+          .filter((c: any) => c?.id && !products.some((p) => p.id === c.id))
+          .map((c: any) => ({ id: c.id, name: c.name || c.id })),
+      ];
+      Promise.all(
+        activeList.map(async (item) => {
+          try {
+            const accs = await api('accounts', { product: item.id, includeBenefits: true });
+            if (!Array.isArray(accs)) return null;
+            const withInfo = accs.find((a: any) => {
+              const info = a?.accountInfo;
+              if (!info || a?.enabled === false) return false;
+              return Boolean(
+                info.tier ||
+                  typeof info.credits === 'number' ||
+                  typeof info.computeUnits === 'number' ||
+                  typeof info.runtimeCount === 'number' ||
+                  (Array.isArray(info.eligibleGpus) && info.eligibleGpus.length > 0) ||
+                  (Array.isArray(info.quotas) && info.quotas.length > 0),
+              );
+            });
+            if (!withInfo?.accountInfo) return null;
+            const info = withInfo.accountInfo;
+            return {
+              pluginId: item.id,
+              pluginName: item.name,
+              tier: info.tier ?? null,
+              credits: typeof info.credits === 'number' ? info.credits : null,
+              computeUnits: typeof info.computeUnits === 'number' ? info.computeUnits : null,
+              unitsPerHour: typeof info.unitsPerHour === 'number' ? info.unitsPerHour : null,
+              runtimeCount: typeof info.runtimeCount === 'number' ? info.runtimeCount : null,
+              eligibleGpus: Array.isArray(info.eligibleGpus) ? info.eligibleGpus : undefined,
+              quotas: Array.isArray(info.quotas) ? info.quotas : undefined,
+              note: typeof info.note === 'string' ? info.note : undefined,
+            };
+          } catch {
+            return null;
+          }
+        }),
+      ).then((results) => {
+        if (live) setOverviewQuotas(results.filter(Boolean));
+      });
+    }
     if (mode === 'mcp') {
       api('mcpConfig')
         .then((x) => {
@@ -1123,6 +1177,14 @@ function App() {
               ensureMarketSynced('official');
             }}
             onCopyEndpoint={() => copyText(endpointUrl, '接口地址已复制')}
+            todaySummary={overviewStats?.summary?.today}
+            dailySeries={overviewStats?.daily_series}
+            accountQuotas={overviewQuotas}
+            onOpenPlayground={workbench.isPageEnabled('playground') ? () => setPage(7) : undefined}
+            onOpenDiagnostics={() => {
+              setSettingsSectionReq((prev) => ({ section: 'diag', seq: (prev?.seq ?? 0) + 1 }));
+              setPage(6);
+            }}
           />
         );
       }
@@ -1296,13 +1358,19 @@ function App() {
               item.tier === 'official' && !(cat.official || []).some((o: any) => o.id && o.id === item.id),
           ),
         ];
-        const extTopicUpdate = ext?.current?.id ? topicUpdates?.[ext.current.id] : undefined;
+        const isOfficialTarget = Boolean(
+          !ext ||
+            ext?.tier === 'official' ||
+            ext?.current?.tier === 'official' ||
+            /^@prismgate\/plugin-/.test(String(ext?.current?.packageName || '')),
+        );
+        const extTopicUpdate = !isOfficialTarget && ext?.current?.id ? topicUpdates?.[ext.current.id] : undefined;
         const hasExtTopicUpdate = Boolean(extTopicUpdate && extTopicUpdate.latestCommit !== ext?.current?.commit);
-        const availableUpdate = ext
-          ? hasExtTopicUpdate
+        const availableUpdate = isOfficialTarget
+          ? findOfficialUpdate(ext?.current || p, officialCatalog)
+          : hasExtTopicUpdate
             ? { kind: 'git', spec: extTopicUpdate!.latestSpec }
-            : findCommunityUpdate(ext.current, [...(cat.topic || []), ...(cat.community || [])])
-          : findOfficialUpdate(p, officialCatalog);
+            : findCommunityUpdate(ext.current, [...(cat.topic || []), ...(cat.community || [])]);
         return (
           <PluginAboutView
             key={[target.id, pack.version, pack.bundleSha256, pack.commit].join(':')}
@@ -1402,6 +1470,12 @@ function App() {
             rowsLength={rows.length}
             loading={loading}
             jobs={jobs}
+            rawRows={rows}
+            onSelectTask={(row) => {
+              if (row?.id) openTaskDetail(row.id);
+            }}
+            fetchMediaPreview={(args) => api('fetchMediaPreview', args)}
+            tr={tr}
             onQuery={(value) => {
               Q(value);
               setOffset(0);
@@ -1480,6 +1554,17 @@ function App() {
               const mcpCore = resolveCorePlugins(cat.corePlugins).find((item) => item.id === 'core.mcp');
               if (mcpCore) setCoreConfigPlugin(mcpCore);
             }}
+            onEnableMcp={() =>
+              work(async () => {
+                const res = await api('toggleCorePlugin', { id: 'core.mcp', enabled: true });
+                if (Array.isArray(res?.corePlugins)) {
+                  setCat((prev: any) => ({ ...prev, corePlugins: res.corePlugins }));
+                }
+                const fresh = await api('mcpConfig');
+                setMcpInfo(fresh);
+                showToast('已启用 MCP 工具服务');
+              }, 'enable-mcp')
+            }
           />
         );
       case 'settings':

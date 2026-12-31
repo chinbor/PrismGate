@@ -410,6 +410,8 @@ async function get(url: string, max = 262144, options: FetchOptions = {}) {
   if (url.startsWith('https://api.github.com/')) {
     if (!headers.accept) headers.accept = 'application/vnd.github+json';
     if (!headers['user-agent']) headers['user-agent'] = 'PrismGate';
+    const ghToken = process.env.GITHUB_TOKEN || process.env.GH_TOKEN;
+    if (ghToken && !headers.authorization) headers.authorization = 'Bearer ' + ghToken;
   }
   if (options.noCache) {
     headers['cache-control'] = 'no-cache';
@@ -1202,22 +1204,47 @@ async function previewCore(a: any) {
     const repo = sub ? sub[1] : m![1];
     const subdir = sub ? sub[3] : '';
     const api = 'https://api.github.com/repos/' + repo;
-    const repoMeta = await json(api, { noCache: true, allowRedirect: true });
+    const rawRef = sub ? sub[2] : m![2];
+    const hasExactSha = typeof rawRef === 'string' && /^[a-f0-9]{40}$/.test(rawRef);
+    let repoMeta: any = null;
+    try {
+      repoMeta = await json(api, { noCache: true, allowRedirect: true });
+    } catch (err) {
+      if (!hasExactSha) throw err;
+    }
     const canonicalRepo =
       typeof repoMeta?.full_name === 'string' && SAFE_REPO_FULLNAME_RE.test(repoMeta.full_name.trim())
         ? repoMeta.full_name.trim()
         : repo;
-    const ref = (sub ? sub[2] : m![2]) || repoMeta?.default_branch;
+    const ref = rawRef || repoMeta?.default_branch;
     const canonicalApi = 'https://api.github.com/repos/' + canonicalRepo;
-    const commit = (await json(canonicalApi + '/commits/' + encodeURIComponent(ref), { noCache: true, allowRedirect: true })).sha;
+    let commit = '';
+    if (hasExactSha) {
+      commit = rawRef;
+      if (repoMeta) {
+        const resolved = await json(canonicalApi + '/commits/' + encodeURIComponent(ref), { noCache: true, allowRedirect: true }).catch(() => null);
+        if (resolved?.sha) check(resolved.sha === rawRef);
+      }
+    } else {
+      commit = (await json(canonicalApi + '/commits/' + encodeURIComponent(ref), { noCache: true, allowRedirect: true })).sha;
+    }
     check(/^[a-f0-9]{40}$/.test(commit) && (!/^[a-f0-9]{40}$/.test(ref) || commit === ref));
-    const base = 'https://raw.githubusercontent.com/' + canonicalRepo + '/' + commit + '/' + (subdir ? subdir + '/' : '');
+    const subPath = subdir ? subdir + '/' : '';
+    const base = 'https://raw.githubusercontent.com/' + canonicalRepo + '/' + commit + '/' + subPath;
+    const cdnBase = 'https://cdn.jsdelivr.net/gh/' + canonicalRepo + '@' + commit + '/' + subPath;
+    const fetchGitFile = async (rel: string, limit = 262144) => {
+      try {
+        return await get(base + rel, limit, { noCache: true });
+      } catch {
+        return await get(cdnBase + rel, limit, { noCache: true });
+      }
+    };
     const [pkgBuf, manifestBuf, readmeBuf, changelogBuf, iconBuf] = await Promise.all([
-      get(base + 'package.json', 262144, { noCache: true }),
-      get(base + 'prism-plugin.json', 262144, { noCache: true }),
-      get(base + 'README.md', 262144, { noCache: true }).catch(() => null),
-      get(base + 'CHANGELOG.md', 262144, { noCache: true }).catch(() => null),
-      get(base + 'icon.svg', 16384, { noCache: true }).catch(() => null),
+      fetchGitFile('package.json', 262144),
+      fetchGitFile('prism-plugin.json', 262144),
+      fetchGitFile('README.md', 262144).catch(() => null),
+      fetchGitFile('CHANGELOG.md', 262144).catch(() => null),
+      fetchGitFile('icon.svg', 16384).catch(() => null),
     ]);
     const parsed = await bundled({
         package: pkgBuf.toString(),
@@ -1225,7 +1252,7 @@ async function previewCore(a: any) {
         readme: readmeBuf?.toString(),
         changelog: changelogBuf?.toString(),
         icon: iconBuf?.toString('utf8'),
-      }, async name => (await get(base + name, 262144, { noCache: true })).toString());
+      }, async name => (await fetchGitFile(name, 262144)).toString());
     if (parsed.officialOverride || parsed.tier === 'official') {
       const normalizedRepo = canonicalRepo.replace(/\.git$/i, '').toLowerCase();
       const isOfficialRepo =

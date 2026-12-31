@@ -297,11 +297,18 @@ export function PluginModelsTab({
                   )}
                   {showSeparateComputeTier && <Tag className="h-6 leading-none">{x.computeTier}</Tag>}
                   <Tag className="h-6 leading-none">{tr(x.category)}</Tag>
-                  {offlineMeta && (
+                  {offlineMeta ? (
                     <span title={offlineMeta.detail} className="inline-flex items-center">
                       <Tag className="h-6 leading-none">{offlineMeta.label}</Tag>
                     </span>
-                  )}
+                  ) : notebookGuided ? (
+                    <span
+                      title="支持通过 CLI 复用或申请算力；若暂无法自动申请，可点击「Notebook」在网页端打开内置 Notebook 手动运行"
+                      className="inline-flex items-center"
+                    >
+                      <Tag accent className="h-6 leading-none">支持 Notebook</Tag>
+                    </span>
+                  ) : null}
                   {isExhausted ? (
                     <Badge tone="danger" value="额度耗尽" className="min-w-[80px] h-6 justify-center shrink-0" />
                   ) : isLowQuota ? (
@@ -319,11 +326,17 @@ export function PluginModelsTab({
                     />
                   )}
                   <span className="inline-flex items-center gap-1 shrink-0 ml-1">
-                    {x.notebookUrl && x.offline && !allowOfflineTest ? (
-                      <Button size="sm" variant="primary" onClick={onOpenDeployGuide}>
-                        查看部署说明
+                    {x.notebookUrl && (
+                      <Button
+                        size="sm"
+                        variant={x.offline && !allowOfflineTest ? 'primary' : 'ghost'}
+                        title="在网页端打开或定位内置 Notebook 手动部署运行"
+                        onClick={onOpenDeployGuide}
+                      >
+                        {x.offline && !allowOfflineTest ? '查看部署说明' : 'Notebook ↗'}
                       </Button>
-                    ) : !x.offline || allowOfflineTest ? (
+                    )}
+                    {!x.offline || allowOfflineTest ? (
                       <Button
                         size="sm"
                         disabled={loading || (!allowOfflineTest && isUnavailable)}

@@ -14,6 +14,7 @@ export type McpPageProps = {
   onRefresh: () => void;
   onCopy: (text: string, msg?: string) => void;
   onOpenConfig?: () => void;
+  onEnableMcp?: () => void;
 };
 
 type ClientTabKey = 'claude' | 'cursor' | 'generic';
@@ -57,7 +58,7 @@ function isToolEnabled(toolName: string, mcpEnabled: boolean, config?: Record<st
   return true;
 }
 
-export function McpPage({ mcpInfo, loading, onRefresh, onCopy, onOpenConfig }: McpPageProps) {
+export function McpPage({ mcpInfo, loading, onRefresh, onCopy, onOpenConfig, onEnableMcp }: McpPageProps) {
   const [clientTab, setClientTab] = useState<ClientTabKey>('claude');
 
   const enabled = mcpInfo ? mcpInfo.enabled !== false : false;
@@ -115,7 +116,12 @@ export function McpPage({ mcpInfo, loading, onRefresh, onCopy, onOpenConfig }: M
             </p>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <div className="flex max-w-full flex-wrap items-center gap-2">
+            {mcpInfo?.enabled === false && onEnableMcp && (
+              <Button size="sm" variant="primary" disabled={loading} onClick={onEnableMcp}>
+                一键启用 MCP 服务
+              </Button>
+            )}
             {onOpenConfig && (
               <Button size="sm" onClick={onOpenConfig}>
                 配置工具权限 ⚙
