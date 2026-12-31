@@ -26,5 +26,5 @@
       "@prismgate/ui/*": ["../packages/ui/src/*"]
     }
   },
-  "include": ["src", "../packages/gateway/src", "../packages/ui/src"]
+  "include": ["src", "../packages/gateway/src", "../packages/ui/src", "../plugins/core-*"]
 }

@@ -1,0 +1,11 @@
+{
+  "id": "core.access",
+  "dir": "core-access",
+  "name": "API 接入",
+  "description": "管理 OpenAI 兼容网关地址、子密钥签发与客户端接入示例。",
+  "category": "manage",
+  "pageKey": "access",
+  "defaultEnabled": true,
+  "disableImpact": "隐藏 API 接入与子密钥管理页（已签发密钥不受影响）",
+  "configSchema": []
+}

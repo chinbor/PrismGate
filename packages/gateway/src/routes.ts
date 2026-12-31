@@ -271,7 +271,11 @@ export function quoteExpiry(now: number, evidenceExpiresAt: number) {
 
 type Group = { name: string; policy: 'priority' | 'manual' | 'session'; targets: string[] };
 type Run = ReturnType<typeof executor>;
-export function router(run: Run, read: (id: string) => any, save: (id: string, v: any) => void, health?: HealthTracker, hosted?: (id: string) => boolean) {
+export function router(run: Run, read: (id: string) => any, save: (id: string, v: any) => void, health?: HealthTracker, hosted?: (id: string) => boolean,
+  isRoutesPluginEnabled: () => boolean = () => true) {
+  const routesDisabled = (model: unknown) =>
+    typeof model === 'string' && model.startsWith('group/') && !isRoutesPluginEnabled();
+  const disabledError = '路由策略内置插件已停用，请改用直连模型或重新开启路由策略';
   const groups = (): Group[] => read('groups') || [];
   function providers() {
     const installed: any[] = Object.values(read('plugins') || {});
@@ -368,6 +372,7 @@ export function router(run: Run, read: (id: string) => any, save: (id: string, v
     return choose(available, group?.policy === 'session' ? session : undefined);
   }
   async function edit(action: string, a: any) {
+    if (action === 'route' && routesDisabled(a.model)) throw Error(disabledError);
     if (action === 'route') return (await select(a.model, String(a.session || 'default'))).id;
     if (action === 'options')
       return (await models()).map(m => ({ id: m.id, model: m.model, category: m.category, ...summary(m) }));
@@ -513,6 +518,7 @@ export function router(run: Run, read: (id: string) => any, save: (id: string, v
     app.post('/api/v1-gateway/route-preview', async (req: any, reply) => {
       reply.header('Cache-Control', 'no-store');
       const { endpoint, body } = req.body || {};
+      if (routesDisabled(body?.model)) return reply.code(403).send({ error: disabledError });
       const key = req.headers['idempotency-key'];
       const kind = endpoint === '/v1/images/tasks' ? 'image' : endpoint === '/v1/videos' ? 'video' : null;
       if (!validKey(key) || !kind || typeof body?.model !== 'string' || /^(auto|group)\//.test(body.model))
@@ -534,6 +540,7 @@ export function router(run: Run, read: (id: string) => any, save: (id: string, v
     app.get('/api/v1-gateway/route-preview', async (req: any, reply) => {
       reply.header('Cache-Control', 'private, no-store');
       const model = req.query.model;
+      if (routesDisabled(model)) return reply.code(403).send({ error: disabledError });
       if (req.query.diagnostics !== undefined) {
         if (req.query.diagnostics !== '1' || typeof model !== 'string')
           return reject(reply, 400, 'INVALID_DIAGNOSTIC_REQUEST');
@@ -550,7 +557,7 @@ export function router(run: Run, read: (id: string) => any, save: (id: string, v
         object: 'list',
         data: [
           ...online.map((item) => ({ object: 'model', ...publicModel(item) })),
-          ...groups().map((g) => ({
+          ...(isRoutesPluginEnabled() ? groups() : []).map((g) => ({
             object: 'model',
             ...publicModel({
               id: 'group/' + g.name,
@@ -582,6 +589,7 @@ export function router(run: Run, read: (id: string) => any, save: (id: string, v
         });
       app.post(endpoint, async (req: any, reply) => {
         const body = req.body;
+        if (routesDisabled(body?.model)) return reply.code(403).send({ error: disabledError });
         if (typeof body?.model !== 'string') return reply.code(400).send({ error: '请指定模型' });
         const requestId = req.headers['idempotency-key'] || '';
         const token = req.headers['x-prism-quote'];

@@ -1,3 +1,4 @@
+import { createServer } from 'node:http';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
@@ -41,7 +42,7 @@ const {
   resolveCorePluginStates,
 } = coreMod;
 
-async function startService(home) {
+async function startService(home, pluginsDir = join(root, 'plugins')) {
   const proc = spawn(process.execPath, [join(desktopDir, 'dist/service.cjs')], {
     cwd: desktopDir,
     windowsHide: true,
@@ -49,6 +50,7 @@ async function startService(home) {
       ...process.env,
       NODE_ENV: 'test',
       PRISMGATE_API_PORT: '0',
+      PRISMGATE_PLUGINS_DIR: pluginsDir,
       PRISMGATE_NEXT_HOME: home,
     },
   });
@@ -130,7 +132,7 @@ test('createPluginKernel：mount/unmount 自动回收 tabs/themes/commands/hooks
     kernel.listTabs().map((t) => t.id),
     ['tab.b', 'tab.a'],
   );
-  assert.equal(kernel.listThemes().length, 1);
+  assert.equal(kernel.listThemes().length, 3);
   assert.equal(kernel.listCommands().length, 1);
 
   // 卸载 pluginA：逆序执行 onDispose，全部贡献零残留
@@ -142,7 +144,7 @@ test('createPluginKernel：mount/unmount 自动回收 tabs/themes/commands/hooks
     kernel.listTabs().map((t) => t.id),
     ['tab.b'],
   );
-  assert.equal(kernel.listThemes().length, 0);
+  assert.equal(kernel.listThemes().length, 2);
   assert.equal(kernel.listCommands().length, 0);
 
   const afterUnmountHook = await kernel.runHook('pre-route', { trace: [] });
@@ -152,7 +154,7 @@ test('createPluginKernel：mount/unmount 自动回收 tabs/themes/commands/hooks
   kernel.mount(pluginA);
   kernel.mount(pluginA);
   assert.equal(kernel.listTabs().filter((t) => t.id === 'tab.a').length, 1);
-  assert.equal(kernel.listThemes().length, 1);
+  assert.equal(kernel.listThemes().length, 3);
   assert.equal(kernel.listCommands().length, 1);
 
   // apply 失败自动回滚已注册资源
@@ -182,7 +184,7 @@ test('createPluginKernel：mount/unmount 自动回收 tabs/themes/commands/hooks
   assert.equal(kernel.isMounted('test.a'), false);
   assert.equal(kernel.isMounted('test.b'), false);
   assert.equal(kernel.listTabs().length, 0);
-  assert.equal(kernel.listThemes().length, 0);
+  assert.equal(kernel.listThemes().length, 2);
   assert.equal(kernel.listCommands().length, 0);
 });
 
@@ -266,16 +268,25 @@ test('createPluginKernel：runHook 洋葱管线顺序执行、载荷转换、短
   assert.equal(shortResult.reachedNever, false);
 });
 
-test('CORE_PLUGINS 清单与 resolveCorePluginStates：8 项默认全开，不含常驻基石 plugins/settings', () => {
-  assert.equal(CORE_PLUGINS.length, 8);
-  assert.equal(CORE_PLUGIN_IDS.size, 8);
+test('CORE_PLUGINS 清单与 resolveCorePluginStates：9 项默认全开，不含常驻基石 plugins/settings', () => {
+  assert.equal(CORE_PLUGINS.length, 9);
+  assert.equal(CORE_PLUGIN_IDS.size, 9);
   assert.equal(CORE_PLUGIN_IDS.has('plugins'), false);
   assert.equal(CORE_PLUGIN_IDS.has('settings'), false);
   assert.equal(CORE_PLUGIN_IDS.has('core.plugins'), false);
   assert.equal(CORE_PLUGIN_IDS.has('core.settings'), false);
 
+  assert.equal(CORE_PLUGIN_IDS.has('core.themes'), false);
+  for (const { apply, ...manifest } of CORE_PLUGINS) {
+    assert.equal(manifest.dir, manifest.id.replace('.', '-'));
+    assert.deepEqual(JSON.parse(readFileSync(join(root, 'plugins', manifest.dir, 'plugin.json'), 'utf8')), manifest);
+  }
   const defaults = resolveCorePluginStates();
-  assert.equal(defaults.length, 8);
+  for (const state of defaults) {
+    assert.equal(state.physicalDir, state.dir);
+    assert.deepEqual(state.config, Object.fromEntries(state.configSchema.map(f => [f.key, f.default])));
+  }
+  assert.equal(defaults.length, 9);
   assert.equal(defaults.every((p) => p.enabled === true && p.defaultEnabled === true), true);
 
   const partial = resolveCorePluginStates({ 'core.routes': false, 'core.mcp': false });
@@ -285,7 +296,7 @@ test('CORE_PLUGINS 清单与 resolveCorePluginStates：8 项默认全开，不�
 
   assert.deepEqual(
     WORKSPACE_PROFILES.map((p) => p.id),
-    ['full', 'gateway-minimal', 'creator-studio'],
+    ['full', 'gateway-minimal', 'creator-studio', 'mcp-developer'],
   );
 });
 
@@ -302,6 +313,17 @@ test('service.cjs 端到端：catalog 默认值、toggleCorePlugin、跨重启�
   });
 
   // 预埋已有 plugins / overrides / ext-accounts 数据，验证整个操作过程零破坏
+  const upstream = createServer((req, res) => {
+    res.setHeader('content-type', 'application/json');
+    if (req.url === '/v1/chat/completions') {
+      res.end(JSON.stringify({ choices: [{ message: { role: 'assistant', content: 'direct-ok' } }] }));
+      return;
+    }
+    res.end(JSON.stringify({ data: [{ id: 'demo', category: 'text' }] }));
+  });
+  upstream.listen(0, '127.0.0.1');
+  await once(upstream, 'listening');
+  t.after(() => upstream.close());
   const seedPlugins = {
     'demo-http': {
       current: {
@@ -309,7 +331,7 @@ test('service.cjs 端到端：catalog 默认值、toggleCorePlugin、跨重启�
         name: 'Demo HTTP',
         version: '1.0.0',
         service: 'demo-http-svc',
-        runtime: { type: 'openai-http', baseUrl: 'https://example.invalid/v1' },
+        runtime: { type: 'openai-http', baseUrl: 'http://127.0.0.1:' + upstream.address().port + '/v1' },
       },
       enabled: true,
     },
@@ -328,6 +350,8 @@ test('service.cjs 端到端：catalog 默认值、toggleCorePlugin、跨重启�
   try {
     seedDb.exec('PRAGMA journal_mode=WAL;CREATE TABLE IF NOT EXISTS config(id TEXT PRIMARY KEY,value TEXT NOT NULL)');
     const stmt = seedDb.prepare('INSERT OR REPLACE INTO config VALUES(?,?)');
+    stmt.run('groups', JSON.stringify([{ name: 'demo', targets: ['demo-http/demo'], policy: 'manual' }]));
+    stmt.run('core-plugins', JSON.stringify({ 'core.themes': false }));
     stmt.run('plugins', JSON.stringify(seedPlugins));
     stmt.run('overrides', JSON.stringify(seedOverrides));
     stmt.run('ext-accounts/demo-http', JSON.stringify(seedExtAccounts));
@@ -335,21 +359,47 @@ test('service.cjs 端到端：catalog 默认值、toggleCorePlugin、跨重启�
     seedDb.close();
   }
 
-  // 1. 首次启动：验证 catalog 默认返回全部 8 个 corePlugins（全部 enabled: true）与 3 个 workspaceProfiles
+  // 1. 首次启动：验证 catalog 默认返回全部 9 个 corePlugins（全部 enabled: true）与 4 个 workspaceProfiles
   activeService = await startService(home);
   const cat1 = await activeService.rpc('catalog');
-  assert.equal(cat1.corePlugins.length, 8);
+  assert.equal(cat1.corePlugins.length, 9);
   assert.equal(cat1.corePlugins.every((p) => p.enabled === true), true);
-  assert.equal(cat1.workspaceProfiles.length, 3);
+  assert.equal(cat1.workspaceProfiles.length, 4);
   assert.deepEqual(
     cat1.kernelContributions.tabs.map((tab) => tab.pageKey),
-    ['overview', 'route', 'tasks', 'stats', 'access'],
+    ['overview', 'playground', 'route', 'tasks', 'stats', 'access', 'mcp'],
   );
   assert.deepEqual(
     cat1.kernelContributions.themes.map((th) => th.id),
     ['dark', 'light'],
   );
-  assert.equal(cat1.kernelContributions.commands.length, 5);
+  assert.equal(cat1.kernelContributions.commands.length, 7);
+
+  const key = await activeService.rpc('issueKey', { name: 'routing' });
+  const headers = { authorization: 'Bearer ' + key, 'content-type': 'application/json' };
+  const base = 'http://127.0.0.1:' + cat1.apiPort;
+  const preview = model => fetch(base + '/api/v1-gateway/route-preview?model=' + encodeURIComponent(model), { headers });
+  assert.equal((await (await preview('group/demo')).json()).selected, 'demo-http/demo');
+  assert.equal(cat1.mcpEnabled, true);
+  const mcp = await activeService.rpc('mcpConfig');
+  assert.equal(mcp.baseUrl, base);
+  assert.equal(mcp.entryPath, join(desktopDir, 'mcp.mjs'));
+  assert.equal(mcp.nodePath, process.execPath);
+  assert.ok(mcp.tools.some(t => t.name === 'generate_video'));
+  const id = 'core.storage';
+  const storage = await activeService.rpc('corePluginConfig', { id });
+  assert.deepEqual(storage.config, { autoCleanEnabled: true, assetMaxGb: 5 });
+  const config = { autoCleanEnabled: false, assetMaxGb: 15 };
+  const saved = await activeService.rpc('saveCorePluginConfig', { id, config });
+  assert.deepEqual(saved.config, config);
+  assert.deepEqual(saved.corePlugins.find(p => p.id === id).config, config);
+  for (const invalid of [null, [], { other: true }, { autoCleanEnabled: 'false' }, { assetMaxGb: 0 }, { assetMaxGb: 101 }, { assetMaxGb: 1.5 }]) {
+    await assert.rejects(activeService.rpc('saveCorePluginConfig', { id, config: invalid }), /配置|必须/);
+  }
+  await activeService.rpc('saveCorePluginConfig', { id: 'core.mcp', config: { exposeVideo: false } });
+  const filtered = await activeService.rpc('mcpConfig');
+  assert.ok(!filtered.tools.some(t => t.name === 'generate_video'));
+  assert.ok(filtered.tools.some(t => t.name === 'generate_image'));
 
   // 2. toggleCorePlugin 关闭 core.analytics 与 core.routes，验证实时生效
   const t1 = await activeService.rpc('toggleCorePlugin', { id: 'core.analytics', enabled: false });
@@ -361,32 +411,55 @@ test('service.cjs 端到端：catalog 默认值、toggleCorePlugin、跨重启�
   assert.equal(t2.id, 'core.routes');
   assert.equal(t2.enabled, false);
 
+  assert.deepEqual(await activeService.rpc('usage'), {
+    disabled: true, total: 0, ok: 0, rate: 0, avgMs: 0, byProduct: [], topModels: [], byDay: [],
+  });
+  const blocked = await fetch(base + '/v1/chat/completions', {
+    method: 'POST', headers, body: JSON.stringify({ model: 'group/demo', messages: [] }),
+  });
+  assert.equal(blocked.status, 403);
+  assert.equal((await blocked.json()).error, '路由策略内置插件已停用，请改用直连模型或重新开启路由策略');
+  assert.equal((await preview('group/demo')).status, 403);
+  assert.equal((await (await preview('demo-http/demo')).json()).selected, 'demo-http/demo');
+  const direct = await fetch(base + '/v1/chat/completions', {
+    method: 'POST', headers, body: JSON.stringify({ model: 'demo-http/demo', messages: [{ role: 'user', content: 'test' }] }),
+  });
+  assert.equal(direct.status, 200);
+  assert.equal((await direct.json()).choices[0].message.content, 'direct-ok');
+  await activeService.rpc('toggleCorePlugin', { id: 'core.mcp', enabled: false });
+  assert.equal((await activeService.rpc('mcpConfig')).enabled, false);
+  assert.equal((await activeService.rpc('catalog')).mcpEnabled, false);
+  await activeService.rpc('toggleCorePlugin', { id: 'core.mcp', enabled: true });
   const cat2 = await activeService.rpc('catalog');
   assert.equal(cat2.corePlugins.find((p) => p.id === 'core.analytics')?.enabled, false);
   assert.equal(cat2.corePlugins.find((p) => p.id === 'core.routes')?.enabled, false);
   assert.deepEqual(
     cat2.kernelContributions.tabs.map((tab) => tab.pageKey),
-    ['overview', 'tasks', 'access'],
+    ['overview', 'playground', 'tasks', 'access', 'mcp'],
   );
 
   // 3. 重启 service.cjs，验证跨重启持久化
   await activeService.stop();
-  activeService = await startService(home);
+  activeService = await startService(home, join(home, 'missing-plugins'));
 
   const catAfterRestart = await activeService.rpc('catalog');
+  assert.deepEqual(catAfterRestart.corePlugins.map(({ enabled, config, ...def }) => def),
+    cat1.corePlugins.map(({ enabled, config, ...def }) => def));
+  assert.deepEqual((await activeService.rpc('corePluginConfig', { id })).config, config);
+  assert.equal(catAfterRestart.corePlugins.find(p => p.id === 'core.mcp').config.exposeVideo, false);
   assert.equal(catAfterRestart.corePlugins.find((p) => p.id === 'core.analytics')?.enabled, false);
   assert.equal(catAfterRestart.corePlugins.find((p) => p.id === 'core.routes')?.enabled, false);
   assert.equal(catAfterRestart.corePlugins.find((p) => p.id === 'core.overview')?.enabled, true);
   assert.deepEqual(
     catAfterRestart.kernelContributions.tabs.map((tab) => tab.pageKey),
-    ['overview', 'tasks', 'access'],
+    ['overview', 'playground', 'tasks', 'access', 'mcp'],
   );
 
   // 4. applyWorkspaceProfile 切换 gateway-minimal 与 full
   const pMinimal = await activeService.rpc('applyWorkspaceProfile', { profileId: 'gateway-minimal' });
   assert.equal(pMinimal.profileId, 'gateway-minimal');
   const minimalEnabled = pMinimal.corePlugins.filter((p) => p.enabled).map((p) => p.id);
-  assert.deepEqual(minimalEnabled, ['core.overview', 'core.routes', 'core.access', 'core.themes']);
+  assert.deepEqual(minimalEnabled, ['core.overview', 'core.routes', 'core.access']);
 
   const catMinimal = await activeService.rpc('catalog');
   assert.deepEqual(
@@ -398,14 +471,23 @@ test('service.cjs 端到端：catalog 默认值、toggleCorePlugin、跨重启�
     ['dark', 'light'],
   );
 
+  for (const [profileId, expected] of [
+    ['creator-studio', ['core.overview', 'core.playground', 'core.tasks', 'core.storage']],
+    ['mcp-developer', ['core.overview', 'core.access', 'core.mcp', 'core.routes', 'core.analytics']],
+  ]) {
+    const result = await activeService.rpc('applyWorkspaceProfile', { profileId });
+    assert.deepEqual(result.corePlugins.filter(p => p.enabled).map(p => p.id).sort(), expected.sort());
+    assert.deepEqual((await activeService.rpc('catalog')).registeredThemes.map(t => t.id), ['dark', 'light']);
+  }
   const pFull = await activeService.rpc('applyWorkspaceProfile', { profileId: 'full' });
   assert.equal(pFull.profileId, 'full');
   assert.equal(pFull.corePlugins.every((p) => p.enabled === true), true);
 
+  assert.equal((await activeService.rpc('usage', { days: 7 })).disabled, undefined);
   const catFull = await activeService.rpc('catalog');
   assert.deepEqual(
     catFull.kernelContributions.tabs.map((tab) => tab.pageKey),
-    ['overview', 'route', 'tasks', 'stats', 'access'],
+    ['overview', 'playground', 'route', 'tasks', 'stats', 'access', 'mcp'],
   );
 
   // 5. 非法 id / profileId 返回明确中文错误

@@ -1,0 +1,11 @@
+{
+  "id": "core.backup",
+  "dir": "core-backup",
+  "name": "配置与快照备份",
+  "description": "管理配置快照、备份与旧版数据迁移。",
+  "category": "system",
+  "featureKey": "backup",
+  "defaultEnabled": true,
+  "disableImpact": "隐藏设置内备份与旧版迁移区块（已有备份文件保留）",
+  "configSchema": []
+}

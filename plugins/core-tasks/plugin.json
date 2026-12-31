@@ -1,0 +1,20 @@
+{
+  "id": "core.tasks",
+  "dir": "core-tasks",
+  "name": "任务与作品",
+  "description": "查看历史生成任务、媒体预览与作品归档。",
+  "category": "workspace",
+  "pageKey": "tasks",
+  "defaultEnabled": true,
+  "disableImpact": "隐藏任务与作品页并暂停前端任务轮询（不删除历史任务与媒体）",
+  "configSchema": [
+    {
+      "key": "autoArchiveDays",
+      "label": "保留历史天数参考",
+      "type": "number",
+      "min": 1,
+      "max": 365,
+      "default": 30
+    }
+  ]
+}

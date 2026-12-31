@@ -1,0 +1,26 @@
+{
+  "id": "core.storage",
+  "dir": "core-storage",
+  "name": "存储治理",
+  "description": "管理隔离浏览器缓存、孤儿目录回收、资产配额与 SQLite 空间压缩。",
+  "category": "system",
+  "featureKey": "storage",
+  "defaultEnabled": true,
+  "disableImpact": "隐藏设置内存储面板并真正暂停后台自动缓存清理定时任务",
+  "configSchema": [
+    {
+      "key": "autoCleanEnabled",
+      "label": "启用后台定时缓存维护",
+      "type": "boolean",
+      "default": true
+    },
+    {
+      "key": "assetMaxGb",
+      "label": "本地资产上限（GB）",
+      "type": "number",
+      "min": 1,
+      "max": 100,
+      "default": 5
+    }
+  ]
+}

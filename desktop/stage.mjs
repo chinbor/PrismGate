@@ -62,6 +62,24 @@ const sdk = 'packages/plugin-sdk';
 mkdirSync(join(dest, sdk), { recursive: true });
 for (const f of ['index.mjs', 'instantiate.mjs', 'web-provider.mjs', 'provider.mjs', 'validation.mjs'])
   copyFileSync(resolve(desktop, '..', sdk, f), join(dest, sdk, f));
+const CORE_PLUGIN_DIRS = [
+  'core-overview',
+  'core-playground',
+  'core-routes',
+  'core-tasks',
+  'core-analytics',
+  'core-access',
+  'core-mcp',
+  'core-storage',
+  'core-backup',
+];
+for (const dir of CORE_PLUGIN_DIRS) {
+  const srcFile = join(pluginsDir, dir, 'plugin.json');
+  if (!existsSync(srcFile)) continue;
+  const dstFile = join(dest, 'plugins', dir, 'plugin.json');
+  mkdirSync(dirname(dstFile), { recursive: true });
+  copyFileSync(srcFile, dstFile);
+}
 const SAFE_PLUGIN_FILE = /^[A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)*$/;
 for (const id of JSON.parse(readFileSync(resolve(desktop, '../config/preinstalled.json'), 'utf8'))) {
   const pluginDir = join(pluginsDir, id);

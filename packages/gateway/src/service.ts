@@ -44,7 +44,8 @@ import {
 import { fetchMediaPreview, mediaMime } from './media-preview.js';
 import {
   CORE_PLUGINS,
-  CORE_PLUGIN_IDS,
+  validateCorePluginConfig,
+  resolveCorePluginConfig,
   WORKSPACE_PROFILES,
   createPluginKernel,
   resolveCorePluginStates,
@@ -302,6 +303,22 @@ function saveOverrideVersion(id: string, overrides: any) {
 
 const health = new HealthTracker();
 const kernel = createPluginKernel();
+function coreDefinition(input: unknown) {
+  const id = typeof input === 'string' ? input.trim() : '';
+  const def = CORE_PLUGINS.find(p => p.id === id);
+  if (!def) throw Error('未知的内置功能插件');
+  return def;
+}
+
+function coreConfig(id: string) {
+  return resolveCorePluginConfig(coreDefinition(id), read('core-plugin-config/' + id));
+}
+
+function coreStates(map = read('core-plugins')) {
+  const configs = Object.fromEntries(CORE_PLUGINS.map(({ id }) => [id, read('core-plugin-config/' + id)]));
+  return resolveCorePluginStates(map, configs);
+}
+
 {
   const savedCorePlugins: Record<string, boolean> = read('core-plugins') || {};
   for (const def of CORE_PLUGINS) {
@@ -369,7 +386,7 @@ function activeAssetIds() {
   scanActiveJobs(collect);
   return ids;
 }
-const routes = router(gateway, read, save, health, id => pluginHost.has(id));
+const routes = router(gateway, read, save, health, id => pluginHost.has(id), () => kernel.isMounted('core.routes'));
 let apiPort = 0;
 let previewPort = 0;
 const streams = new Map<string, { file: string; mime: string; until: number }>();
@@ -425,6 +442,7 @@ function run(action: string, a: any): Promise<any> {
       'rollbackToVersion',
       'reloadDevPlugin',
       'toggleCorePlugin',
+      'saveCorePluginConfig',
       'applyWorkspaceProfile',
     ].includes(action)
   )
@@ -461,6 +479,10 @@ async function dispatch(action: string, a: any): Promise<any> {
     case 'detachArchive':
       save('archivePath', null);
       return true;
+    case 'usage':
+      if (!kernel.isMounted('core.analytics'))
+        return { disabled: true, total: 0, ok: 0, rate: 0, avgMs: 0, byProduct: [], topModels: [], byDay: [] };
+      return gateway(action, a);
     case 'archiveUsage':
       return withArchive(read('archivePath'), (db) =>
         analytics(db, [1, 7, 30, 90, 365].includes(a.days) ? a.days : 30, undefined, true),
@@ -570,7 +592,8 @@ async function dispatch(action: string, a: any): Promise<any> {
         officialUpdatedAt: typeof officialUpdatedAt === 'number' && Number.isFinite(officialUpdatedAt) ? officialUpdatedAt : null,
         communityUpdatedAt: typeof communityUpdatedAt === 'number' && Number.isFinite(communityUpdatedAt) ? communityUpdatedAt : null,
         topicUpdatedAt: typeof topicUpdatedAt === 'number' && Number.isFinite(topicUpdatedAt) ? topicUpdatedAt : null,
-        corePlugins: resolveCorePluginStates(read('core-plugins') || {}),
+        corePlugins: coreStates(),
+        mcpEnabled: kernel.isMounted('core.mcp'),
         workspaceProfiles: WORKSPACE_PROFILES,
         registeredThemes,
         registeredPanels,
@@ -581,11 +604,38 @@ async function dispatch(action: string, a: any): Promise<any> {
         },
       };
     }
+    case 'corePluginConfig': {
+      const { id, name, description, disableImpact, configSchema } = coreDefinition(a?.id);
+      return { id, name, description, disableImpact, configSchema, config: coreConfig(id) };
+    }
+    case 'saveCorePluginConfig': {
+      const def = coreDefinition(a?.id);
+      const { id } = def;
+      const config = validateCorePluginConfig(def, a.config);
+      save('core-plugin-config/' + id, config);
+      return { id, config, corePlugins: coreStates() };
+    }
+    case 'mcpConfig': {
+      const config = coreConfig('core.mcp');
+      const tools: { name: string }[] = require('../../../desktop/mcp-tools.json');
+      const enabled = kernel.isMounted('core.mcp');
+      return {
+        enabled,
+        baseUrl: 'http://127.0.0.1:' + (apiPort || 18998),
+        entryPath: path.resolve(__dirname, '../mcp.mjs'),
+        nodePath: process.execPath,
+        config,
+        tools: enabled ? tools.filter(({ name }) => {
+          if (name === 'generate_image') return config.exposeImage;
+          if (name === 'generate_video') return config.exposeVideo;
+          if (['generate_music', 'text_to_speech', 'transcribe_audio'].includes(name)) return config.exposeAudio;
+          return true;
+        }) : [],
+      };
+    }
     case 'toggleCorePlugin': {
-      const id = typeof a?.id === 'string' ? a.id.trim() : '';
-      if (!CORE_PLUGIN_IDS.has(id)) throw Error('未知的内置功能插件');
-      const def = CORE_PLUGINS.find((p) => p.id === id);
-      if (!def) throw Error('未知的内置功能插件');
+      const def = coreDefinition(a?.id);
+      const { id } = def;
       const map: Record<string, boolean> = { ...(read('core-plugins') || {}) };
       const current = typeof map[id] === 'boolean' ? map[id] : def.defaultEnabled;
       const next = typeof a?.enabled === 'boolean' ? a.enabled : !current;
@@ -596,7 +646,7 @@ async function dispatch(action: string, a: any): Promise<any> {
       return {
         id,
         enabled: next,
-        corePlugins: resolveCorePluginStates(map),
+        corePlugins: coreStates(map),
       };
     }
     case 'applyWorkspaceProfile': {
@@ -614,7 +664,7 @@ async function dispatch(action: string, a: any): Promise<any> {
       save('core-plugins', map);
       return {
         profileId: profile.id,
-        corePlugins: resolveCorePluginStates(map),
+        corePlugins: coreStates(map),
       };
     }
     case 'status':
@@ -1484,7 +1534,6 @@ async function dispatch(action: string, a: any): Promise<any> {
     case 'tasks':
     case 'taskDetail':
     case 'cancel':
-    case 'usage':
     case 'keys':
     case 'revoke':
     case 'issueKey':
@@ -1566,6 +1615,7 @@ async function start() {
   fs.renameSync(file + '.tmp', file);
   function autoMaintenance() {
     try {
+      if (!kernel.isMounted('core.storage') || coreConfig('core.storage').autoCleanEnabled === false) return;
       if (!executing.size && !scanActiveJobs()) storageManager.runAutoMaintenance();
     } catch {
       console.warn('自动存储维护失败');

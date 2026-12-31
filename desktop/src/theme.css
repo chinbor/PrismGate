@@ -5,14 +5,51 @@
 @source "./components.tsx";
 @source "./pages";
 @source "./modals";
+@source "../../plugins/core-playground";
+@source "../../plugins/core-mcp";
 
 @layer components {
+  /* Magpie 风格一体化无边框顶栏：拖拽区 + 交互防穿透 + 原生窗口控件留白 */
+  .app > aside > .sidebar-top,
+  .main > header {
+    -webkit-app-region: drag;
+    min-height: 46px;
+    height: 46px;
+  }
+  .app > aside > .sidebar-top button,
+  .app > aside > .sidebar-top a,
+  .main > header button,
+  .main > header input,
+  .main > header a,
+  .main > header select,
+  .main > header .theme-switch,
+  .main > header [role='button'] {
+    -webkit-app-region: no-drag;
+  }
+  .main > header {
+    padding-right: 146px;
+  }
+  .app > aside {
+    transition: width 160ms ease, padding 160ms ease, opacity 140ms ease;
+  }
+  .app.sidebar-collapsed > aside {
+    width: 0;
+    min-width: 0;
+    padding-left: 0;
+    padding-right: 0;
+    border-right-width: 0;
+    overflow: hidden;
+    opacity: 0;
+    pointer-events: none;
+  }
+
   @media (max-width: 900px) {
     .app > aside {
       @apply w-40 px-2;
     }
     .main > header {
-      @apply gap-1 px-3 whitespace-nowrap;
+      @apply gap-1 pl-3 whitespace-nowrap;
+      padding-right: 142px;
     }
     .main > header > span.text-ink {
       @apply truncate;

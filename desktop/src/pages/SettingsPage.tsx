@@ -94,6 +94,7 @@ export type SettingsPageProps = {
   cacheStats: CacheStats | null;
   cacheBusy: boolean;
   showStorageSection?: boolean;
+  showBackupSection?: boolean;
   sectionRequest?: { section: SectionId; seq: number } | null;
   storage?: StorageManagerControls;
   appUpdate?: AppUpdateInfo | null;
@@ -121,7 +122,8 @@ export type SettingsPageProps = {
 const SECTIONS = [
   { id: 'general', label: '常规与外观', hint: '主题、启动页与刷新间隔' },
   { id: 'runtime', label: '后台与启动', hint: '托盘、关闭行为与开机自启' },
-  { id: 'cache', label: '存储与备份', hint: '存储空间管理、缓存与备份' },
+  { id: 'cache', label: '存储与缓存', hint: '存储空间管理与本地缓存' },
+  { id: 'backup', label: '备份与迁移', hint: '安全配置备份与恢复' },
   { id: 'diag', label: '诊断与日志', hint: '健康检查与服务日志' },
 ] as const;
 
@@ -209,6 +211,7 @@ export function SettingsPage({
   cacheStats,
   cacheBusy,
   showStorageSection = true,
+  showBackupSection = true,
   sectionRequest,
   storage,
   appUpdate,
@@ -227,26 +230,34 @@ export function SettingsPage({
 }: SettingsPageProps) {
   const [section, setSection] = useState<SectionId>('general');
   const [includeLogs, setIncludeLogs] = useState(false);
-  const visibleSections = showStorageSection
-    ? SECTIONS
-    : SECTIONS.filter((item) => item.id !== 'cache');
+  const visibleSections = SECTIONS.filter((item) => {
+    if (item.id === 'cache' && !showStorageSection) return false;
+    if (item.id === 'backup' && !showBackupSection) return false;
+    return true;
+  });
 
   useEffect(() => {
-    if (!showStorageSection && section === 'cache') {
+    if ((!showStorageSection && section === 'cache') || (!showBackupSection && section === 'backup')) {
       setSection('general');
     }
-  }, [showStorageSection, section]);
+  }, [showStorageSection, showBackupSection, section]);
 
   useEffect(() => {
     if (!sectionRequest?.section) return;
-    if (!showStorageSection && sectionRequest.section === 'cache') {
+    if (
+      (!showStorageSection && sectionRequest.section === 'cache') ||
+      (!showBackupSection && sectionRequest.section === 'backup')
+    ) {
       setSection('general');
       return;
     }
     setSection(sectionRequest.section);
-  }, [sectionRequest?.seq, sectionRequest?.section, showStorageSection]);
+  }, [sectionRequest?.seq, sectionRequest?.section, showStorageSection, showBackupSection]);
 
-  const activeSection: SectionId = !showStorageSection && section === 'cache' ? 'general' : section;
+  const activeSection: SectionId =
+    (!showStorageSection && section === 'cache') || (!showBackupSection && section === 'backup')
+      ? 'general'
+      : section;
   const externalThemes = registeredThemes.filter((item) => item && !item.builtin);
   const enableTray = settings.enableTray !== false;
   const closeToBackground = settings.closeToBackground !== false;
@@ -676,6 +687,9 @@ export function SettingsPage({
                   同时清理日志文件
                 </label>
               </Panel>
+            </>
+          )}
+          {activeSection === 'backup' && showBackupSection && (
               <Panel className="mb-0 shadow-sm">
                 <div className="r split wrap items-start sm:items-center gap-3 mb-2">
                   <div className="min-w-0">
@@ -715,7 +729,6 @@ export function SettingsPage({
                   <p className="muted text-xs mt-2 mb-0">暂无安全备份记录。</p>
                 )}
               </Panel>
-            </>
           )}
           {activeSection === 'diag' && (
             <>

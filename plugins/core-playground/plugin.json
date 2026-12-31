@@ -1,0 +1,20 @@
+{
+  "id": "core.playground",
+  "dir": "core-playground",
+  "name": "多模态演练场",
+  "description": "在本机网关试用文本、图像、视频与音频模型。",
+  "category": "workspace",
+  "pageKey": "playground",
+  "defaultEnabled": true,
+  "disableImpact": "隐藏多模态演练场页面",
+  "configSchema": [
+    {
+      "key": "defaultTimeoutSec",
+      "label": "默认超时（秒）",
+      "type": "number",
+      "min": 15,
+      "max": 600,
+      "default": 120
+    }
+  ]
+}

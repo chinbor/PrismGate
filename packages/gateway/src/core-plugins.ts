@@ -1,4 +1,7 @@
-export type CorePluginCategory = 'workspace' | 'manage' | 'system' | 'theme';
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
+
+export type CorePluginCategory = 'workspace' | 'manage' | 'system' | 'protocol';
 
 export type TabContribution = {
   id: string;
@@ -35,27 +38,27 @@ export type PluginContext = {
   onDispose: (fn: () => void) => () => void;
 };
 
-export type CorePluginDefinition = {
+export type CorePluginConfigField =
+  | { key: string; label: string; type: 'boolean'; default: boolean }
+  | { key: string; label: string; type: 'number'; min: number; max: number; default: number };
+
+type CoreConfig = Record<string, boolean | number>;
+
+type CoreManifest = {
   id: string;
+  dir: string;
   name: string;
   description: string;
   category: CorePluginCategory;
   pageKey?: string;
   featureKey?: string;
   defaultEnabled: boolean;
-  apply: (ctx: PluginContext) => void;
+  disableImpact: string;
+  configSchema: CorePluginConfigField[];
 };
 
-export type CorePluginState = {
-  id: string;
-  name: string;
-  description: string;
-  category: CorePluginCategory;
-  pageKey?: string;
-  featureKey?: string;
-  enabled: boolean;
-  defaultEnabled: boolean;
-};
+export type CorePluginDefinition = CoreManifest & { apply: (ctx: PluginContext) => void };
+export type CorePluginState = CoreManifest & { enabled: boolean; physicalDir: string; config: CoreConfig };
 
 export type WorkspaceProfile = {
   id: string;
@@ -97,7 +100,10 @@ function makeIdempotent(fn: () => void): () => void {
 export function createPluginKernel(): PluginKernel {
   const scopes = new Map<string, PluginScope>();
   const tabs: Array<ScopedEntry<TabContribution>> = [];
-  const themes: Array<ScopedEntry<ThemeContribution>> = [];
+  const themes: Array<ScopedEntry<ThemeContribution>> = [
+    { pluginId: 'kernel', value: { id: 'dark', name: '暗夜深色', mode: 'dark', builtin: true } },
+    { pluginId: 'kernel', value: { id: 'light', name: '瓷白浅色', mode: 'light', builtin: true } },
+  ];
   const commands: Array<ScopedEntry<CommandContribution>> = [];
   const hooks = new Map<HookStage, Array<ScopedEntry<HookHandler<any>>>>([
     ['pre-route', []],
@@ -195,9 +201,7 @@ export function createPluginKernel(): PluginKernel {
 
   function listThemes(): ThemeContribution[] {
     return themes.map((item) =>
-      item.value.tokens
-        ? { ...item.value, tokens: { ...item.value.tokens } }
-        : { ...item.value },
+      item.value.tokens ? { ...item.value, tokens: { ...item.value.tokens } } : { ...item.value },
     );
   }
 
@@ -245,199 +249,232 @@ export function createPluginKernel(): PluginKernel {
   };
 }
 
-export const CORE_PLUGINS: readonly CorePluginDefinition[] = [
+const embedded: CoreManifest[] = [
   {
     id: 'core.overview',
-    name: '概览',
-    description: '工作台首页：展示运行状态、网关地址、可用账号概览与近期任务。',
+    dir: 'core-overview',
+    name: '工作台概览',
+    description: '展示运行状态、网关地址、可用账号与近期任务。',
     category: 'workspace',
     pageKey: 'overview',
     defaultEnabled: true,
-    apply(ctx) {
-      ctx.registerTab({
-        id: 'core.overview',
-        pageKey: 'overview',
-        group: 'workspace',
-        label: '概览',
-        order: 0,
-      });
-      ctx.registerCommand({
-        id: 'nav.overview',
-        title: '打开概览',
-        section: '工作区',
-        pageKey: 'overview',
-      });
-    },
+    disableImpact: '隐藏概览入口，打开应用时自动进入插件中心',
+    configSchema: [{ key: 'showRecentTasks', label: '展示近期任务卡片', type: 'boolean', default: true }],
+  },
+  {
+    id: 'core.playground',
+    dir: 'core-playground',
+    name: '多模态演练场',
+    description: '在本机网关试用文本、图像、视频与音频模型。',
+    category: 'workspace',
+    pageKey: 'playground',
+    defaultEnabled: true,
+    disableImpact: '隐藏多模态演练场页面',
+    configSchema: [
+      { key: 'defaultTimeoutSec', label: '默认超时（秒）', type: 'number', min: 15, max: 600, default: 120 },
+    ],
   },
   {
     id: 'core.routes',
+    dir: 'core-routes',
     name: '路由策略',
     description: '配置多模型容灾队列、优先级回退与路由预检。',
     category: 'workspace',
     pageKey: 'route',
     defaultEnabled: true,
-    apply(ctx) {
-      ctx.registerTab({
-        id: 'core.routes',
-        pageKey: 'route',
-        group: 'workspace',
-        label: '路由策略',
-        order: 20,
-      });
-      ctx.registerCommand({
-        id: 'nav.route',
-        title: '打开路由策略',
-        section: '工作区',
-        pageKey: 'route',
-      });
-    },
+    disableImpact: '隐藏路由策略页，且停用 group/* 路由组转发（仅保留直连模型）',
+    configSchema: [
+      { key: 'cooldownSeconds', label: '故障熔断冷却（秒）', type: 'number', min: 10, max: 600, default: 60 },
+    ],
   },
   {
     id: 'core.tasks',
+    dir: 'core-tasks',
     name: '任务与作品',
-    description: '查看历史生成任务、全模态媒体预览（图/音/视频/文本）与作品归档。',
+    description: '查看历史生成任务、媒体预览与作品归档。',
     category: 'workspace',
     pageKey: 'tasks',
     defaultEnabled: true,
-    apply(ctx) {
-      ctx.registerTab({
-        id: 'core.tasks',
-        pageKey: 'tasks',
-        group: 'workspace',
-        label: '任务与作品',
-        order: 30,
-      });
-      ctx.registerCommand({
-        id: 'nav.tasks',
-        title: '打开任务与作品',
-        section: '工作区',
-        pageKey: 'tasks',
-      });
-    },
+    disableImpact: '隐藏任务与作品页并暂停前端任务轮询（不删除历史任务与媒体）',
+    configSchema: [
+      { key: 'autoArchiveDays', label: '保留历史天数参考', type: 'number', min: 1, max: 365, default: 30 },
+    ],
   },
   {
     id: 'core.analytics',
+    dir: 'core-analytics',
     name: '用量统计',
-    description: '按时间维度统计各模型调用次数、成功率与平均耗时分布。',
+    description: '按时间统计模型调用次数、成功率与平均耗时。',
     category: 'manage',
     pageKey: 'stats',
     defaultEnabled: true,
-    apply(ctx) {
-      ctx.registerTab({
-        id: 'core.analytics',
-        pageKey: 'stats',
-        group: 'manage',
-        label: '用量统计',
-        order: 40,
-      });
-      ctx.registerCommand({
-        id: 'nav.stats',
-        title: '打开用量统计',
-        section: '管理',
-        pageKey: 'stats',
-      });
-    },
+    disableImpact: '隐藏用量统计页并停用后台统计聚合查询',
+    configSchema: [
+      { key: 'defaultDays', label: '默认统计周期（天）', type: 'number', min: 1, max: 90, default: 7 },
+    ],
   },
   {
     id: 'core.access',
+    dir: 'core-access',
     name: 'API 接入',
     description: '管理 OpenAI 兼容网关地址、子密钥签发与客户端接入示例。',
     category: 'manage',
     pageKey: 'access',
     defaultEnabled: true,
-    apply(ctx) {
-      ctx.registerTab({
-        id: 'core.access',
-        pageKey: 'access',
-        group: 'manage',
-        label: 'API 接入',
-        order: 50,
-      });
-      ctx.registerCommand({
-        id: 'nav.access',
-        title: '打开 API 接入',
-        section: '管理',
-        pageKey: 'access',
-      });
-    },
+    disableImpact: '隐藏 API 接入与子密钥管理页（已签发密钥不受影响）',
+    configSchema: [],
+  },
+  {
+    id: 'core.mcp',
+    dir: 'core-mcp',
+    name: 'MCP 工具服务',
+    description: '为外部 AI 客户端提供本机 MCP 工具接入配置。',
+    category: 'protocol',
+    pageKey: 'mcp',
+    featureKey: 'mcp',
+    defaultEnabled: true,
+    disableImpact: '隐藏 MCP 接入页并标记本机 MCP 工具服务为停用',
+    configSchema: [
+      { key: 'exposeImage', label: '暴露生图工具', type: 'boolean', default: true },
+      { key: 'exposeVideo', label: '暴露生视频工具', type: 'boolean', default: true },
+      { key: 'exposeAudio', label: '暴露语音与音乐工具', type: 'boolean', default: true },
+    ],
   },
   {
     id: 'core.storage',
+    dir: 'core-storage',
     name: '存储治理',
     description: '管理隔离浏览器缓存、孤儿目录回收、资产配额与 SQLite 空间压缩。',
     category: 'system',
     featureKey: 'storage',
     defaultEnabled: true,
-    apply() {},
+    disableImpact: '隐藏设置内存储面板并真正暂停后台自动缓存清理定时任务',
+    configSchema: [
+      { key: 'autoCleanEnabled', label: '启用后台定时缓存维护', type: 'boolean', default: true },
+      { key: 'assetMaxGb', label: '本地资产上限（GB）', type: 'number', min: 1, max: 100, default: 5 },
+    ],
   },
   {
-    id: 'core.mcp',
-    name: 'MCP 服务',
-    description: '为外部 AI 工具提供 Model Context Protocol 本机桥接能力。',
+    id: 'core.backup',
+    dir: 'core-backup',
+    name: '配置与快照备份',
+    description: '管理配置快照、备份与旧版数据迁移。',
     category: 'system',
-    featureKey: 'mcp',
+    featureKey: 'backup',
     defaultEnabled: true,
-    apply() {},
-  },
-  {
-    id: 'core.themes',
-    name: '默认双主题',
-    description: '提供暗夜深色与极简浅色两套内置视觉主题与系统跟随。',
-    category: 'theme',
-    featureKey: 'themes',
-    defaultEnabled: true,
-    apply(ctx) {
-      ctx.registerTheme({
-        id: 'dark',
-        name: '暗夜深色',
-        mode: 'dark',
-        builtin: true,
-      });
-      ctx.registerTheme({
-        id: 'light',
-        name: '极简浅色',
-        mode: 'light',
-        builtin: true,
-      });
-    },
+    disableImpact: '隐藏设置内备份与旧版迁移区块（已有备份文件保留）',
+    configSchema: [],
   },
 ];
+
+const pluginsRoot = process.env.PRISMGATE_PLUGINS_DIR || path.resolve(__dirname, '../../plugins');
+
+function loadManifest(def: CoreManifest): CoreManifest {
+  try {
+    const raw = JSON.parse(readFileSync(path.join(pluginsRoot, def.dir, 'plugin.json'), 'utf8'));
+    // 磁盘清单可补充文案，插件身份、默认开关和配置约束由宿主定义。
+    if (raw.id !== def.id || raw.dir !== def.dir) return def;
+    const result = { ...def };
+    for (const key of ['name', 'description', 'disableImpact'] as const) {
+      if (typeof raw[key] === 'string' && raw[key].trim()) result[key] = raw[key];
+    }
+    return result;
+  } catch {
+    return def;
+  }
+}
+
+export const CORE_PLUGINS: readonly CorePluginDefinition[] = embedded.map((fallback, index) => {
+  const manifest = loadManifest(fallback);
+  const { id, pageKey, name, category } = manifest;
+  return {
+    ...manifest,
+    apply(ctx) {
+      if (!pageKey) return;
+      const group = category === 'workspace' ? 'workspace' : 'manage';
+      const label = pageKey === 'overview' ? '概览' : name;
+      ctx.registerTab({ id, pageKey, group, label, order: index * 10 });
+      ctx.registerCommand({
+        id: 'nav.' + pageKey,
+        title: '打开' + label,
+        section: group === 'workspace' ? '工作区' : '管理',
+        pageKey,
+      });
+    },
+  };
+});
 
 export const CORE_PLUGIN_IDS: ReadonlySet<string> = new Set(CORE_PLUGINS.map((p) => p.id));
 
 export const WORKSPACE_PROFILES: readonly WorkspaceProfile[] = [
   {
     id: 'full',
-    name: '全能创作工作台',
-    description: '开启全部内置模块，覆盖概览、路由、任务作品、统计、API 接入与系统治理。',
+    name: '全能工作台',
+    description: '开启全部内置插件。',
     enabledIds: CORE_PLUGINS.map((p) => p.id),
   },
   {
     id: 'gateway-minimal',
-    name: '极简纯网关',
-    description: '仅保留概览、路由策略、API 接入与默认双主题，适合纯 API 转发场景。',
-    enabledIds: ['core.overview', 'core.routes', 'core.access', 'core.themes'],
+    name: '极简纯 API 网关',
+    description: '保留概览、路由策略与 API 接入。',
+    enabledIds: ['core.overview', 'core.routes', 'core.access'],
   },
   {
     id: 'creator-studio',
-    name: '多模态创作台',
-    description: '聚焦概览、任务与作品、用量统计、存储治理与默认双主题，适合日常创作。',
-    enabledIds: ['core.overview', 'core.tasks', 'core.analytics', 'core.storage', 'core.themes'],
+    name: '创作演练台',
+    description: '专注多模态演练、任务作品与存储治理。',
+    enabledIds: ['core.overview', 'core.playground', 'core.tasks', 'core.storage'],
+  },
+  {
+    id: 'mcp-developer',
+    name: 'MCP 开发者模式',
+    description: '配置 MCP 与 API 接入，管理路由并查看用量。',
+    enabledIds: ['core.overview', 'core.access', 'core.mcp', 'core.routes', 'core.analytics'],
   },
 ];
 
+function validValue(field: CorePluginConfigField, value: unknown): value is boolean | number {
+  return field.type === 'boolean'
+    ? typeof value === 'boolean'
+    : typeof value === 'number' && Number.isInteger(value) && value >= field.min && value <= field.max;
+}
+
+export function resolveCorePluginConfig(def: CorePluginDefinition, saved: unknown): CoreConfig {
+  const config: CoreConfig = {};
+  for (const field of def.configSchema) {
+    const value =
+      saved && typeof saved === 'object' ? (saved as Record<string, unknown>)[field.key] : undefined;
+    config[field.key] = validValue(field, value) ? value : field.default;
+  }
+  return config;
+}
+
+export function validateCorePluginConfig(def: CorePluginDefinition, input: unknown): CoreConfig {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) throw Error('内置插件配置必须为对象');
+  for (const [key, value] of Object.entries(input)) {
+    const field = def.configSchema.find((f) => f.key === key);
+    if (!field) throw Error('未知配置项：' + key);
+    if (!validValue(field, value))
+      throw Error(
+        field.label +
+          (field.type === 'boolean' ? '必须为布尔值' : `必须为 ${field.min} 至 ${field.max} 的整数`),
+      );
+  }
+  return resolveCorePluginConfig(def, input);
+}
+
 export function resolveCorePluginStates(
   savedMap?: Record<string, boolean> | null,
+  configMap?: Record<string, unknown> | null,
 ): CorePluginState[] {
-  const map = savedMap && typeof savedMap === 'object' ? savedMap : {};
-  return CORE_PLUGINS.map((plugin) => ({
-    id: plugin.id,
-    name: plugin.name,
-    description: plugin.description,
-    category: plugin.category,
-    ...(plugin.pageKey ? { pageKey: plugin.pageKey } : {}),
-    ...(plugin.featureKey ? { featureKey: plugin.featureKey } : {}),
-    enabled: typeof map[plugin.id] === 'boolean' ? map[plugin.id] : plugin.defaultEnabled,
-    defaultEnabled: plugin.defaultEnabled,
-  }));
+  return CORE_PLUGINS.map((plugin) => {
+    const { apply: _apply, ...manifest } = plugin;
+    const saved = savedMap?.[plugin.id];
+    return {
+      ...manifest,
+      physicalDir: plugin.dir,
+      enabled: typeof saved === 'boolean' ? saved : plugin.defaultEnabled,
+      config: resolveCorePluginConfig(plugin, configMap?.[plugin.id]),
+    };
+  });
 }
