@@ -64,8 +64,6 @@ const CAP_FILTERS = [
   ['video', '视频'],
   ['music', '音乐'],
   ['audio', '音频 / 语音'],
-  ['web', '网页'],
-  ['build', '构建'],
 ] as const;
 
 function extensionSourceLabel(current: any): string {
