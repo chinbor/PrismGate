@@ -19,7 +19,7 @@ import { HealthTracker } from './health.js';
 import { router, fetchHttpModels, sendAsset } from './routes.js';
 import { localProviders } from './local-providers.js';
 import { PluginHost } from './plugin-host.js';
-import { createCodeInstaller } from './code-install.js';
+import { createCodeInstaller, samePluginSource } from './code-install.js';
 import { createPluginRegistry, isOfficialOverridePackage, resolveCatalogView } from './plugin-registry.js';
 import { fetchMediaPreview, mediaMime } from './media-preview.js';
 
@@ -109,7 +109,19 @@ const { codeDir, prevCodeDir, installCode, rollbackCode, installOfficialOverride
   home, pluginHost, products, saveCodeVersion, saveOverrideVersion,
 });
 const builtinIds = products.map((p) => p.id);
-for (const [id, record] of Object.entries<any>(read('plugins') || {})) {
+const persistedPlugins = read('plugins') || {};
+const persistedOverrides = read('overrides') || {};
+let cleanedLegacyPlugins = false;
+for (const id of Object.keys(persistedPlugins)) {
+  if (builtinIds.includes(id) && !Object.hasOwn(persistedOverrides, id)) {
+    delete persistedPlugins[id];
+    cleanedLegacyPlugins = true;
+  }
+}
+if (cleanedLegacyPlugins) {
+  save('plugins', persistedPlugins);
+}
+for (const [id, record] of Object.entries<any>(persistedPlugins)) {
   if (builtinIds.includes(id)) continue;
   if (!record.enabled || !record.current?.codePlugin || record.current.id !== id) continue;
   try {
@@ -566,7 +578,7 @@ async function dispatch(action: string, a: any): Promise<any> {
       if (hinted && hinted.id !== item.id) throw Error('预览插件标识与原插件不一致');
       const before = hinted || current(item.id);
       const ticket = randomUUID();
-      const { bundleFiles, changelogRange, permissionDiff, compareCommits, ...manifest } = item;
+      const { bundleFiles, changelogRange, permissionDiff, compareCommits, sourceConflict: previewSourceConflict, ...manifest } = item;
       const officialList: any[] = Array.isArray(read('official')) ? read('official') : [];
       const communityList: any[] = Array.isArray(read('community')) ? read('community') : [];
       const marketList = [...officialList, ...communityList];
@@ -585,11 +597,17 @@ async function dispatch(action: string, a: any): Promise<any> {
                   entry.spec === `${manifest.packageName}@${manifest.version}`)),
           ),
       );
+      const isOverride = Boolean(
+        manifest.officialOverride && isOfficialOverridePackage(manifest.packageName, manifest.id, builtinIds),
+      );
+      const priorRecord = isOverride ? overrides[item.id]?.current || null : installed[item.id]?.current || null;
+      const sourceCheck = samePluginSource(priorRecord, manifest, { allowOfficialOverride: isOverride });
+      const sourceConflict = sourceCheck.ok ? previewSourceConflict : sourceCheck.reason;
       const summary = { ...manifest, verifiedInMarket, changelogRange, permissionDiff, compareCommits };
       const sameVersion = Boolean(before && before.version === summary.version &&
         (!summary.commit || !before.commit || before.commit === summary.commit) &&
         (!summary.bundleSha256 || !before.bundleSha256 || before.bundleSha256 === summary.bundleSha256));
-      if (before && !sameVersion && !summary.permissionDiff) {
+      if (before && !sameVersion && !summary.permissionDiff && !sourceConflict) {
         summary.permissionDiff = diffPermissions(before.permissions, summary.permissions);
         const range = extractChangelogRange(summary.changelog || '', before.version, summary.version);
         if (range) summary.changelogRange = range;
@@ -600,12 +618,14 @@ async function dispatch(action: string, a: any): Promise<any> {
         }
       }
       if (pending.size >= 32) pending.delete(pending.keys().next().value!);
-      const isOverride = Boolean(
-        manifest.officialOverride && isOfficialOverridePackage(manifest.packageName, manifest.id, builtinIds),
-      );
-      const priorRecord = isOverride ? overrides[item.id]?.current || null : installed[item.id]?.current || null;
       pending.set(ticket, { until: Date.now() + 600000, item: { ...manifest, bundleFiles }, before: priorRecord });
-      return { ticket, item: summary, before, sameVersion };
+      return {
+        ticket,
+        item: summary,
+        before,
+        sameVersion,
+        ...(sourceConflict ? { sourceConflict } : {}),
+      };
     }
     case 'install': {
       const t = pending.get(a.ticket);
@@ -616,10 +636,15 @@ async function dispatch(action: string, a: any): Promise<any> {
         item.officialOverride && isOfficialOverridePackage(item.packageName, item.id, builtinIds),
       );
       const old = isOverride ? overrides[item.id] : installed[item.id];
-      if (
-        JSON.stringify(old?.current || null) !== JSON.stringify(before) ||
-        (before && (Boolean(before.codePlugin) !== Boolean(item.codePlugin) || before.adapter !== item.adapter || before.packageName !== item.packageName))
-      )
+      if (JSON.stringify(old?.current || null) !== JSON.stringify(before))
+        throw Error('安装冲突，请重新核对');
+      const sourceCheck = samePluginSource(before, item, { allowOfficialOverride: isOverride });
+      if (!sourceCheck.ok) {
+        throw Error(
+          sourceCheck.reason || '检测到同名插件来源仓库变更，为防止账号与数据被劫持，请先卸载原插件后再安装',
+        );
+      }
+      if (before && (Boolean(before.codePlugin) !== Boolean(item.codePlugin) || before.adapter !== item.adapter))
         throw Error('安装冲突，请重新核对');
       if (before?.runtime?.baseUrl !== item.runtime?.baseUrl && httpAccounts(item.id).length)
         throw Error('请先移除旧地址的账号');

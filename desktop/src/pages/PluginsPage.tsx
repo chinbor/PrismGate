@@ -69,9 +69,9 @@ const CAP_FILTERS = [
 ] as const;
 
 function extensionSourceLabel(current: any): string {
-  if (current?.kind === 'example' || current?.source === '随包示例') return '示例';
   if (current?.kind === 'npm') return 'npm';
   if (current?.kind === 'git') return 'GitHub';
+  if (current?.kind === 'tgz') return '压缩包';
   if (current?.kind === 'folder' || current?.source === '本地文件夹') return '本地';
   return '社区';
 }
@@ -371,13 +371,29 @@ export function PluginsPage({
 
   const renderCapabilities = (caps: string[] = []) =>
     caps.length > 0 && (
-      <span className="hidden sm:flex items-center gap-1 shrink-0" title={caps.map(tr).join(' · ')}>
+      <span className="hidden sm:flex items-center justify-end gap-1.5 shrink-0" title={caps.map(tr).join(' · ')}>
         {caps.slice(0, 3).map((cap) => (
-          <Tag key={cap}>{tr(cap)}</Tag>
+          <Tag key={cap} className="h-6 leading-none">
+            {tr(cap)}
+          </Tag>
         ))}
-        {caps.length > 3 && <Tag>+{caps.length - 3}</Tag>}
+        {caps.length > 3 && <Tag className="h-6 leading-none">+{caps.length - 3}</Tag>}
       </span>
     );
+
+  const renderUpdateButton = (label: string, title: string, onClick: () => void) => (
+    <button
+      type="button"
+      className="inline-flex items-center justify-center gap-1 h-7 px-2.5 rounded-control text-[11px] font-medium text-on-accent bg-accent hover:bg-accent-bright shadow-xs transition-colors whitespace-nowrap shrink-0"
+      onClick={(e) => {
+        e.stopPropagation();
+        onClick();
+      }}
+      title={title}
+    >
+      {label}
+    </button>
+  );
 
   const renderInstalledTab = () => {
     const hasAnyMatch = visibleOfficial.length > 0 || visibleExtensions.length > 0;
@@ -423,12 +439,14 @@ export function PluginsPage({
 
         {visibleOfficial.length > 0 && (
           <section>
-            <Group className="split">
-              <span className="r gap-2">
-                <span className="text-ink">官方插件</span>
-                <span className="text-muted font-mono">{visibleOfficial.length}</span>
+            <Group className="split min-h-9 py-1">
+              <span className="inline-flex items-center gap-2">
+                <span className="text-xs font-semibold tracking-wide text-soft">官方插件</span>
+                <span className="inline-flex items-center justify-center min-w-[20px] h-[18px] px-1.5 rounded-full bg-hover/90 border border-edge text-[10.5px] font-mono font-medium text-soft tabular-nums">
+                  {visibleOfficial.length}
+                </span>
               </span>
-              <span className="r gap-2">
+              <span className="inline-flex items-center gap-3">
                 <span
                   className="text-[11px] font-mono text-muted"
                   title={
@@ -441,11 +459,14 @@ export function PluginsPage({
                 </span>
                 <Button
                   size="sm"
-                  variant="ghost"
                   loading={busyKey === 'discover-official'}
                   disabled={!online || loading}
+                  className="!min-h-6 !h-6 !px-2.5 !py-0 text-[11px] font-medium bg-raised/85 border-edge-strong/70 text-soft hover:text-ink hover:bg-hover"
                   onClick={() => onDiscover('official', false)}
                 >
+                  {busyKey !== 'discover-official' && (
+                    <Icon size={12} path="M21 12a9 9 0 1 1-2.64-6.36M21 3v6h-6" />
+                  )}
                   检查更新
                 </Button>
               </span>
@@ -461,7 +482,7 @@ export function PluginsPage({
                   key={x.id}
                   role="button"
                   tabIndex={0}
-                  className="line cursor-pointer hover:bg-hover/40"
+                  className="line group/row cursor-pointer hover:bg-hover/40"
                   onClick={() => onOpenPlugin(x.id)}
                   onKeyDown={(e) => handleRowKeyDown(e, () => onOpenPlugin(x.id))}
                 >
@@ -469,6 +490,9 @@ export function PluginsPage({
                   <div className="flex-1 min-w-0">
                     <div className="flex items-center gap-2 min-w-0">
                       <b className="text-[13.5px] font-semibold text-ink tracking-tight truncate">{x.name}</b>
+                      {x.version && (
+                        <span className="text-[11px] font-mono text-muted shrink-0">v{x.version}</span>
+                      )}
                       {x.officialOverride && (
                         <span
                           className="shrink-0"
@@ -478,25 +502,17 @@ export function PluginsPage({
                               : `当前运行官方热更新版本 v${x.version}`
                           }
                         >
-                          <Tag accent>已热更新 v{x.version}</Tag>
+                          <Tag accent className="h-5 px-1.5 text-[10.5px] leading-none">
+                            已热更新
+                          </Tag>
                         </span>
                       )}
-                      {officialUpdate?.version && (
-                        <button
-                          type="button"
-                          className="inline-flex items-center rounded px-1.5 py-0.5 text-[10px] font-medium text-accent-bright bg-accent/15 border border-accent/35 hover:bg-accent/25 transition-colors shrink-0"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            onPreview(officialUpdate.kind, officialUpdate.spec);
-                          }}
-                          title={`官方已发布新版本 v${officialUpdate.version}（当前 v${x.version}），点击预览热更新`}
-                        >
-                          有更新 v{officialUpdate.version}
-                        </button>
-                      )}
                       {usageCount > 0 && (
-                        <span className="text-[11px] font-mono text-muted shrink-0">
-                          {usageCount.toLocaleString()} 次
+                        <span className="hidden md:inline-flex items-center gap-1 text-[11px] text-muted shrink-0 tabular-nums">
+                          <span aria-hidden="true" className="opacity-50">
+                            ·
+                          </span>
+                          <span>近 30 天 {usageCount.toLocaleString()} 次</span>
                         </span>
                       )}
                     </div>
@@ -507,8 +523,20 @@ export function PluginsPage({
                     )}
                   </div>
                   {renderCapabilities(x.capabilities || [])}
-                  <Badge good={status.good} value={status.text} className="shrink-0" />
-                  <span className="text-muted shrink-0">
+                  {officialUpdate &&
+                    renderUpdateButton(
+                      officialUpdate.version ? `更新至 v${officialUpdate.version}` : '有新版本 · 更新',
+                      officialUpdate.version
+                        ? `当前 v${x.version} → 最新 v${officialUpdate.version}，点击查看变更并更新`
+                        : `官方仓库有新版本，点击查看变更并更新`,
+                      () => onPreview(officialUpdate.kind, officialUpdate.spec),
+                    )}
+                  <Badge
+                    good={status.good}
+                    value={status.text}
+                    className="min-w-[88px] h-6 justify-center tabular-nums shrink-0"
+                  />
+                  <span className="w-4 inline-flex items-center justify-end text-muted group-hover/row:text-ink transition-colors shrink-0">
                     <Icon i={7} size={14} />
                   </span>
                 </div>
@@ -519,10 +547,12 @@ export function PluginsPage({
 
         {visibleExtensions.length > 0 && (
           <section className={visibleOfficial.length > 0 ? 'mt-2' : undefined}>
-            <Group className="split">
-              <span className="r gap-2">
-                <span className="text-ink">社区插件</span>
-                <span className="text-muted font-mono">{visibleExtensions.length}</span>
+            <Group className="split min-h-9 py-1">
+              <span className="inline-flex items-center gap-2">
+                <span className="text-xs font-semibold tracking-wide text-soft">社区插件</span>
+                <span className="inline-flex items-center justify-center min-w-[20px] h-[18px] px-1.5 rounded-full bg-hover/90 border border-edge text-[10.5px] font-mono font-medium text-soft tabular-nums">
+                  {visibleExtensions.length}
+                </span>
               </span>
             </Group>
 
@@ -545,42 +575,21 @@ export function PluginsPage({
                   key={c.id}
                   role="button"
                   tabIndex={0}
-                  className="line cursor-pointer hover:bg-hover/40"
+                  className="line group/row cursor-pointer hover:bg-hover/40"
                   onClick={() => onOpenPlugin(c.id)}
                   onKeyDown={(e) => handleRowKeyDown(e, () => onOpenPlugin(c.id))}
                 >
                   {renderLogo(c.icon ? c : adapterProduct || c)}
                   <div className="flex-1 min-w-0">
-                    <div className="flex items-center gap-1.5 min-w-0">
-                      <b className="text-[13.5px] font-semibold text-ink tracking-tight truncate">
-                        {c.name} · {c.version}
-                      </b>
-                      <Tag className="shrink-0">{sourceLabel}</Tag>
-                      {availableUpdate ? (
-                        <button
-                          type="button"
-                          className="inline-flex items-center rounded px-1.5 py-0.5 text-[10px] font-medium text-accent-bright bg-accent/15 border border-accent/35 hover:bg-accent/25 transition-colors shrink-0"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            onPreview(availableUpdate.kind, availableUpdate.spec);
-                          }}
-                          title={`发现新版本${availableUpdate.version ? ' v' + availableUpdate.version : ''}，点击预览升级`}
-                        >
-                          可更新
-                        </button>
-                      ) : topicUpdate ? (
-                        <button
-                          type="button"
-                          className="inline-flex items-center rounded px-1.5 py-0.5 text-[10px] font-medium text-accent-bright bg-accent/15 border border-accent/35 hover:bg-accent/25 transition-colors shrink-0"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            onPreview('git', topicUpdate.latestSpec);
-                          }}
-                          title={`GitHub 仓库有新提交 (${topicUpdate.latestCommit.slice(0, 7)})，点击预览更新`}
-                        >
-                          预览更新
-                        </button>
-                      ) : null}
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span className="inline-flex items-center gap-1.5 min-w-0">
+                        <b className="text-[13.5px] font-semibold text-ink tracking-tight truncate">{c.name}</b>
+                        {' '}
+                        {c.version && (
+                          <span className="text-[11px] font-mono text-muted shrink-0">· {c.version}</span>
+                        )}
+                      </span>
+                      <Tag className="h-5 px-1.5 text-[10.5px] leading-none shrink-0">{sourceLabel}</Tag>
                     </div>
                     {summary && (
                       <div className="text-xs text-soft truncate mt-0.5" title={summary}>
@@ -589,8 +598,27 @@ export function PluginsPage({
                     )}
                   </div>
                   {renderCapabilities(c.capabilities || [])}
-                  <Badge good={status.good} value={status.text} className="shrink-0" />
-                  <span className="text-muted shrink-0">
+                  {availableUpdate
+                    ? renderUpdateButton(
+                        availableUpdate.version ? `更新至 v${availableUpdate.version}` : '有新版本 · 更新',
+                        availableUpdate.version
+                          ? `当前 v${c.version} → 最新 v${availableUpdate.version}，点击查看变更并更新`
+                          : '发现新版本，点击查看变更并更新',
+                        () => onPreview(availableUpdate.kind, availableUpdate.spec),
+                      )
+                    : topicUpdate
+                      ? renderUpdateButton(
+                          '有新版本 · 更新',
+                          `GitHub 仓库有新提交 (${topicUpdate.latestCommit.slice(0, 7)})，点击查看变更并更新`,
+                          () => onPreview('git', topicUpdate.latestSpec),
+                        )
+                      : null}
+                  <Badge
+                    good={status.good}
+                    value={status.text}
+                    className="min-w-[88px] h-6 justify-center tabular-nums shrink-0"
+                  />
+                  <span className="w-4 inline-flex items-center justify-end text-muted group-hover/row:text-ink transition-colors shrink-0">
                     <Icon i={7} size={14} />
                   </span>
                 </div>
@@ -751,24 +779,24 @@ export function PluginsPage({
                 key={x.spec}
                 role="button"
                 tabIndex={0}
-                className="line cursor-pointer hover:bg-hover/40"
+                className="line group/row cursor-pointer hover:bg-hover/40"
                 onClick={handleActivate}
                 onKeyDown={(e) => handleRowKeyDown(e, handleActivate)}
               >
                 {renderLogo(x)}
                 <div className="flex-1 min-w-0">
-                  <div className="flex items-center gap-1.5 min-w-0">
-                    <b className="text-[13.5px] font-semibold text-ink truncate" title={title}>
+                  <div className="flex items-center gap-2 min-w-0">
+                    <b className="text-[13.5px] font-semibold text-ink tracking-tight truncate" title={title}>
                       {title}
                     </b>
-                    <Tag className="shrink-0">社区开源</Tag>
-                    <span className="inline-flex items-center rounded px-1.5 py-0.5 text-[10px] font-medium text-warning bg-warning/10 border border-warning/25 shrink-0">
+                    <Tag className="h-5 px-1.5 text-[10.5px] leading-none shrink-0">社区开源</Tag>
+                    <span className="inline-flex items-center h-5 rounded px-1.5 text-[10px] font-medium text-warning bg-warning/10 border border-warning/25 shrink-0">
                       未审核
                     </span>
                     {metaParts.length > 0 && (
                       <span
                         className={
-                          'text-[11px] truncate ' +
+                          'text-[11px] font-mono truncate ' +
                           (versionDisplay.relation === 'upgrade' ? 'text-accent-bright font-medium' : 'text-muted')
                         }
                         title={versionDisplay.title}
@@ -782,15 +810,34 @@ export function PluginsPage({
                   </div>
                 </div>
                 {renderCapabilities(x.capabilities || [])}
-                <div className="shrink-0 flex items-center gap-2">
+                <div className="shrink-0 flex items-center gap-2.5">
                   {hasUpdate ? (
-                    <span className="text-xs text-accent-bright font-medium whitespace-nowrap">预览更新</span>
+                    renderUpdateButton(
+                      x.version && localVersion && compareSemver(x.version, localVersion) > 0
+                        ? `更新至 v${x.version}`
+                        : '有新版本 · 更新',
+                      x.version && localVersion
+                        ? `当前 v${localVersion} → 最新 v${x.version}，点击查看变更并更新`
+                        : topicUpdate
+                          ? `GitHub 仓库有新提交 (${topicUpdate.latestCommit.slice(0, 7)})，点击查看变更并更新`
+                          : '点击查看变更并更新',
+                      handleActivate,
+                    )
                   ) : installedFlag ? (
-                    <Badge good value="已安装" />
+                    <Badge good value="已安装" className="min-w-[88px] h-6 justify-center shrink-0" />
                   ) : (
-                    <span className="text-xs text-accent-bright font-medium whitespace-nowrap">预览安装</span>
+                    <button
+                      type="button"
+                      className="inline-flex items-center justify-center min-w-[88px] h-7 px-3 rounded-control text-[11px] font-medium text-accent-bright bg-accent/12 border border-accent/30 hover:bg-accent/20 hover:border-accent/45 transition-colors whitespace-nowrap shrink-0"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        handleActivate();
+                      }}
+                    >
+                      安装
+                    </button>
                   )}
-                  <span className="text-muted shrink-0">
+                  <span className="w-4 inline-flex items-center justify-end text-muted group-hover/row:text-ink transition-colors shrink-0">
                     <Icon i={7} size={14} />
                   </span>
                 </div>

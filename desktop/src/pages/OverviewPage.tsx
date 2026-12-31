@@ -1,5 +1,5 @@
 import React from 'react';
-import { Button, Empty, Group, Panel } from '../components.js';
+import { Button, CodeBar, Empty, Group, Panel, StatCard } from '../components.js';
 
 export type OverviewPageProps = {
   online: boolean;
@@ -23,11 +23,7 @@ function StatGrid({ stats }: { stats: [string, any, string][] }) {
   return (
     <div className="stats">
       {stats.map(([k, v, sub]) => (
-        <div className="stat-card" key={k}>
-          <small>{k}</small>
-          <b>{v ?? '—'}</b>
-          <span className="text-[11px] text-muted">{sub}</span>
-        </div>
+        <StatCard key={k} label={k} value={v ?? '—'} hint={sub} />
       ))}
     </div>
   );
@@ -88,13 +84,13 @@ export function OverviewPage({
             ],
           ]}
         />
-        <Panel>
-          <div className="r split wrap gap-2">
+        <Panel className="mb-0">
+          <div className="r split wrap items-start sm:items-center gap-3 mb-3">
             <div className="min-w-0">
-              <div className="panel-title">本机统一网关</div>
-              <small>OpenAI 兼容接口 · 仅监听 127.0.0.1 · 子密钥鉴权</small>
+              <div className="panel-title mb-0.5">本机统一网关</div>
+              <small className="block leading-4 text-muted">OpenAI 兼容接口 · 仅监听 127.0.0.1 · 子密钥鉴权</small>
             </div>
-            <div className="r wrap shrink-0">
+            <div className="r wrap shrink-0 gap-2">
               <Button size="sm" onClick={onManageKeys}>
                 管理子密钥
               </Button>
@@ -103,18 +99,22 @@ export function OverviewPage({
               </Button>
             </div>
           </div>
-          <div className="code-bar min-w-0">
-            <code className="fill">{endpointUrl || '接口未启动，请检查端口占用'}</code>
-            {endpointUrl && (
-              <Button size="sm" variant="ghost" className="shrink-0" onClick={onCopyEndpoint}>
-                复制
-              </Button>
-            )}
-          </div>
+          <CodeBar
+            className="my-0 min-w-0"
+            action={
+              endpointUrl ? (
+                <Button size="sm" variant="ghost" onClick={onCopyEndpoint}>
+                  复制
+                </Button>
+              ) : null
+            }
+          >
+            {endpointUrl || '接口未启动，请检查端口占用'}
+          </CodeBar>
         </Panel>
       </div>
       <Group>最近任务</Group>
-      <div className="min-w-0 [&_.line]:flex-wrap sm:[&_.line]:flex-nowrap [&_.line>.fill]:min-w-0 [&_.line>.fill]:break-all [&_.status]:shrink-0 [&_.btn]:shrink-0">
+      <div className="min-w-0 [&_.line]:flex-wrap sm:[&_.line]:flex-nowrap [&_.line>.fill]:min-w-0 [&_.line>.fill>b]:block [&_.line>.fill>b]:truncate [&_.line>.fill>br]:hidden [&_.line>.fill>small]:block [&_.line>.fill>small]:mt-0.5 [&_.line>.fill>small]:truncate [&_.status]:min-w-[74px] [&_.status]:justify-center [&_.status]:shrink-0 [&_.btn]:shrink-0 [&_.tag]:shrink-0">
         {jobs.length ? jobs : <Empty>暂无近期任务记录</Empty>}
       </div>
     </div>

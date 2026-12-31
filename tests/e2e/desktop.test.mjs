@@ -308,17 +308,58 @@ test('桌面隔离、交互、关窗重连与持久化', async () => {
     assert.equal((await fetch(base + 'models', { headers })).status, 401);
     assert.equal(await rpc('deleteGroup', { name: 'demo' }), true);
     assert.ok((await call('route', { model: 'group/demo' })).error);
+    const localPluginDir = join(home, 'local-demo-plugin');
+    mkdirSync(localPluginDir, { recursive: true });
+    const localPkg = JSON.stringify({
+      name: '@local/demo-video',
+      version: '1.0.0',
+      prismGate: { manifest: './prism-plugin.json' },
+    });
+    const localManifest = JSON.stringify({
+      id: 'local-demo-video',
+      name: '本地演示插件',
+      version: '1.0.0',
+      protocolVersion: 1,
+      adapter: 'flow',
+      capabilities: ['video'],
+    });
+    writeFileSync(join(localPluginDir, 'package.json'), localPkg);
+    writeFileSync(join(localPluginDir, 'prism-plugin.json'), localManifest);
+    await app.evaluate(({ dialog }, dir) => {
+      const original = dialog.showOpenDialog;
+      dialog.showOpenDialog = async () => {
+        dialog.showOpenDialog = original;
+        return { canceled: false, filePaths: [dir] };
+      };
+    }, localPluginDir);
     await page.locator('aside .menu').filter({ hasText: '插件' }).first().click();
     await click('安装插件');
     await page.locator('dialog[open]').waitFor();
-    await click('本地导入');
-    await click('预览示例');
-    await page.locator('button').filter({ hasText: '确认安装' }).click();
-    await page.getByText('Flow 视频 · 1.0.0').waitFor();
-    const item = (await call('preview', { kind: 'example' })).data;
+    await click('本地目录');
+    await click('选择目录');
+    await page.locator('button').filter({ hasText: '立即安装' }).click();
+    await page.locator('dialog[open]').waitFor({ state: 'hidden' });
+    await page.getByRole('button', { name: /本地演示插件/ }).waitFor();
+    assert.ok((await call('preview', { kind: 'example' })).error);
+    const localManifestV2 = JSON.stringify({
+      id: 'local-demo-video',
+      name: '本地演示插件',
+      version: '1.0.1',
+      protocolVersion: 1,
+      adapter: 'flow',
+      capabilities: ['video'],
+    });
+    const localPkgV2 = JSON.stringify({
+      name: '@local/demo-video',
+      version: '1.0.1',
+      prismGate: { manifest: './prism-plugin.json' },
+    });
+    const item = (
+      await call('preview', { kind: 'folder', package: localPkgV2, manifest: localManifestV2 })
+    ).data;
     assert.equal((await call('install', { ticket: item.ticket })).data, true);
     assert.ok((await call('install', { ticket: item.ticket })).error);
-    assert.equal((await call('rollback', { id: 'flow-video' })).data, true);
+    assert.equal((await call('rollback', { id: 'local-demo-video' })).data, true);
     assert.ok((await call('preview', { kind: 'folder', package: '{}', manifest: '{}' })).error);
     assert.deepEqual(errors, []);
     // 验证产品列表直接展示账号状态摘要
@@ -426,7 +467,7 @@ test('桌面隔离、交互、关窗重连与持久化', async () => {
     process.kill(pid, 0);
     app = await launch();
     const second = await app.firstWindow({ timeout: 15000 });
-    await second.getByText('Flow 视频 · 1.0.0').waitFor({ timeout: 5000 });
+    await second.getByText('本地演示插件', { exact: true }).waitFor({ timeout: 5000 });
     await second.waitForFunction(() => document.documentElement.dataset.theme === 'light');
     assert.equal(runtime().pid, pid);
   } finally {

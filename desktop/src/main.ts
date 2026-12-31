@@ -15,6 +15,46 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 import { setTimeout as sleep } from 'node:timers/promises';
+import { gunzipSync } from 'node:zlib';
+
+function detectNodeStdioTgz(raw: Buffer): boolean {
+  try {
+    const buf = gunzipSync(raw, { maxOutputLength: 8388608 });
+    let offset = 0;
+    let pkgText = '';
+    let manifestText = '';
+    while (offset + 512 <= buf.length) {
+      const header = buf.subarray(offset, offset + 512);
+      if (header.every((b) => b === 0)) break;
+      const name = header.subarray(0, 100).toString('utf8').replace(/\0.*$/, '');
+      const prefix = header.subarray(345, 500).toString('utf8').replace(/\0.*$/, '');
+      const fullPath = (prefix ? `${prefix}/${name}` : name).replace(/^\.\//, '');
+      const sizeOctal = header.subarray(124, 136).toString('ascii').replace(/\0.*$/, '').trim();
+      const size = Number.parseInt(sizeOctal || '0', 8);
+      if (!Number.isFinite(size) || size < 0) break;
+      const typeFlag = header[156];
+      const dataStart = offset + 512;
+      const dataEnd = dataStart + size;
+      if (dataEnd > buf.length) break;
+      const isFile = typeFlag === 0 || typeFlag === 48; // '\0' or '0'
+      if (isFile && size <= 262144) {
+        if (fullPath === 'package/package.json') pkgText = buf.subarray(dataStart, dataEnd).toString('utf8');
+        else if (fullPath === 'package/prism-plugin.json')
+          manifestText = buf.subarray(dataStart, dataEnd).toString('utf8');
+      }
+      offset = dataStart + Math.ceil(size / 512) * 512;
+    }
+    if (manifestText) {
+      const m = JSON.parse(manifestText);
+      if (m?.protocol === 'node-stdio' || m?.adapter === 'node-stdio') return true;
+    }
+    if (pkgText) {
+      const p = JSON.parse(pkgText);
+      if (p?.prism?.runtime === 'node-stdio') return true;
+    }
+  } catch {}
+  return false;
+}
 const portableRoot = path.resolve(__dirname, '../..');
 if (app.isPackaged) {
   const profile = path.join(portableRoot, 'data', 'desktop');
@@ -504,6 +544,33 @@ else {
             });
             if (selection.canceled) return { cancelled: true };
             return call(action, { path: selection.filePaths[0] });
+          }
+          if (action === 'tgz') {
+            const selection = await dialog.showOpenDialog(win!, {
+              properties: ['openFile'],
+              filters: [{ name: 'PrismGate 插件压缩包', extensions: ['tgz', 'gz'] }],
+            });
+            if (selection.canceled || !selection.filePaths[0]) return { cancelled: true };
+            const filePath = selection.filePaths[0];
+            const stat = fs.lstatSync(filePath);
+            if (!stat.isFile()) return { error: '请选择有效的 .tgz 压缩包文件' };
+            if (stat.size > 8 * 1024 * 1024) return { error: '请选择 8 MiB 以内的 .tgz 压缩包' };
+            const raw = fs.readFileSync(filePath);
+            if (detectNodeStdioTgz(raw)) {
+              const res = await call('importProvider', { path: filePath });
+              if (res?.error) return res;
+              return {
+                data: {
+                  importedProvider: true,
+                  ...(res?.data && typeof res.data === 'object' ? res.data : {}),
+                },
+              };
+            }
+            return await call('preview', {
+              kind: 'tgz',
+              fileName: path.basename(filePath),
+              archiveBase64: raw.toString('base64'),
+            });
           }
           if (action === 'trustProvider') {
             const { data: digest } = await call('providerDigest', { id: args.id });

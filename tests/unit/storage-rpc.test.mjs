@@ -42,11 +42,28 @@ test('存储 RPC 保护活动资产、按任务状态维护数据库，重复退
   assert.equal((await rpc('storageCleanCaches')).freedBytes, 5);
   assert.equal((await rpc('storageCleanOrphans', { dryRun: true })).dryRun, true);
   assert.deepEqual(await rpc('checkTopicUpdates'), []);
-  const first = await rpc('preview', { kind: 'example' });
+  const folderPlugin = {
+    kind: 'folder',
+    package: JSON.stringify({
+      name: '@test/storage-demo',
+      version: '1.0.0',
+      prismGate: { manifest: './prism-plugin.json' },
+    }),
+    manifest: JSON.stringify({
+      id: 'storage-demo',
+      name: 'Storage Demo',
+      version: '1.0.0',
+      protocolVersion: 1,
+      adapter: 'openai-http',
+      capabilities: ['text'],
+      runtime: { type: 'openai-http', baseUrl: 'https://example.invalid/v1' },
+    }),
+  };
+  const first = await rpc('preview', folderPlugin);
   assert.equal(first.sameVersion, false);
   await rpc('install', { ticket: first.ticket });
   for (const beforeId of [undefined, first.item.id]) {
-    const next = await rpc('preview', { kind: 'example', beforeId });
+    const next = await rpc('preview', { ...folderPlugin, beforeId });
     assert.equal(next.before.id, first.item.id);
     assert.equal(next.sameVersion, true);
   }

@@ -57,10 +57,6 @@ for (const file of ['README.md', 'LICENSE', 'THIRD_PARTY_NOTICES.md']) {
 }
 mkdirSync(join(dest, 'config'), { recursive: true });
 copyFileSync(resolve(desktop, '../config/preinstalled.json'), join(dest, 'config/preinstalled.json'));
-const example = 'config/plugin-examples/flow-video';
-mkdirSync(join(dest, example), { recursive: true });
-for (const file of ['package.json', 'prism-plugin.json'])
-  copyFileSync(resolve(desktop, '..', example, file), join(dest, example, file));
 const pluginsDir = resolve(desktop, '../plugins');
 const sdk = 'packages/plugin-sdk';
 mkdirSync(join(dest, sdk), { recursive: true });

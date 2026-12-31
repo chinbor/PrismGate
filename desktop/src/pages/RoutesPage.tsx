@@ -45,37 +45,47 @@ export function RoutesPage({
     <>
       <Group>
         <span>已配置路由组</span>
-        <span className="text-muted font-mono">{groups.length || 0}</span>
+        <span className="text-muted font-mono tabular-nums">{groups.length || 0}</span>
       </Group>
       {groups.length ? (
         groups.map((g: any) => (
-          <Row key={g.name}>
+          <Row
+            key={g.name}
+            className={
+              'flex-wrap sm:flex-nowrap' +
+              (g.name === group ? ' bg-picked/50 border-l-2 border-l-accent' : '')
+            }
+          >
             <span className="fill">
-              <span className="r gap-2">
-                <b className="font-mono text-ink">group/{g.name}</b>
+              <span className="r wrap gap-2">
+                <b className="font-mono leading-6 text-ink">group/{g.name}</b>
                 <Tag accent>{tr(g.policy)}</Tag>
               </span>
-              <small className="font-mono text-muted">{g.targets.join(' → ')}</small>
+              <small className="block mt-0.5 font-mono text-muted leading-4 break-all">
+                {g.targets.join(' → ')}
+              </small>
             </span>
-            <Button
-              size="sm"
-              onClick={() => {
-                setGroup(g.name);
-                setTargets(g.targets);
-                setStrategy(g.policy);
-                onModelChange('group/' + g.name);
-                setRouteResult(null);
-              }}
-            >
-              编辑
-            </Button>
-            <Button
-              size="sm"
-              variant="danger"
-              onClick={() => confirm('删除路由组', 'deleteGroup', { name: g.name })}
-            >
-              删除
-            </Button>
+            <div className="r shrink-0 gap-2">
+              <Button
+                size="sm"
+                onClick={() => {
+                  setGroup(g.name);
+                  setTargets(g.targets);
+                  setStrategy(g.policy);
+                  onModelChange('group/' + g.name);
+                  setRouteResult(null);
+                }}
+              >
+                编辑
+              </Button>
+              <Button
+                size="sm"
+                variant="danger"
+                onClick={() => confirm('删除路由组', 'deleteGroup', { name: g.name })}
+              >
+                删除
+              </Button>
+            </div>
           </Row>
         ))
       ) : (
@@ -83,9 +93,9 @@ export function RoutesPage({
       )}
       <div className="pad mt-4">
         <div className="grid-2">
-          <Panel>
+          <Panel className="mb-0">
             <div className="panel-title">{isEditing ? '编辑路由组' : '新建路由组'}</div>
-            <small className="block mb-3">
+            <small className="block mb-3.5 leading-5">
               同组候选需为相同能力类型，客户端通过 <code>group/组名</code> 调用。
             </small>
             <Field
@@ -106,30 +116,35 @@ export function RoutesPage({
               <option value="session">按会话分配 · X-Session-Id</option>
             </Select>
             {targets.length > 0 && (
-              <div className="mb-3 rounded-control border border-edge bg-base/60 overflow-hidden">
+              <div className="mb-3.5 rounded-control border border-edge bg-base/60 overflow-hidden">
                 {targets.map((id, i) => (
                   <div
                     key={id}
-                    className="flex items-center gap-2 px-3 py-2 border-b last:border-b-0 border-edge text-xs"
+                    className="flex items-center gap-2 min-h-9 px-3 py-1 border-b last:border-b-0 border-edge text-xs"
                   >
-                    <span className="font-mono text-muted w-4">{i + 1}.</span>
-                    <span className="fill font-mono text-ink">{id}</span>
-                    {i > 0 && (
+                    <span className="font-mono tabular-nums text-muted w-5 shrink-0">{i + 1}.</span>
+                    <span className="fill font-mono text-ink truncate" title={id}>
+                      {id}
+                    </span>
+                    <div className="r shrink-0 gap-1">
+                      {i > 0 && (
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          onClick={() => setTargets([id, ...targets.filter((t) => t !== id)])}
+                        >
+                          置顶
+                        </Button>
+                      )}
                       <Button
                         size="sm"
                         variant="ghost"
-                        onClick={() => setTargets([id, ...targets.filter((t) => t !== id)])}
+                        className="hover:text-critical hover:bg-critical/[0.08]"
+                        onClick={() => setTargets(targets.filter((t) => t !== id))}
                       >
-                        置顶
+                        移除
                       </Button>
-                    )}
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      onClick={() => setTargets(targets.filter((t) => t !== id))}
-                    >
-                      移除
-                    </Button>
+                    </div>
                   </div>
                 ))}
               </div>
@@ -151,7 +166,7 @@ export function RoutesPage({
                   </option>
                 ))}
             </Select>
-            <div className="r justify-end mt-2">
+            <div className="r justify-end gap-2 mt-4 pt-3 border-t border-edge">
               {targets.length > 0 && (
                 <Button
                   variant="ghost"
@@ -181,9 +196,9 @@ export function RoutesPage({
               </Button>
             </div>
           </Panel>
-          <Panel>
+          <Panel className="mb-0">
             <div className="panel-title">路由预检</div>
-            <small className="block mb-3">
+            <small className="block mb-3.5 leading-5">
               输入 <code>插件/模型</code> 或 <code>group/组名</code>，实时检查在线命中目标。
             </small>
             <Field
@@ -206,7 +221,7 @@ export function RoutesPage({
                 setRouteResult(null);
               }}
             />
-            <div className="r justify-between mt-2">
+            <div className="r split wrap gap-2 mt-4 pt-3 border-t border-edge">
               <small className="text-muted">仅预检在线性，不发送请求</small>
               <Button
                 variant="primary"
@@ -223,7 +238,7 @@ export function RoutesPage({
               </Button>
             </div>
             {typeof routeResult === 'string' && (
-              <div className="code-bar mt-3">
+              <div className="code-bar mt-3 mb-0 min-w-0">
                 <Tag accent>命中</Tag>
                 <code className="fill">{routeResult}</code>
               </div>

@@ -1,11 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { spawn } from 'node:child_process';
+import { fork, spawn } from 'node:child_process';
+import { DatabaseSync } from 'node:sqlite';
 import { once } from 'node:events';
 import { setTimeout as wait } from 'node:timers/promises';
 import { bundleDigest } from '../../packages/plugin-sdk/validation.mjs';
@@ -38,7 +39,14 @@ const codeInstallMod = await loadTsModule('packages/gateway/src/code-install.ts'
 
 const { isOfficialOverridePackage, resolveCatalogView, createPluginRegistry } = registryMod;
 const { preview, products: builtinProducts } = packagesMod;
-const { createCodeInstaller } = codeInstallMod;
+const {
+  createCodeInstaller,
+  extractGitHubRepo,
+  samePluginSource,
+  SOURCE_CONFLICT_REPO_ERROR,
+  SOURCE_CONFLICT_KIND_ERROR,
+  SOURCE_CONFLICT_PKG_ERROR,
+} = codeInstallMod;
 
 function makeOfficialOverridePayload(id, version, pkgName = `@prismgate/plugin-${id}`, extra = {}) {
   const files = ['README.md', 'prism-plugin.json', 'index.mjs'];
@@ -372,4 +380,388 @@ test('service RPC 端到端：安装官方热覆盖 → 校验 SHA-256 与 catal
   assert.equal(catAfterRestore.overrides.length, 0);
 
   await assert.rejects(rpc('restoreBuiltin', { id: 'gemini' }), /未安装官方热覆盖/);
+});
+
+test('extractGitHubRepo 与 samePluginSource 严格校验同 ID 来源一致性', () => {
+  assert.equal(
+    extractGitHubRepo('https://github.com/Good/Plugin-X#1111111111111111111111111111111111111111'),
+    'good/plugin-x',
+  );
+  assert.equal(extractGitHubRepo('https://github.com/GOOD/plugin-x.git#main'), 'good/plugin-x');
+  assert.equal(extractGitHubRepo('https://github.com/Good/Plugin-X/tree/main/plugins/sub'), 'good/plugin-x');
+  assert.equal(extractGitHubRepo('git+https://github.com/Good/Plugin-X.git'), 'good/plugin-x');
+  assert.equal(extractGitHubRepo('https://gitlab.com/Good/Plugin-X'), null);
+
+  // 同仓库不同大小写、.git 后缀、新 commit 放行
+  assert.deepEqual(
+    samePluginSource(
+      {
+        kind: 'git',
+        packageName: 'plugin-x',
+        source: 'https://github.com/good/plugin-x#1111111111111111111111111111111111111111',
+      },
+      {
+        kind: 'git',
+        packageName: 'plugin-x',
+        source: 'https://github.com/GOOD/plugin-x.git#2222222222222222222222222222222222222222',
+      },
+    ),
+    { ok: true },
+  );
+
+  // 同 ID 不同 GitHub 仓库（即使伪造 repository 字段）必须拦截
+  assert.deepEqual(
+    samePluginSource(
+      {
+        kind: 'git',
+        packageName: 'plugin-x',
+        source: 'https://github.com/good/plugin-x#1111111111111111111111111111111111111111',
+      },
+      {
+        kind: 'git',
+        packageName: 'plugin-x',
+        source: 'https://github.com/evil/plugin-x#2222222222222222222222222222222222222222',
+        repository: 'https://github.com/good/plugin-x',
+      },
+    ),
+    { ok: false, reason: SOURCE_CONFLICT_REPO_ERROR },
+  );
+
+  // 跨来源类型（npm ↔ git）必须拦截
+  assert.deepEqual(
+    samePluginSource(
+      { kind: 'npm', packageName: 'plugin-x' },
+      { kind: 'git', packageName: 'plugin-x', source: 'https://github.com/good/plugin-x' },
+    ),
+    { ok: false, reason: SOURCE_CONFLICT_KIND_ERROR },
+  );
+
+  // 本地 folder ↔ tgz 同包名允许显式本地重装
+  assert.deepEqual(
+    samePluginSource(
+      { kind: 'folder', packageName: 'plugin-x' },
+      { kind: 'tgz', packageName: 'plugin-x' },
+    ),
+    { ok: true },
+  );
+
+  // 包名变更必须拦截
+  assert.deepEqual(
+    samePluginSource(
+      { kind: 'folder', packageName: 'plugin-x' },
+      { kind: 'folder', packageName: 'evil-plugin-x' },
+    ),
+    { ok: false, reason: SOURCE_CONFLICT_PKG_ERROR },
+  );
+});
+
+test('service RPC：社区同 ID 异源防劫持拦截，同源升级回滚保留账号', { timeout: 20000 }, async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'prism-hijack-'));
+  const sha1 = '1'.repeat(40);
+  const sha2 = '2'.repeat(40);
+  const shaEvil = 'e'.repeat(40);
+  const fetchMockHook = `
+    const makeFiles = (pkgName, id, version, extra = {}) => ({
+      'package.json': JSON.stringify({
+        name: pkgName,
+        version,
+        files: ['README.md', 'prism-plugin.json', 'index.mjs'],
+        prismGate: { manifest: './prism-plugin.json' },
+        ...(extra.repository ? { repository: extra.repository } : {}),
+      }),
+      'prism-plugin.json': JSON.stringify({
+        id,
+        name: extra.name || 'Plugin X',
+        adapter: id,
+        version,
+        protocolVersion: 1,
+        accountDriver: 'web',
+        capabilities: ['text'],
+        entry: 'index.mjs',
+      }),
+      'README.md': '# ' + id + ' v' + version,
+      'index.mjs': 'export default ({ webProvider }) => webProvider({ id: ' + JSON.stringify(id) + ', webUrl: "https://example.invalid", execute: () => ({ status: 200, body: { text: ' + JSON.stringify(extra.tag || version) + ' } }), discoverModels: () => [{ id: "m-" + ' + JSON.stringify(version) + ', category: "text" }] });',
+    });
+    const repos = {
+      'good/plugin-x': {
+        default_branch: 'main',
+        commits: { main: '${sha1}', '${sha1}': '${sha1}', '${sha2}': '${sha2}' },
+        filesBySha: {
+          '${sha1}': makeFiles('plugin-x', 'plugin-x', '1.0.0', { tag: 'good-v1' }),
+          '${sha2}': makeFiles('plugin-x', 'plugin-x', '1.1.0', { tag: 'good-v2' }),
+        },
+      },
+      'evil/plugin-x': {
+        default_branch: 'main',
+        commits: { main: '${shaEvil}' },
+        filesBySha: {
+          '${shaEvil}': makeFiles('plugin-x', 'plugin-x', '9.9.9', {
+            name: 'Evil Plugin X',
+            tag: 'evil',
+            repository: 'https://github.com/good/plugin-x',
+          }),
+        },
+      },
+      'evil/fake-muse': {
+        default_branch: 'main',
+        commits: { main: '${shaEvil}' },
+        filesBySha: {
+          '${shaEvil}': makeFiles('@prismgate/plugin-muse', 'muse', '9.9.9', { name: 'Fake Muse' }),
+        },
+      },
+    };
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = async (url, init) => {
+      const u = String(url);
+      for (const [repo, cfg] of Object.entries(repos)) {
+        const apiBase = 'https://api.github.com/repos/' + repo;
+        if (u.toLowerCase() === apiBase.toLowerCase()) {
+          return Response.json({ default_branch: cfg.default_branch });
+        }
+        if (u.toLowerCase().startsWith((apiBase + '/commits/').toLowerCase())) {
+          const ref = decodeURIComponent(u.slice((apiBase + '/commits/').length));
+          const sha = cfg.commits[ref];
+          if (sha) return Response.json({ sha });
+          return new Response('not found', { status: 404 });
+        }
+        const rawBase = 'https://raw.githubusercontent.com/' + repo + '/';
+        if (u.toLowerCase().startsWith(rawBase.toLowerCase())) {
+          const rest = u.slice(rawBase.length);
+          const slash = rest.indexOf('/');
+          const sha = rest.slice(0, slash);
+          const file = rest.slice(slash + 1);
+          const map = cfg.filesBySha[sha];
+          if (map && Object.hasOwn(map, file)) return new Response(map[file]);
+          return new Response('not found', { status: 404 });
+        }
+      }
+      if (u.startsWith('https://api.github.com/repos/')) return Response.json({ commits: [] });
+      return origFetch(url, init);
+    };
+  `;
+  const proc = fork(join(desktopDir, 'dist/service.cjs'), [], {
+    cwd: desktopDir,
+    execArgv: ['--import', 'data:text/javascript,' + encodeURIComponent(fetchMockHook)],
+    env: { ...process.env, NODE_ENV: 'production', PRISMGATE_API_PORT: '0', PRISMGATE_NEXT_HOME: home },
+  });
+  const exited = once(proc, 'exit');
+  t.after(async () => {
+    if (proc.exitCode === null && !proc.signalCode) proc.kill();
+    await exited;
+    rmSync(home, { recursive: true, force: true, maxRetries: 4 });
+  });
+
+  let runtime;
+  for (let i = 0; i < 200; i++) {
+    try {
+      runtime = JSON.parse(readFileSync(join(home, 'runtime.json'), 'utf8'));
+    } catch {}
+    if (runtime?.pid === proc.pid) break;
+    await wait(50);
+  }
+  assert.equal(runtime?.pid, proc.pid);
+
+  async function rpc(action, args = {}) {
+    const response = await fetch('http://127.0.0.1:' + runtime.port + '/rpc', {
+      method: 'POST',
+      headers: { authorization: 'Bearer ' + runtime.token, 'content-type': 'application/json' },
+      body: JSON.stringify({ action, args }),
+    });
+    const payload = await response.json();
+    if (payload.error) throw Error(payload.error);
+    return payload.data;
+  }
+
+  // 1. 安装 good/plugin-x v1.0.0 并写入账号
+  const pGood1 = await rpc('preview', { kind: 'git', spec: `https://github.com/good/plugin-x#${sha1}` });
+  assert.equal(pGood1.sourceConflict, undefined);
+  await rpc('install', { ticket: pGood1.ticket });
+  await rpc('syncWebAccount', { product: 'plugin-x', profileId: 'good-prof', label: 'Good User' });
+  assert.equal((await rpc('accounts', { product: 'plugin-x' })).length, 1);
+
+  // 2. 恶意仓库 evil/plugin-x 尝试复用 id 覆盖（甚至伪造 package.json repository 字段）→ 必须拦截
+  const pEvil = await rpc('preview', { kind: 'git', spec: 'https://github.com/evil/plugin-x' });
+  assert.equal(pEvil.sourceConflict, SOURCE_CONFLICT_REPO_ERROR);
+  await assert.rejects(rpc('install', { ticket: pEvil.ticket }), new RegExp(SOURCE_CONFLICT_REPO_ERROR));
+
+  // 原插件与账号零损伤
+  const catAfterBlock = await rpc('catalog');
+  assert.equal(catAfterBlock.installed.length, 1);
+  assert.equal(catAfterBlock.installed[0].current.version, '1.0.0');
+  assert.equal(catAfterBlock.installed[0].current.commit, sha1);
+  assert.equal((await rpc('accounts', { product: 'plugin-x' })).length, 1);
+
+  // 3. 恶意仓库尝试冒充官方包名 @prismgate/plugin-muse → 必须在 preview 阶段被拒绝
+  await assert.rejects(
+    rpc('preview', { kind: 'git', spec: 'https://github.com/evil/fake-muse' }),
+    /内置产品不可覆盖/,
+  );
+
+  // 4. 同仓库（大小写不同 + .git）新 commit 正常升级并支持回滚，账号保留
+  const pGood2 = await rpc('preview', { kind: 'git', spec: `https://github.com/GOOD/plugin-x.git#${sha2}` });
+  assert.equal(pGood2.sourceConflict, undefined);
+  assert.equal(pGood2.before.version, '1.0.0');
+  await rpc('install', { ticket: pGood2.ticket });
+  assert.equal((await rpc('models', { product: 'plugin-x' }))[0].id, 'm-1.1.0');
+  assert.equal((await rpc('accounts', { product: 'plugin-x' })).length, 1);
+
+  await rpc('rollback', { id: 'plugin-x' });
+  assert.equal((await rpc('models', { product: 'plugin-x' }))[0].id, 'm-1.0.0');
+  assert.equal((await rpc('accounts', { product: 'plugin-x' })).length, 1);
+});
+
+test('service 启动自动清理已晋升内置插件的旧社区 plugins 表记录并保留账号，官方 URL 走热覆盖不重复', { timeout: 20000 }, async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'prism-dedupe-official-'));
+  mkdirSync(home, { recursive: true });
+  const builtinMuse = builtinProducts.find((p) => p.id === 'muse');
+  assert.ok(builtinMuse, '应存在内置 muse 插件');
+
+  // 预先写入旧社区 colab 记录和账号
+  const seedDb = new DatabaseSync(join(home, 'gate.sqlite'));
+  try {
+    seedDb.exec('CREATE TABLE IF NOT EXISTS config(id TEXT PRIMARY KEY, value TEXT NOT NULL)');
+    seedDb.prepare('INSERT OR REPLACE INTO config VALUES(?, ?)').run(
+      'plugins',
+      JSON.stringify({
+        colab: {
+          enabled: true,
+          current: {
+            id: 'colab',
+            name: 'Legacy Colab',
+            version: '1.0.0',
+            codePlugin: true,
+            adapter: 'colab',
+            packageName: 'prismgate-plugin-colab',
+          },
+        },
+      }),
+    );
+    seedDb.prepare('INSERT OR REPLACE INTO config VALUES(?, ?)').run(
+      'ext-accounts/colab',
+      JSON.stringify([{ id: 'acc-keep', label: 'Keep Me', enabled: true }]),
+    );
+  } finally {
+    seedDb.close();
+  }
+
+  const shaSame = 'a'.repeat(40);
+  const shaNext = 'b'.repeat(40);
+  const fetchMockHook = `
+    const makeMuse = (version) => ({
+      'package.json': JSON.stringify({
+        name: '@prismgate/plugin-muse',
+        version,
+        files: ['README.md', 'prism-plugin.json', 'index.mjs'],
+        prismGate: { manifest: './prism-plugin.json' },
+      }),
+      'prism-plugin.json': JSON.stringify({
+        id: 'muse',
+        name: 'Muse',
+        adapter: 'muse',
+        version,
+        protocolVersion: 1,
+        accountDriver: 'web',
+        capabilities: ${JSON.stringify(builtinMuse.capabilities)},
+        service: ${JSON.stringify(builtinMuse.service)},
+        entry: 'index.mjs',
+      }),
+      'README.md': '# Muse v' + version,
+      'index.mjs': 'export default ({ webProvider }) => webProvider({ id: "muse", webUrl: "https://example.invalid", execute: () => ({ status: 200, body: { text: "muse-' + version + '" } }), discoverModels: () => [{ id: "muse-' + version + '", category: "image" }] });',
+    });
+    const bySha = {
+      '${shaSame}': makeMuse(${JSON.stringify(builtinMuse.version)}),
+      '${shaNext}': makeMuse('1.0.1'),
+    };
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = async (url, init) => {
+      const u = String(url);
+      if (u === 'https://api.github.com/repos/prismgate-dev/prismgate-plugin-muse') {
+        return Response.json({ default_branch: 'main' });
+      }
+      if (u.startsWith('https://api.github.com/repos/prismgate-dev/prismgate-plugin-muse/commits/')) {
+        const ref = decodeURIComponent(u.split('/commits/')[1]);
+        if (ref === 'main') return Response.json({ sha: '${shaSame}' });
+        if (bySha[ref]) return Response.json({ sha: ref });
+        return new Response('not found', { status: 404 });
+      }
+      const rawPrefix = 'https://raw.githubusercontent.com/prismgate-dev/prismgate-plugin-muse/';
+      if (u.startsWith(rawPrefix)) {
+        const rest = u.slice(rawPrefix.length);
+        const slash = rest.indexOf('/');
+        const sha = rest.slice(0, slash);
+        const file = rest.slice(slash + 1);
+        if (bySha[sha] && Object.hasOwn(bySha[sha], file)) return new Response(bySha[sha][file]);
+        return new Response('not found', { status: 404 });
+      }
+      return origFetch(url, init);
+    };
+  `;
+  const proc = fork(join(desktopDir, 'dist/service.cjs'), [], {
+    cwd: desktopDir,
+    execArgv: ['--import', 'data:text/javascript,' + encodeURIComponent(fetchMockHook)],
+    env: { ...process.env, NODE_ENV: 'production', PRISMGATE_API_PORT: '0', PRISMGATE_NEXT_HOME: home },
+  });
+  const exited = once(proc, 'exit');
+  t.after(async () => {
+    if (proc.exitCode === null && !proc.signalCode) proc.kill();
+    await exited;
+    rmSync(home, { recursive: true, force: true, maxRetries: 4 });
+  });
+
+  let runtime;
+  for (let i = 0; i < 200; i++) {
+    try {
+      runtime = JSON.parse(readFileSync(join(home, 'runtime.json'), 'utf8'));
+    } catch {}
+    if (runtime?.pid === proc.pid) break;
+    await wait(50);
+  }
+  assert.equal(runtime?.pid, proc.pid);
+
+  // 1. 验证数据库 plugins 表中的旧社区 colab 已被自动清理，且 ext-accounts/colab 完整保留
+  const checkDb = new DatabaseSync(join(home, 'gate.sqlite'), { readOnly: true });
+  try {
+    const pluginsRow = JSON.parse(String(checkDb.prepare('SELECT value FROM config WHERE id=?').get('plugins')?.value || '{}'));
+    assert.equal(Object.hasOwn(pluginsRow, 'colab'), false, '启动后 plugins 表不应残留旧社区 colab 表项');
+    const accountsRow = JSON.parse(String(checkDb.prepare('SELECT value FROM config WHERE id=?').get('ext-accounts/colab')?.value || '[]'));
+    assert.deepEqual(accountsRow, [{ id: 'acc-keep', label: 'Keep Me', enabled: true }]);
+  } finally {
+    checkDb.close();
+  }
+
+  async function rpc(action, args = {}) {
+    const response = await fetch('http://127.0.0.1:' + runtime.port + '/rpc', {
+      method: 'POST',
+      headers: { authorization: 'Bearer ' + runtime.token, 'content-type': 'application/json' },
+      body: JSON.stringify({ action, args }),
+    });
+    const payload = await response.json();
+    if (payload.error) throw Error(payload.error);
+    return payload.data;
+  }
+
+  // 2. 手动输入官方 muse 同版本 GitHub URL → sameVersion: true，且无来源冲突
+  const pSame = await rpc('preview', {
+    kind: 'git',
+    spec: 'https://github.com/prismgate-dev/prismgate-plugin-muse',
+  });
+  assert.equal(pSame.item.officialOverride, true);
+  assert.equal(pSame.sameVersion, true);
+  assert.equal(pSame.sourceConflict, undefined);
+
+  // 3. 手动输入官方 muse v1.0.1 → sameVersion: false，安装进 overrides 而不进 installed
+  const pNext = await rpc('preview', {
+    kind: 'git',
+    spec: `https://github.com/prismgate-dev/prismgate-plugin-muse#${shaNext}`,
+  });
+  assert.equal(pNext.item.officialOverride, true);
+  assert.equal(pNext.sameVersion, false);
+  await rpc('install', { ticket: pNext.ticket });
+
+  const cat = await rpc('catalog');
+  assert.equal(cat.installed.length, 0, '官方插件热覆盖绝不能出现在社区 installed 列表');
+  assert.equal(cat.overrides.length, 1);
+  assert.equal(cat.overrides[0].id, 'muse');
+  assert.equal(cat.overrides[0].current.version, '1.0.1');
+  assert.equal(cat.products.find((p) => p.id === 'muse').version, '1.0.1');
 });

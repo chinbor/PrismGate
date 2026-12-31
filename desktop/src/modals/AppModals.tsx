@@ -1,6 +1,7 @@
 import type { ReactNode } from 'react';
 import { Modal, Notice, Spinner } from '../components.js';
 import type { FetchMediaPreview } from '../pages/MediaPreview.js';
+import { compareSemver } from '../pages/PluginsPage.js';
 import { ACCOUNT_MODAL_NAMES, AccountModals } from './AccountModals.js';
 import { ConfirmInstallModal, InstallPluginModal, isSamePluginVersion } from './InstallPluginModal.js';
 import { ModelTestModal } from './ModelTestModal.js';
@@ -53,18 +54,28 @@ export function AppModals(props: AppModalsProps) {
   const installError = modal === '确认安装' && Boolean(info?.error && !info?.item);
   const installItem = modal === '确认安装' ? info?.item : null;
   const installIsSameVersion = modal === '确认安装' && installItem ? isSamePluginVersion(info) : false;
+  const installIsDowngrade = Boolean(
+    installItem &&
+      info?.before &&
+      !installIsSameVersion &&
+      info.before?.version &&
+      installItem.version &&
+      compareSemver(installItem.version, info.before.version) < 0,
+  );
   const modalTitle =
     modal === '确认安装'
       ? installLoading
-        ? '正在获取更新与清单信息…'
+        ? '正在获取插件信息…'
         : installError
           ? '预览加载失败'
           : installItem
             ? installIsSameVersion
               ? '已是最新版本'
               : info?.before
-                ? '确认升级'
-                : '确认安装'
+                ? installIsDowngrade
+                  ? `降级 ${installItem.name}`
+                  : `更新 ${installItem.name}`
+                : `安装 ${installItem.name}`
             : modal
       : modal;
   const modalSize =
