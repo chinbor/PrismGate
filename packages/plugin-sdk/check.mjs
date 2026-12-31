@@ -8,10 +8,22 @@ import {
   validatePermissions,
   validatePrerequisites,
   validateSvgIcon,
+  validateMinHostVersion,
+  checkHostCompatibility,
+  scanPluginSecurity,
   bundleDigest,
 } from '@prismgate/plugin-sdk/validation';
 
-export { safeFile, isCodeManifest, validatePermissions, validatePrerequisites, validateSvgIcon };
+export {
+  safeFile,
+  isCodeManifest,
+  validatePermissions,
+  validatePrerequisites,
+  validateSvgIcon,
+  validateMinHostVersion,
+  checkHostCompatibility,
+  scanPluginSecurity,
+};
 
 function validateCommonDocs(manifest) {
   const text = (s, max = 400) => typeof s === 'string' && s.trim().length > 0 && s.length <= max;
@@ -36,6 +48,7 @@ function validateCommonDocs(manifest) {
   }
   validatePermissions(manifest.permissions);
   validatePrerequisites(manifest.prerequisites);
+  validateMinHostVersion(manifest.minHostVersion);
 }
 
 export function inspect(dir, { marketStrict = false } = {}) {
@@ -77,13 +90,27 @@ export function inspect(dir, { marketStrict = false } = {}) {
       if (!existsSync(full) || !lstatSync(full).isFile()) throw Error('缺少代码插件文件 ' + file);
       files[file] = readFileSync(localFile(file), 'utf8');
     }
-    return { ...manifest, codePlugin: true, bundleSha256: bundleDigest(names, files), fileList: names };
+    const minHostVersion = validateMinHostVersion(manifest.minHostVersion);
+    const security = scanPluginSecurity(files, manifest);
+    return {
+      ...manifest,
+      ...(minHostVersion ? { minHostVersion } : {}),
+      codePlugin: true,
+      bundleSha256: bundleDigest(names, files),
+      fileList: names,
+      security,
+    };
   }
   const checked = validate(pkg, manifest);
   if (marketStrict && new URL(checked.runtime.baseUrl).protocol !== 'https:') {
     throw Error('入驻市场的 openai-http 插件必须使用 HTTPS 服务地址');
   }
-  return checked;
+  const minHostVersion = validateMinHostVersion(checked.minHostVersion);
+  return {
+    ...checked,
+    ...(minHostVersion ? { minHostVersion } : {}),
+    security: { level: 'pass', findings: [] },
+  };
 }
 
 export function validateCodePlugin(pkg, manifest) {
@@ -105,6 +132,7 @@ export function validateCodePlugin(pkg, manifest) {
     'usage',
     'permissions',
     'prerequisites',
+    'minHostVersion',
   ];
   if (
     !/^(@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*$/.test(pkg.name || '') ||
@@ -169,6 +197,7 @@ export function validate(pkg, manifest) {
     'usage',
     'permissions',
     'prerequisites',
+    'minHostVersion',
   ];
   if (
     typeof id !== 'string' ||
@@ -208,11 +237,30 @@ export function validate(pkg, manifest) {
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
   const strict = process.argv.includes('--strict');
+  const checkSecurity = process.argv.includes('--security');
   function check() {
     try {
       const m = inspect(process.cwd(), { marketStrict: strict });
       const extra = m.bundleSha256 ? ` (codePlugin, ${m.fileList.length} files, sha256=${m.bundleSha256.slice(0, 12)}...)` : '';
       console.log(m.id + '@' + m.version + ' 校验通过' + extra);
+      if (checkSecurity && m.security) {
+        if (m.security.level === 'block') {
+          console.error('静态安全扫描未通过（高危拦截）：');
+          for (const f of m.security.findings) {
+            console.error(`  [${f.severity.toUpperCase()}] ${f.code} (${f.file}): ${f.message}`);
+          }
+          process.exitCode = 1;
+          return;
+        }
+        if (m.security.level === 'warn') {
+          console.warn('静态安全扫描存在警告：');
+          for (const f of m.security.findings) {
+            console.warn(`  [${f.severity.toUpperCase()}] ${f.code} (${f.file}): ${f.message}`);
+          }
+        } else {
+          console.log('静态安全扫描通过（pass）');
+        }
+      }
       process.exitCode = 0;
     } catch (e) {
       console.error(e instanceof SyntaxError ? '无效的 JSON' : e.message);

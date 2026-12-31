@@ -193,7 +193,16 @@ export function createCodeInstaller({
     if (bundleDigest(item.fileList, files) !== item.bundleSha256) throw Error('上一版本快照完整性校验失败');
   }
 
-  async function installCode(item: any, files: Record<string, string>, installed: any) {
+  type CanaryOptions = {
+    canaryVerify?: (id: string, item: any, dir: string) => Promise<void>;
+  };
+
+  async function installCode(
+    item: any,
+    files: Record<string, string>,
+    installed: any,
+    options?: CanaryOptions,
+  ) {
     const { id, fileList } = item;
     const dir = codeDir(id);
     const prevDir = prevCodeDir(id);
@@ -210,7 +219,7 @@ export function createCodeInstaller({
     const stage = fs.mkdtempSync(path.join(installedRoot, '.stage-'));
     const backup = stage + '-old';
     const retired = stage + '-prev';
-    let moved = false, replaced = false, snapshotSaved = false, retiredPrev = false;
+    let moved = false, replaced = false, snapshotSaved = false, retiredPrev = false, persisted = false;
     try {
       for (const name of fileList) {
         const dest = path.join(stage, name);
@@ -241,6 +250,15 @@ export function createCodeInstaller({
       }
       installed[id] = { current: item, previous, history, enabled };
       saveCodeVersion(id, installed);
+      persisted = true;
+      if (moved && old?.current && enabled && options?.canaryVerify) {
+        try {
+          await options.canaryVerify(id, item, dir);
+        } catch (canaryErr: any) {
+          const msg = canaryErr instanceof Error ? canaryErr.message : String(canaryErr || '未知错误');
+          throw Error('新版本启动自检失败，已自动回滚至上一健康版本（账号与数据未受影响）：' + msg);
+        }
+      }
     } catch (error) {
       if (replaced) {
         await pluginHost.unregisterExternal(id);
@@ -248,7 +266,17 @@ export function createCodeInstaller({
       }
       if (moved) fs.renameSync(snapshotSaved ? prevDir : backup, dir);
       if (retiredPrev) fs.renameSync(retired, prevDir);
-      if (old?.enabled && !pluginHost.has(id) && fs.existsSync(dir)) pluginHost.registerExternal(old.current, dir);
+      if (persisted) {
+        if (old) installed[id] = old;
+        else delete installed[id];
+        saveCodeVersion(id, installed);
+      }
+      if (old?.enabled && !pluginHost.has(id) && fs.existsSync(dir)) {
+        pluginHost.registerExternal(old.current, dir);
+        if (pluginHost.loadOne) {
+          await pluginHost.loadOne(id, true).catch(() => {});
+        }
+      }
       throw error;
     } finally {
       fs.rmSync(stage, { recursive: true, force: true });
@@ -313,7 +341,12 @@ export function createCodeInstaller({
     }
   }
 
-  async function installOfficialOverride(item: any, files: Record<string, string>, overrides: Record<string, any>) {
+  async function installOfficialOverride(
+    item: any,
+    files: Record<string, string>,
+    overrides: Record<string, any>,
+    options?: CanaryOptions,
+  ) {
     const { id, fileList } = item;
     const builtinIds = products.map((p) => p.id).filter((x): x is string => typeof x === 'string' && x.length > 0);
     const builtinTarget = products.find((p) => p.id === id);
@@ -336,7 +369,7 @@ export function createCodeInstaller({
     const stage = fs.mkdtempSync(path.join(installedRoot, '.stage-'));
     const backup = stage + '-old';
     const retired = stage + '-prev';
-    let moved = false, replaced = false, snapshotSaved = false, retiredPrev = false, hostRegistered = false;
+    let moved = false, replaced = false, snapshotSaved = false, retiredPrev = false, hostRegistered = false, persisted = false;
     const persist = saveOverrideVersion ?? saveCodeVersion;
     try {
       for (const name of fileList) {
@@ -367,7 +400,15 @@ export function createCodeInstaller({
       }
       overrides[id] = { current: { ...item, officialOverride: true }, previous, history, enabled: true };
       persist(id, overrides);
-      if (hostRegistered && pluginHost.loadOne) {
+      persisted = true;
+      if (hostRegistered && options?.canaryVerify) {
+        try {
+          await options.canaryVerify(id, item, dir);
+        } catch (canaryErr: any) {
+          const msg = canaryErr instanceof Error ? canaryErr.message : String(canaryErr || '未知错误');
+          throw Error('新版本启动自检失败，已自动回滚至上一健康版本（账号与数据未受影响）：' + msg);
+        }
+      } else if (hostRegistered && pluginHost.loadOne) {
         await pluginHost.loadOne(id, true).catch(() => {});
       }
     } catch (error) {
@@ -377,8 +418,16 @@ export function createCodeInstaller({
       }
       if (moved) fs.renameSync(snapshotSaved ? prevDir : backup, dir);
       if (retiredPrev) fs.renameSync(retired, prevDir);
+      if (persisted) {
+        if (old) overrides[id] = old;
+        else delete overrides[id];
+        persist(id, overrides);
+      }
       if (old?.current && fs.existsSync(dir)) {
         await tryRegisterOfficialOverride(old.current, dir);
+      }
+      if (pluginHost.loadOne) {
+        await pluginHost.loadOne(id, true).catch(() => {});
       }
       throw error;
     } finally {

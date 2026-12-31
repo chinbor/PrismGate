@@ -23,6 +23,19 @@
       "accountDriver": "web+api-key",
       "license": "MIT",
       "riskNote": "需本机正版 Chrome/Edge",
+      "permissions": {
+        "network": [
+          "aistudio.google.com",
+          "*.googleapis.com",
+          "accounts.google.com",
+          "one.google.com"
+        ],
+        "cli": [
+          "chrome"
+        ],
+        "browser": true,
+        "filesystem": "plugin-data"
+      },
       "tier": "official",
       "kind": "git",
       "spec": "https://github.com/prismgate-dev/prismgate-plugin-aistudio",

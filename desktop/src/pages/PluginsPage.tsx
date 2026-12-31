@@ -26,6 +26,11 @@ export type CatalogItem = {
   avatarUrl?: string;
   stars?: number;
   updatedAt?: string;
+  verifiedSignature?: boolean;
+  security?: {
+    level: 'pass' | 'warn' | 'block';
+    findings?: Array<{ severity: string; code: string; file: string; message: string }>;
+  };
 };
 
 export type TopicUpdateInfo = {
@@ -63,6 +68,7 @@ export type PluginsPageProps = {
   tr: (value: string) => string;
   renderLogo: (product?: any, boxed?: boolean) => React.ReactNode;
   onOpenPlugin: (id: string) => void;
+  onOpenInstall?: () => void;
   onPowerAll: (op: 'start' | 'stop') => void;
   onPreview: (kind: string, spec?: string) => void;
   onDiscover: (kind: 'official' | 'topic' | 'community', silent?: boolean) => void;
@@ -254,6 +260,18 @@ export function resolveDiscoverVersionDisplay(
   return { text: '', relation: 'none' };
 }
 
+function formatSecurityWarnTitle(security?: CatalogItem['security']): string {
+  const findings = Array.isArray(security?.findings) ? security.findings : [];
+  if (!findings.length) return '静态安全扫描发现提醒，点击预览查看详情';
+  const summary = findings
+    .slice(0, 5)
+    .map((f) => (f.file ? `${f.file}: ${f.message}` : f.message))
+    .filter(Boolean)
+    .join('；');
+  const suffix = findings.length > 5 ? `（共 ${findings.length} 项）` : '';
+  return `${summary}${suffix}` || '静态安全扫描发现提醒，点击预览查看详情';
+}
+
 function handleRowKeyDown(e: React.KeyboardEvent, action: () => void) {
   if (e.key === 'Enter' || e.key === ' ') {
     e.preventDefault();
@@ -289,6 +307,7 @@ export function PluginsPage({
   tr,
   renderLogo,
   onOpenPlugin,
+  onOpenInstall,
   onPowerAll,
   onPreview,
   onDiscover,
@@ -675,15 +694,31 @@ export function PluginsPage({
           </div>
         )}
 
-        {!hasAnyMatch && (
-          <Empty>
-            {!products.length && !installed.length
-              ? '尚未安装插件'
-              : filterAttention
-                ? '没有需要处理的插件'
-                : '没有匹配的插件'}
-          </Empty>
-        )}
+        {!hasAnyMatch &&
+          (!products.length && !installed.length && !qLower ? (
+            <div className="mx-gutter my-6 rounded-panel border border-edge bg-base/55 p-8 text-center space-y-4">
+              <div className="space-y-1.5 max-w-md mx-auto">
+                <div className="text-[15px] font-semibold text-ink">尚未安装插件</div>
+                <p className="m-0 text-xs text-soft leading-relaxed">
+                  你可以按需自由选择官方或社区插件，或通过本地目录、压缩包与远端链接自主安装扩展。
+                </p>
+              </div>
+              <div className="flex items-center justify-center flex-wrap gap-2.5">
+                <Button variant="primary" onClick={() => onTabChange(1)}>
+                  浏览官方插件
+                </Button>
+                <Button onClick={() => onOpenInstall?.()}>从本地 / 链接安装</Button>
+              </div>
+            </div>
+          ) : (
+            <Empty>
+              {!products.length && !installed.length
+                ? '尚未安装插件'
+                : filterAttention
+                  ? '没有需要处理的插件'
+                  : '没有匹配的插件'}
+            </Empty>
+          ))}
       </>
     );
   };
@@ -828,6 +863,19 @@ export function PluginsPage({
                     <span className="inline-flex items-center h-5 rounded px-1.5 text-[10px] font-medium text-warning bg-warning/10 border border-warning/25 shrink-0">
                       未审核
                     </span>
+                    {x.security?.level === 'pass' && (
+                      <span className="inline-flex items-center h-5 rounded px-1.5 text-[10px] font-medium text-positive bg-positive/10 border border-positive/25 shrink-0">
+                        安全体检通过
+                      </span>
+                    )}
+                    {x.security?.level === 'warn' && (
+                      <span
+                        className="inline-flex items-center h-5 rounded px-1.5 text-[10px] font-medium text-warning bg-warning/10 border border-warning/25 shrink-0"
+                        title={formatSecurityWarnTitle(x.security)}
+                      >
+                        含安全提醒
+                      </span>
+                    )}
                     {metaParts.length > 0 && (
                       <span
                         className={
@@ -901,6 +949,7 @@ export function PluginsPage({
         ),
       );
 
+    const hasVerifiedSignature = officialCatalog.some((x) => Boolean(x.verifiedSignature));
     const isSyncingOfficial = busyKey === 'discover-official' || marketSyncing;
     const syncText = isSyncingOfficial ? '正在检查更新…' : formatSyncTime(officialUpdatedAt, nowTick);
     const syncTitle =
@@ -939,7 +988,14 @@ export function PluginsPage({
         </Toolbar>
 
         <div className="px-gutter pb-2.5 text-[11.5px] text-muted flex items-center justify-between gap-2 flex-wrap">
-          <span>来自官方组织 prismgate-dev 的独立插件仓库，支持独立更新与版本回滚</span>
+          <span className="inline-flex items-center gap-2 flex-wrap">
+            <span>来自官方组织 prismgate-dev 的独立插件仓库，支持独立更新与版本回滚</span>
+            {hasVerifiedSignature && (
+              <span className="inline-flex items-center h-5 px-1.5 rounded-md border border-positive/30 bg-positive/10 text-[10.5px] font-medium text-positive whitespace-nowrap shrink-0">
+                官方签名已校验
+              </span>
+            )}
+          </span>
           <span className="shrink-0 font-mono text-[11px]" title={syncTitle}>
             {syncText}
           </span>

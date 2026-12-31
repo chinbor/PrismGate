@@ -21,5 +21,18 @@
     "music",
     "speech"
   ],
+  "permissions": {
+    "network": [
+      "aistudio.google.com",
+      "*.googleapis.com",
+      "accounts.google.com",
+      "one.google.com"
+    ],
+    "cli": [
+      "chrome"
+    ],
+    "browser": true,
+    "filesystem": "plugin-data"
+  },
   "entry": "index.mjs"
 }
