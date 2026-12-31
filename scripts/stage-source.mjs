@@ -57,7 +57,7 @@ include(
 );
 include(
   'tests/unit',
-  'account-benefits.test.mjs account-scheduler.test.mjs analytics-and-apikey.test.mjs app-updater.test.mjs atomic-rollback-and-trust.test.mjs changelog-updates.test.mjs community-web.test.mjs core-plugins.test.mjs dev-dx.test.mjs dev-plugins.test.mjs entitlement-and-failover.test.mjs extension-kinds.test.mjs flow-colab.test.mjs health-backup-diag.test.mjs identity-and-multi-account.test.mjs media-preview.test.mjs migration-zero-loss.test.mjs plugin-engine-v3.test.mjs plugin-install-modes.test.mjs plugin-platform-v2.test.mjs plugin-registry.test.mjs plugin-sdk.test.mjs plugins-protocol.test.mjs prerequisite-manager.test.mjs storage-manager.test.mjs storage-rpc.test.mjs ui-theme.test.mjs',
+  'account-benefits.test.mjs account-scheduler.test.mjs analytics-and-apikey.test.mjs app-updater.test.mjs atomic-rollback-and-trust.test.mjs changelog-updates.test.mjs community-web.test.mjs core-plugins.test.mjs dev-dx.test.mjs dev-plugins.test.mjs entitlement-and-failover.test.mjs extension-kinds.test.mjs flow-colab.test.mjs four-kinds-runtime.test.mjs health-backup-diag.test.mjs identity-and-multi-account.test.mjs media-preview.test.mjs migration-zero-loss.test.mjs plugin-engine-v3.test.mjs plugin-install-modes.test.mjs plugin-platform-v2.test.mjs plugin-registry.test.mjs plugin-sdk.test.mjs plugins-protocol.test.mjs prerequisite-manager.test.mjs storage-manager.test.mjs storage-rpc.test.mjs ui-theme.test.mjs',
 );
 include(
   'tests/integration',

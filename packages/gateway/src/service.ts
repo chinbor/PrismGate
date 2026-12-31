@@ -25,6 +25,9 @@ import { diffPermissions, extractChangelogRange, fetchGitHubCompareSummary } fro
 import { createStorageManager } from './storage-manager.js';
 import { executor, resultText, parseBackupPayload, resolveBackupPath } from './executor.js';
 import { HealthTracker } from './health.js';
+import { formatUnavailableReason, rankAccounts } from './entitlements.js';
+// @ts-expect-error SDK 校验模块没有独立的 .d.mts 声明
+import { validatePanelSchema } from '../../plugin-sdk/validation.mjs';
 import { router, fetchHttpModels, sendAsset } from './routes.js';
 import { localProviders } from './local-providers.js';
 import { PluginHost } from './plugin-host.js';
@@ -45,6 +48,7 @@ import {
 } from './dev-plugins.js';
 import { fetchMediaPreview, mediaMime } from './media-preview.js';
 import {
+  type HookStage,
   CORE_PLUGINS,
   validateCorePluginConfig,
   resolveCorePluginConfig,
@@ -126,7 +130,66 @@ const pluginsRoot = process.env.PRISMGATE_PLUGINS_DIR
   ? path.resolve(process.env.PRISMGATE_PLUGINS_DIR)
   : path.resolve(__dirname, '../../plugins');
 const workspaceRoot = path.dirname(pluginsRoot);
+const kernel = createPluginKernel();
+const protectedKeys = new Set([
+  'accountId', 'accountVersion', 'quote', 'idempotencyKey', 'billing',
+  'accountIds', 'accountOptions', 'model', 'requestId', '__proto__', 'prototype', 'constructor',
+]);
+
+// 只合并正文补丁，宿主拥有路由、身份、计费凭据与原始请求。禁止替换含受保护字段的父节点。
+function mergeBody(original: any, patch: any): any {
+  if (Array.isArray(patch)) {
+    if (original != null && !Array.isArray(original)) return original;
+    const merged = [...(original ?? [])];
+    patch.forEach((value, i) => { merged[i] = mergeBody(merged[i], value); });
+    return merged;
+  }
+  if (!patch || typeof patch !== 'object') return original && typeof original === 'object' ? original : patch;
+  if (Array.isArray(original)) return original;
+  const merged = original && typeof original === 'object' ? { ...original } : {};
+  for (const [key, value] of Object.entries(patch)) {
+    if (!protectedKeys.has(key)) merged[key] = mergeBody(merged[key], value);
+  }
+  return merged;
+}
+
+function mountMiddleware(id: string, declaration?: { hooks: HookStage[]; order: number }) {
+  kernel.unmount(id);
+  if (!declaration) return;
+  let resumeAt = 0;
+  kernel.mount({
+    id,
+    apply(ctx) {
+      for (const hook of declaration.hooks) {
+        ctx.hook(hook, async (payload, next) => {
+          if (Date.now() < resumeAt) return next();
+          try {
+            const { product, kind, model, body, accountId } = payload.request;
+            const response = await pluginHost.invokeMiddleware(id, hook, {
+              action: payload.action, request: { product, kind, model, body, accountId },
+              ...(payload.result && { result: { status: payload.result.status, body: payload.result.body } }),
+              ...(payload.error && { error: payload.error }),
+            });
+            const key = hook === 'post-generate' ? 'result' : 'request';
+            const patch = response?.[key]?.body;
+            if (hook !== 'on-task-error' && patch && typeof patch === 'object' && !Array.isArray(patch) &&
+                payload[key]?.body && !(key === 'request' && payload.request.quote)) {
+              payload[key] = { ...payload[key], body: mergeBody(payload[key].body, patch) };
+            }
+          } catch (error) {
+            resumeAt = Date.now() + 30000;
+            pluginHost.appendLog(id, { level: 'warn', source: 'rpc', method: 'middleware/invoke',
+              message: '中间件执行失败，暂停 30 秒：' + (error as Error).message });
+          }
+          return next();
+        }, declaration.order);
+      }
+    },
+  });
+}
+
 const pluginHost = new PluginHost({
+  onMiddleware: mountMiddleware,
   pluginsRoot,
   home,
   read,
@@ -228,13 +291,16 @@ async function reloadDevPluginById(id: string, opts?: { skipIfUnchanged?: boolea
       skipped: true,
     };
   }
-  if (fresh.isOfficialMatch) {
+  ensureThemeAvailable(fresh.item, read('plugins') ?? {});
+  if (!fresh.item.codePlugin) {
+    await pluginHost.unregisterExternal(id);
+  } else if (fresh.isOfficialMatch) {
     await pluginHost.registerOverride(fresh.item, fresh.dir);
     clearAccountModelCache(id);
     await pluginHost.loadOne(id, true);
   } else {
     pluginHost.registerExternal(fresh.item, fresh.dir);
-    clearAccountModelCache(id);
+    if (isProvider(fresh.item)) clearAccountModelCache(id);
     await pluginHost.loadOne(id, true);
   }
   devMounts.set(id, fresh);
@@ -254,7 +320,10 @@ async function mountDevPlugins() {
   });
   for (const [id, mount] of loaded.entries()) {
     try {
-      if (mount.isOfficialMatch) {
+      ensureThemeAvailable(mount.item, persistedPlugins);
+      if (!mount.item.codePlugin) {
+        if (pluginHost.has(id)) await pluginHost.unregisterExternal(id);
+      } else if (mount.isOfficialMatch) {
         await pluginHost.registerOverride(mount.item, mount.dir);
       } else {
         if (pluginHost.has(id)) {
@@ -267,6 +336,10 @@ async function mountDevPlugins() {
       console.warn('[dev-plugins] 挂载开发插件失败:', id, (error as Error)?.message || error);
     }
   }
+}
+
+function isProvider(manifest: any) {
+  return !manifest?.pluginKind || manifest.pluginKind === 'provider';
 }
 
 function clearAccountModelCache(id: string) {
@@ -287,7 +360,7 @@ function clearAccountModelCache(id: string) {
 function saveCodeVersion(id: string, installed: any) {
   db.exec('BEGIN IMMEDIATE');
   try {
-    clearAccountModelCache(id);
+    if (isProvider(installed[id]?.current)) clearAccountModelCache(id);
     save('plugins', installed);
     db.exec('COMMIT');
   } catch (error) {
@@ -309,7 +382,6 @@ function saveOverrideVersion(id: string, overrides: any) {
 }
 
 const health = new HealthTracker();
-const kernel = createPluginKernel();
 function coreDefinition(input: unknown) {
   const id = typeof input === 'string' ? input.trim() : '';
   const def = CORE_PLUGINS.find(p => p.id === id);
@@ -345,22 +417,24 @@ const gateway = Object.assign(async (...args: Parameters<typeof execute>) => {
   if (args[0] !== 'execute') return execute(...args);
   const request = { body: args[1]?.originalBody ?? args[1]?.body };
   executing.add(request);
+  let current = args[1];
   try {
-    const prePayload = await kernel.runHook('pre-route', {
-      action: args[0],
-      request: args[1],
-    });
-    const nextArgs: Parameters<typeof execute> =
-      prePayload?.request && prePayload.request !== args[1]
-        ? [args[0], prePayload.request, args[2]]
-        : args;
-    const result = await execute(...nextArgs);
-    const postPayload = await kernel.runHook('post-generate', {
-      action: args[0],
-      request: nextArgs[1],
-      result,
-    });
-    return postPayload?.result !== undefined ? postPayload.result : result;
+    for (const stage of ['pre-route', 'pre-generate'] as const) {
+      const payload = await kernel.runHook(stage, { action: args[0], request: current });
+      current = payload.request;
+    }
+    const result = await execute(args[0], current, args[2]);
+    if (result.status >= 400 || ['failed', 'cancelled', 'unknown'].includes(result.body?.status)) {
+      await kernel.runHook('on-task-error', {
+        action: args[0], request: current, result, error: '任务执行失败',
+      });
+      return result;
+    }
+    const postPayload = await kernel.runHook('post-generate', { action: args[0], request: current, result });
+    return postPayload?.result ?? result;
+  } catch (error) {
+    await kernel.runHook('on-task-error', { action: args[0], request: current, error: '任务执行异常' });
+    throw error;
   } finally {
     executing.delete(request);
   }
@@ -458,6 +532,147 @@ function run(action: string, a: any): Promise<any> {
   changes = result.then(() => {}, () => {});
   return result;
 }
+
+async function testModel(product: string, candidate: any, inputPrompt: unknown, external: boolean,
+  t0 = Date.now(), probe = false) {
+  const kind =
+    new Map([
+      ['image', 'generate'],
+      ['video', 'video'],
+      ['music', 'audio'],
+      ['audio', 'audio'],
+      ['speech', 'speech'],
+    ]).get(candidate.category) || 'chat';
+  const samplePrompt =
+    typeof candidate.samplePrompt === 'string' ? candidate.samplePrompt.trim() : '';
+  const prompt = String(inputPrompt || '').trim() || samplePrompt;
+  if (!prompt) throw Error('请输入测试提示词');
+  const input =
+    kind === 'chat'
+      ? { messages: [{ role: 'user', content: prompt }] }
+      : kind === 'speech'
+        ? { input: prompt }
+        : { prompt };
+  const result = await gateway('execute', {
+    product,
+    accountId: candidate.accountId,
+    ...(probe && candidate.accountId && { accountOptions: candidate.accountOptions }),
+    principal: 'desktop',
+    model: candidate.id,
+    port: apiPort,
+    kind,
+    external,
+    body: {
+      ...input,
+      model: product + '/' + candidate.id,
+      testMode: true,
+      ...(probe && kind === 'chat' && { max_tokens: 1 }),
+      ...(typeof candidate.category === 'string' && candidate.category.trim()
+        ? { modelCategory: candidate.category.trim() }
+        : {}),
+      ...(typeof candidate.input === 'string' && candidate.input.trim()
+        ? { modelInput: candidate.input.trim() }
+        : {}),
+    },
+  });
+  const body = result.body || {};
+  const pending = body.status === 'processing';
+  const ok = result.status < 400 && !['failed', 'cancelled', 'unknown'].includes(body.status);
+  const text = resultText(body);
+  const rawErrorMsg = [body?.error?.message, body?.error, body?.message, text]
+    .find((v): v is string => typeof v === 'string' && v.trim().length > 0);
+  const pluginError =
+    rawErrorMsg && /[\u4e00-\u9fff]/.test(rawErrorMsg)
+      ? resultText({ text: rawErrorMsg }).trim().slice(0, 320)
+      : '';
+  const detail =
+    result.localId && ok && !pending
+      ? await gateway('taskDetail', { id: result.localId })
+      : {};
+  return {
+    ok,
+    pending,
+    id: result.localId,
+    text: pending
+      ? '任务已提交，请在「任务与作品」中查询进度。'
+      : text,
+    images: detail.images || [],
+    videos: detail.videos || [],
+    audios: detail.audios || [],
+    error: ok ? '' : pluginError || '试运行未完成，请检查任务状态和账号授权',
+    elapsed_ms: Date.now() - t0,
+  };
+}
+
+async function probeModels(args: any, httpExt: any) {
+  const { product, accountId, modelIds } = args;
+  if (typeof product !== 'string' || !product || (accountId !== undefined && (typeof accountId !== 'string' || !accountId)) ||
+      (modelIds !== undefined && (!Array.isArray(modelIds) || modelIds.some(id => typeof id !== 'string' || !id))))
+    throw Error('模型体检参数无效');
+  if (modelIds?.length === 0) return [];
+  const activeAccounts = () => (read('ext-accounts/' + product) ?? []).filter((a: any) => !accountId || a.id === accountId);
+  const models: any[] = httpExt
+    ? httpExt.enabled
+      ? await fetchHttpModels(httpExt.current, activeAccounts(), false, health.scheduler, health)
+      : []
+    : await pluginHost.callPlugin(product, 'models', { accountId });
+  const provider = devMounts.get(product)?.item ?? products.find(p => p.id === product) ?? (read('plugins') || {})[product]?.current;
+  const accountRequired = provider?.accountDriver !== 'none' && provider?.adapter !== 'node-stdio';
+  const accounts = activeAccounts();
+  const byId = new Map(models.map(m => [m.id, m]));
+  const ids = [...new Set<string>(modelIds ?? byId.keys())];
+  const results = new Array(ids.length);
+  // 同一账号的生成租约不能重叠。先按账号分组，再由两个工作循环依次消费。
+  const groups = new Map<string, Array<() => Promise<void>>>();
+  for (const [index, id] of ids.entries()) {
+    const model = byId.get(id);
+    const candidate = model && rankAccounts(product, model, accounts, health.scheduler, health, accountRequired);
+    let reason = model ? model.unavailableReasonCode || model.unavailableReason : 'unknown';
+    if (!reason && model.offline) reason = 'offline';
+    if (!reason && (model.allowed === false || model.enabled === false || model.eligibleAccountCount === 0 ||
+        (accountId && candidate.accountId !== accountId))) reason = 'unauthorized';
+    reason ||= candidate?.unavailableReason;
+    if (reason || (accountRequired && !candidate?.accountId)) {
+      results[index] = { id, status: 'skipped', reason: formatUnavailableReason(reason || 'unknown', model), elapsedMs: 0 };
+      continue;
+    }
+    const key = candidate.accountId ?? '';
+    const group = groups.get(key) ?? [];
+    group.push(async () => {
+      const started = Date.now();
+      try {
+        const result = await testModel(product, candidate, 'Hi', !!httpExt, started, true);
+        results[index] = { id, status: result.ok ? 'ok' : 'error', elapsedMs: result.elapsed_ms,
+          ...(result.error && { detail: result.error }) };
+      } catch {
+        results[index] = { id, status: 'error', elapsedMs: Date.now() - started, detail: '模型探测失败，请检查账号和服务状态' };
+      }
+    });
+    groups.set(key, group);
+  }
+  const queue = groups.values();
+  async function worker() {
+    for (const group of queue) for (const probe of group) await probe();
+  }
+  await Promise.all([worker(), worker()]);
+  return results;
+}
+
+function ensureThemeAvailable(item: any, installed: Record<string, any>) {
+  if (item.pluginKind !== 'theme') return;
+  const records = [...Object.values(installed), ...Object.values(devMountRecords())];
+  if (records.some(r => r.current?.id !== item.id && r.current?.theme?.id === item.theme.id))
+    throw Error('主题 ID 冲突，其他插件已使用该标识');
+}
+
+function resetTheme(item: any) {
+  if (item?.pluginKind !== 'theme') return;
+  const settings = read('settings');
+  if (settings?.themeId !== item.theme.id) return;
+  delete settings.themeId;
+  save('settings', settings);
+}
+
 async function dispatch(action: string, a: any): Promise<any> {
   const installed = read('plugins') || {};
   const overrides = read('overrides') || {};
@@ -535,7 +750,8 @@ async function dispatch(action: string, a: any): Promise<any> {
       const registeredThemes: Array<{
         id: string;
         name: string;
-        mode: 'dark' | 'light';
+        mode: 'dark' | 'light' | 'dual';
+        variants?: { dark: Record<string, string>; light: Record<string, string> };
         builtin: boolean;
         pluginId?: string;
         tokens?: Record<string, string>;
@@ -564,6 +780,7 @@ async function dispatch(action: string, a: any): Promise<any> {
           mode: cur.theme.mode,
           builtin: false,
           pluginId: cur.id,
+          ...(cur.theme.variants ? { variants: cur.theme.variants } : {}),
           ...(cur.theme.tokens ? { tokens: { ...cur.theme.tokens } } : {}),
         });
       }
@@ -580,6 +797,8 @@ async function dispatch(action: string, a: any): Promise<any> {
             group: panel.group || 'extensions',
             order: typeof panel.order === 'number' && Number.isFinite(panel.order) ? panel.order : 100,
             schema: panel.schema,
+            refreshable: Boolean(panel.refreshable),
+            dynamic: Boolean(cur.codePlugin),
           };
         })
         .sort((x, y) => x.order - y.order || String(x.id).localeCompare(String(y.id)));
@@ -735,6 +954,21 @@ async function dispatch(action: string, a: any): Promise<any> {
         throw Error('仅支持已启用的网页账号');
       return pluginHost.callPlugin(a.product, action, { id: a.id, profileId: a.profileId, masked: a.masked });
     }
+    case 'panelQuery':
+    case 'panelAction': {
+      const id = a.pluginId;
+      const record = devMounts.get(id)?.item ?? (installed[id]?.enabled ? installed[id].current : null);
+      if (typeof id !== 'string' || record?.pluginKind !== 'panel' || !record.codePlugin)
+        throw Error('动态面板未启用或不存在');
+      if (action === 'panelAction' && (typeof a.actionId !== 'string' || !/^[a-zA-Z][a-zA-Z0-9_.-]{0,63}$/.test(a.actionId)))
+        throw Error('面板操作标识无效');
+      const result = action === 'panelQuery'
+        ? await pluginHost.callPanel(id, 'panel/query', a.params ?? {})
+        : await pluginHost.callPanel(id, 'panel/action', { actionId: a.actionId, payload: a.payload ?? {} });
+      if (result?.blocks !== undefined) return validatePanelSchema(result);
+      if (result?.schema !== undefined) return { ...result, schema: validatePanelSchema(result.schema) };
+      return result;
+    }
     case 'accounts': {
       if (httpExt) {
         return httpAccounts(httpExt.current.id).map((item) => ({
@@ -807,6 +1041,8 @@ async function dispatch(action: string, a: any): Promise<any> {
       }
       return pluginHost.callPlugin(a.product, action, { accountId: a.accountId });
     }
+    case 'probeModels':
+      return probeModels(a, httpExt);
     case 'testModel': {
       const t0 = Date.now();
       const available = httpExt
@@ -823,71 +1059,7 @@ async function dispatch(action: string, a: any): Promise<any> {
               (m.canTestWhenOffline === true || m.computePlan?.cliBinaryFound === true))),
       );
       if (!candidate) throw Error('该模型当前无法试运行');
-      const kind =
-        new Map([
-          ['image', 'generate'],
-          ['video', 'video'],
-          ['music', 'audio'],
-          ['audio', 'audio'],
-          ['speech', 'speech'],
-        ]).get(candidate.category) || 'chat';
-      const samplePrompt =
-        typeof candidate.samplePrompt === 'string' ? candidate.samplePrompt.trim() : '';
-      const prompt = String(a.prompt || '').trim() || samplePrompt;
-      if (!prompt) throw Error('请输入测试提示词');
-      const input =
-        kind === 'chat'
-          ? { messages: [{ role: 'user', content: prompt }] }
-          : kind === 'speech'
-            ? { input: prompt }
-            : { prompt };
-      const result = await gateway('execute', {
-        product: a.product,
-        accountId: candidate.accountId,
-        principal: 'desktop',
-        model: candidate.id,
-        port: apiPort,
-        kind,
-        external: !!httpExt,
-        body: {
-          ...input,
-          model: a.product + '/' + candidate.id,
-          testMode: true,
-          ...(typeof candidate.category === 'string' && candidate.category.trim()
-            ? { modelCategory: candidate.category.trim() }
-            : {}),
-          ...(typeof candidate.input === 'string' && candidate.input.trim()
-            ? { modelInput: candidate.input.trim() }
-            : {}),
-        },
-      });
-      const body = result.body || {};
-      const pending = body.status === 'processing';
-      const ok = result.status < 400 && !['failed', 'cancelled', 'unknown'].includes(body.status);
-      const text = resultText(body);
-      const rawErrorMsg = [body?.error?.message, body?.error, body?.message, text]
-        .find((v): v is string => typeof v === 'string' && v.trim().length > 0);
-      const pluginError =
-        rawErrorMsg && /[\u4e00-\u9fff]/.test(rawErrorMsg)
-          ? resultText({ text: rawErrorMsg }).trim().slice(0, 320)
-          : '';
-      const detail =
-        result.localId && ok && !pending
-          ? await gateway('taskDetail', { id: result.localId })
-          : {};
-      return {
-        ok,
-        pending,
-        id: result.localId,
-        text: pending
-          ? '任务已提交，请在「任务与作品」中查询进度。'
-          : text,
-        images: detail.images || [],
-        videos: detail.videos || [],
-        audios: detail.audios || [],
-        error: ok ? '' : pluginError || '试运行未完成，请检查任务状态和账号授权',
-        elapsed_ms: Date.now() - t0,
-      };
+      return testModel(a.product, candidate, a.prompt, !!httpExt, t0);
     }
     case 'settings': {
       const refresh = a.refresh === undefined ? settings.refresh : a.refresh;
@@ -1016,6 +1188,7 @@ async function dispatch(action: string, a: any): Promise<any> {
       pending.delete(a.ticket);
       if (!t || t.until < Date.now()) throw Error('请重新预览');
       const { item: { bundleFiles, ...item }, before } = t;
+      if (devMounts.has(item.id)) throw Error('该插件正通过本地开发模式挂载，请移除 PRISMGATE_DEV_PLUGINS 配置后管理');
       if (item.hostCompatible === false) {
         throw Error(item.hostCompatReason || '当前 PrismGate 版本过低，请先升级客户端');
       }
@@ -1069,6 +1242,10 @@ async function dispatch(action: string, a: any): Promise<any> {
           saveRemovedBuiltins(removed.filter((x) => x !== item.id));
         }
         return true;
+      }
+      if (item.pluginKind === 'theme') {
+        ensureThemeAvailable(item, installed);
+        if (before?.theme?.id !== item.theme.id) resetTheme(before);
       }
       if (item.codePlugin) return installCode(item, bundleFiles, installed, { canaryVerify });
       installed[item.id] = { current: item, previous: before, enabled: old?.enabled ?? true };
@@ -1210,15 +1387,17 @@ async function dispatch(action: string, a: any): Promise<any> {
           installed,
           { isOfficial: false },
         );
-        clearAccountModelCache(id);
+        if (isProvider(old.current)) clearAccountModelCache(id);
         return true;
       }
       if (!old.previous) throw Error('没有可回滚的历史版本');
       if (old.current.runtime?.baseUrl !== old.previous.runtime?.baseUrl && httpAccounts(id).length)
         throw Error('请先移除旧地址的账号');
+      ensureThemeAvailable(old.previous, installed);
+      if (old.previous.theme?.id !== old.current.theme?.id) resetTheme(old.current);
       old.current = old.previous;
       old.previous = null;
-      clearAccountModelCache(id);
+      if (isProvider(old.current)) clearAccountModelCache(id);
       save('plugins', installed);
       return true;
     }
@@ -1257,13 +1436,14 @@ async function dispatch(action: string, a: any): Promise<any> {
           fs.rmSync(historyDir(a.id), { recursive: true, force: true });
         }
       }
+      if (action === 'uninstall' || (action === 'toggle' && old.enabled)) resetTheme(old.current);
       if (action === 'toggle') {
         old.enabled = !old.enabled;
-        clearAccountModelCache(a.id);
+        if (isProvider(old.current)) clearAccountModelCache(a.id);
       }
       if (action === 'uninstall') {
         delete installed[a.id];
-        saveHttpAccounts(a.id, []);
+        if (isProvider(old.current)) saveHttpAccounts(a.id, []);
         db.prepare('DELETE FROM config WHERE id GLOB ? OR id GLOB ?').run('plugin/' + a.id + '/*', 'alias/' + a.id + '/*');
       }
       if (action === 'rollback') {
@@ -1271,9 +1451,11 @@ async function dispatch(action: string, a: any): Promise<any> {
         if (old.current.codePlugin) return rollbackCode(a.id, installed);
         if (old.current.runtime?.baseUrl !== old.previous.runtime?.baseUrl && httpAccounts(a.id).length)
           throw Error('请先移除旧地址的账号');
+        ensureThemeAvailable(old.previous, installed);
+        if (old.previous.theme?.id !== old.current.theme?.id) resetTheme(old.current);
         old.current = old.previous;
         old.previous = null;
-        clearAccountModelCache(a.id);
+        if (isProvider(old.current)) clearAccountModelCache(a.id);
       }
       save('plugins', installed);
       return true;

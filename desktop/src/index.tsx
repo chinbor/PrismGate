@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import {
   Icon,
@@ -10,6 +10,7 @@ import {
   Button,
   Row,
   Empty,
+  Panel,
   LoadingState,
   Notice,
   PageHeader,
@@ -27,7 +28,11 @@ import {
 } from './components.js';
 import { applyCustomThemeTokens, clearCustomThemeTokens } from '../../packages/ui/src/theme.js';
 import { OverviewPage } from './pages/OverviewPage.js';
-import { DeclarativePanelView, type RegisteredPanelItem } from './pages/DeclarativePanelView.js';
+import {
+  DeclarativePanelView,
+  type PanelSchema,
+  type RegisteredPanelItem,
+} from './pages/DeclarativePanelView.js';
 import { RoutesPage } from './pages/RoutesPage.js';
 import { PluginModelsTab } from './pages/PluginModelsTab.js';
 import { PluginAccountsTab, ProfileGuide } from './pages/PluginAccountsTab.js';
@@ -182,6 +187,204 @@ function isTestRuntime(): boolean {
   }
 }
 
+const NON_PROVIDER_KINDS = new Set(['theme', 'panel', 'middleware']);
+
+function pluginKindOf(ext: any): string {
+  return String(ext?.current?.pluginKind || ext?.pluginKind || '');
+}
+
+function isNonProviderExtension(ext: any): boolean {
+  const cur = ext?.current;
+  if (!cur) return false;
+  const kind = pluginKindOf(ext);
+  if (NON_PROVIDER_KINDS.has(kind)) return true;
+  return !cur.runtime && !cur.adapter && kind !== 'provider';
+}
+
+function pluginKindLabel(kind?: string): string {
+  if (kind === 'theme') return '主题';
+  if (kind === 'panel') return '扩展面板';
+  if (kind === 'middleware') return '网关钩子';
+  return '扩展插件';
+}
+
+function panelGroupOf(panel: RegisteredPanelItem): 'workspace' | 'manage' | 'extensions' {
+  if (panel.group === 'workspace' || panel.group === 'manage' || panel.group === 'extensions') {
+    return panel.group;
+  }
+  return 'extensions';
+}
+
+function themeHasVariants(theme: any): boolean {
+  return theme?.mode === 'dual' || Boolean(theme?.variants && (theme.variants.dark || theme.variants.light));
+}
+
+function tokensFromVariant(variant: any): Record<string, string> | undefined {
+  if (!variant || typeof variant !== 'object' || Array.isArray(variant)) return undefined;
+  if (variant.tokens && typeof variant.tokens === 'object' && !Array.isArray(variant.tokens)) {
+    return variant.tokens;
+  }
+  if (Object.keys(variant).some((key) => key.startsWith('--prism-'))) {
+    return variant as Record<string, string>;
+  }
+  return undefined;
+}
+
+function resolveCustomThemeTokens(theme: any, resolved: 'dark' | 'light'): Record<string, string> | undefined {
+  const picked = tokensFromVariant(theme?.variants?.[resolved]);
+  if (picked) return picked;
+  if (theme?.tokens && typeof theme.tokens === 'object') return theme.tokens;
+  return undefined;
+}
+
+function enrichRegisteredThemes(themes: any[], installed: any[]): any[] {
+  const byThemeId = new Map<string, any>();
+  for (const rec of installed || []) {
+    const theme = rec?.current?.theme;
+    if (rec?.current?.pluginKind === 'theme' && theme?.id) byThemeId.set(theme.id, theme);
+  }
+  return themes.map((item) => {
+    const full = item?.id ? byThemeId.get(item.id) : undefined;
+    if (!full) return item;
+    return {
+      ...item,
+      mode: item.mode || full.mode,
+      ...(full.tokens && !item.tokens ? { tokens: full.tokens } : {}),
+      ...(full.variants ? { variants: full.variants } : {}),
+    };
+  });
+}
+
+function extractPanelSchema(payload: any): PanelSchema | null {
+  if (!payload || typeof payload !== 'object') return null;
+  if (payload.schema && typeof payload.schema === 'object') return payload.schema;
+  if (payload.panel?.schema && typeof payload.panel.schema === 'object') return payload.panel.schema;
+  if (Array.isArray(payload.blocks)) {
+    return payload as PanelSchema;
+  }
+  return null;
+}
+
+function NonProviderPluginDetail({
+  ext,
+  pack,
+  logo,
+  loading,
+  registeredPanels,
+  activeThemeId,
+  onToggle,
+  onOpenVersions,
+  onRollback,
+  onUninstall,
+  onApplyTheme,
+  onOpenPanel,
+}: {
+  ext: any;
+  pack: any;
+  logo: React.ReactNode;
+  loading: boolean;
+  registeredPanels: RegisteredPanelItem[];
+  activeThemeId: string;
+  onToggle: () => void;
+  onOpenVersions: () => void;
+  onRollback: () => void;
+  onUninstall: () => void;
+  onApplyTheme: (themeId: string) => void;
+  onOpenPanel: (panelId: string) => void;
+}) {
+  const kind = pluginKindOf(ext) || (pack?.theme ? 'theme' : pack?.panel ? 'panel' : '');
+  const enabled = Boolean(ext?.enabled);
+  const description = pack?.summary || pack?.description || pack?.theme?.name || pack?.panel?.label || '';
+  const permissions = pack?.permissions;
+  const themeId = pack?.theme?.id;
+  const panelItem = registeredPanels.find((item) => item.pluginId === pack?.id || item.id === pack?.id);
+  const canRollback = Boolean(ext?.previous || (Array.isArray(ext?.history) && ext.history.length > 0));
+
+  return (
+    <div className="pad min-w-0 flex flex-col gap-4 lg:gap-5">
+      <Panel className="mb-0">
+        <div className="flex items-start justify-between flex-wrap gap-3">
+          <div className="flex items-center gap-3 min-w-0 flex-1">
+            {logo}
+            <div className="min-w-0">
+              <div className="flex items-center flex-wrap gap-2">
+                <b className="text-[15px] font-semibold text-ink tracking-tight">{pack?.name || pack?.id}</b>
+                {pack?.version && <span className="text-[11px] font-mono text-muted">v{pack.version}</span>}
+                <Tag accent className="h-5 px-1.5 text-[10.5px] leading-none">
+                  {pluginKindLabel(kind)}
+                </Tag>
+                <Badge good={enabled} value={enabled ? '已启用' : '已停用'} />
+              </div>
+              {description && <p className="m-0 mt-1.5 text-xs text-soft leading-relaxed">{description}</p>}
+            </div>
+          </div>
+        </div>
+
+        {permissions && (
+          <div className="mt-4 pt-3 border-t border-edge/70 flex items-center flex-wrap gap-1.5">
+            <small className="text-[11px] text-muted mr-1">声明权限</small>
+            {permissions.network?.length > 0 && (
+              <Tag className="h-6 leading-none">外网：{permissions.network.join(', ')}</Tag>
+            )}
+            {permissions.cli?.length > 0 && <Tag className="h-6 leading-none">CLI：{permissions.cli.join(', ')}</Tag>}
+            {typeof permissions.browser === 'boolean' && (
+              <Tag className="h-6 leading-none">浏览器：{permissions.browser ? '需要' : '不需要'}</Tag>
+            )}
+            {permissions.filesystem && (
+              <Tag className="h-6 leading-none">
+                文件：
+                {permissions.filesystem === 'none'
+                  ? '无'
+                  : permissions.filesystem === 'plugin-data'
+                    ? '插件数据目录'
+                    : '宿主目录'}
+              </Tag>
+            )}
+          </div>
+        )}
+
+        <div className="flex items-center flex-wrap gap-2 mt-4 pt-3 border-t border-edge/70">
+          {kind === 'theme' && themeId && (
+            <Button
+              size="sm"
+              variant="primary"
+              disabled={loading || !enabled}
+              onClick={() => onApplyTheme(activeThemeId === themeId ? '' : themeId)}
+            >
+              {activeThemeId === themeId ? '恢复默认主题' : '一键应用主题'}
+            </Button>
+          )}
+          {kind === 'panel' && (
+            <Button
+              size="sm"
+              variant="primary"
+              disabled={loading || !enabled || !panelItem}
+              onClick={() => panelItem && onOpenPanel(panelItem.id)}
+            >
+              一键打开面板
+            </Button>
+          )}
+          <Button size="sm" disabled={loading} onClick={onToggle}>
+            {enabled ? '停用' : '启用'}
+          </Button>
+          <Button size="sm" disabled={loading} onClick={onOpenVersions}>
+            版本历史
+          </Button>
+          {canRollback && ext?.previous && (
+            <Button size="sm" disabled={loading} onClick={onRollback}>
+              回滚至 v{ext.previous.version}
+            </Button>
+          )}
+          <span className="fill" />
+          <Button size="sm" variant="danger" disabled={loading} onClick={onUninstall}>
+            卸载
+          </Button>
+        </div>
+      </Panel>
+    </div>
+  );
+}
+
 function App() {
   const [cat, setCat] = useState<any>({
       products: [],
@@ -206,6 +409,10 @@ function App() {
     [overviewQuotas, setOverviewQuotas] = useState<any[]>([]),
     [overviewQuotasLoading, setOverviewQuotasLoading] = useState(false),
     [activePanelId, setActivePanelId] = useState(''),
+    [panelLiveSchema, setPanelLiveSchema] = useState<PanelSchema | null>(null),
+    [panelQueryLoading, setPanelQueryLoading] = useState(false),
+    [panelQueryError, setPanelQueryError] = useState(''),
+    [panelDynamic, setPanelDynamic] = useState(false),
     [page, P] = useState(1),
     [services, S] = useState<any[]>([]),
     [online, O] = useState(false),
@@ -260,26 +467,47 @@ function App() {
   const versionSeqRef = useRef(0);
 
   const ext = cat.installed.find((x: any) => x.current.id === product);
-  const codeEnabled = Boolean(ext?.enabled && ext.current.codePlugin);
-  const products: any[] = cat.products,
-    registeredThemes: any[] = Array.isArray(cat.registeredThemes) ? cat.registeredThemes : [],
-    registeredPanels: RegisteredPanelItem[] = Array.isArray(cat.registeredPanels)
+  const nonProviderExt = isNonProviderExtension(ext);
+  const codeEnabled = Boolean(!nonProviderExt && ext?.enabled && ext.current.codePlugin);
+  const products: any[] = cat.products;
+  const registeredThemes: any[] = useMemo(
+    () =>
+      enrichRegisteredThemes(
+        Array.isArray(cat.registeredThemes) ? cat.registeredThemes : [],
+        Array.isArray(cat.installed) ? cat.installed : [],
+      ),
+    [cat.registeredThemes, cat.installed],
+  );
+  const registeredPanels: RegisteredPanelItem[] = Array.isArray(cat.registeredPanels)
       ? [...cat.registeredPanels].sort((a, b) => (a.order ?? 100) - (b.order ?? 100))
       : [],
+    workspacePanels = registeredPanels.filter((item) => panelGroupOf(item) === 'workspace'),
+    managePanels = registeredPanels.filter((item) => panelGroupOf(item) === 'manage'),
+    extensionPanels = registeredPanels.filter((item) => panelGroupOf(item) === 'extensions'),
     activePanel = activePanelId ? registeredPanels.find((item) => item.id === activePanelId) : undefined,
+    activePanelView = activePanel
+      ? { ...activePanel, schema: panelLiveSchema || activePanel.schema || {} }
+      : undefined,
     activeThemeId = typeof cat.settings?.themeId === 'string' ? cat.settings.themeId : '',
     activeCustomTheme = activeThemeId
       ? registeredThemes.find((t) => t && t.id === activeThemeId && !t.builtin)
       : undefined,
     workbench = resolveWorkbenchState(cat.corePlugins),
-    p = ext?.current.codePlugin ? ext.current : products.find((x) => x.id === product),
+    p = !nonProviderExt && ext?.current.codePlugin ? ext.current : products.find((x) => x.id === product),
     state = (x: any) => services.find((s) => s.id === x?.service);
-  const driver = ext?.current?.runtime?.type === 'openai-http' ? 'api-key' : state(p)?.accountDriver ?? (state(p)?.webUrl && p?.accountDriver === 'api-key' ? 'web' : p?.accountDriver);
-  const isHttpExt = driver === 'api-key' || driver === 'web+api-key';
-  const canWebLogin = codeEnabled || !ext && ['web', 'web+api-key'].includes(driver) && state(p)?.webUrl;
-  const target = ext?.current?.runtime
-    ? ext.current
-    : p || products.find((x) => x.id === ext?.current.adapter);
+  const driver = nonProviderExt
+    ? undefined
+    : ext?.current?.runtime?.type === 'openai-http'
+      ? 'api-key'
+      : state(p)?.accountDriver ?? (state(p)?.webUrl && p?.accountDriver === 'api-key' ? 'web' : p?.accountDriver);
+  const isHttpExt = !nonProviderExt && (driver === 'api-key' || driver === 'web+api-key');
+  const canWebLogin =
+    !nonProviderExt && (codeEnabled || (!ext && ['web', 'web+api-key'].includes(driver) && state(p)?.webUrl));
+  const target = nonProviderExt
+    ? undefined
+    : ext?.current?.runtime
+      ? ext.current
+      : p || products.find((x) => x.id === ext?.current.adapter);
   const logo = (x: any, boxed = true) => {
     if (typeof x?.icon === 'string' && x.icon.startsWith('data:image/svg+xml;base64,')) {
       const img = <img src={x.icon} alt="" width={20} height={20} className="w-5 h-5 object-contain" />;
@@ -340,9 +568,21 @@ function App() {
       void api('setWindowTheme', { theme: resolved }).catch(() => {});
     };
     if (activeCustomTheme) {
+      const applyResolvedCustomTheme = (resolvedMode: 'dark' | 'light') => {
+        applyTheme(resolvedMode);
+        applyCustomThemeTokens(resolveCustomThemeTokens(activeCustomTheme, resolvedMode));
+        syncOverlay(resolvedMode);
+      };
+      if (themeHasVariants(activeCustomTheme)) {
+        applyResolvedCustomTheme(resolveTheme(themeMode));
+        if (themeMode !== 'system') return;
+        return subscribeSystemTheme((prefersDark) => {
+          applyResolvedCustomTheme(prefersDark ? 'dark' : 'light');
+        });
+      }
       const resolvedMode: ThemeMode = activeCustomTheme.mode === 'light' ? 'light' : 'dark';
       applyTheme(resolvedMode);
-      applyCustomThemeTokens(activeCustomTheme.tokens);
+      applyCustomThemeTokens(resolveCustomThemeTokens(activeCustomTheme, resolvedMode === 'light' ? 'light' : 'dark'));
       syncOverlay(resolvedMode);
       return;
     }
@@ -360,9 +600,16 @@ function App() {
   const changeTheme = (next: ThemeMode) => {
     const normalized = normalizeThemeMode(next);
     setThemeMode(normalized);
+    setStoredTheme(normalized);
+    if (activeCustomTheme && themeHasVariants(activeCustomTheme)) {
+      const resolved = resolveTheme(normalized);
+      applyTheme(normalized);
+      applyCustomThemeTokens(resolveCustomThemeTokens(activeCustomTheme, resolved));
+      mutate('settings', { ...cat.settings, theme: normalized, themeId: activeThemeId });
+      return;
+    }
     clearCustomThemeTokens();
     applyTheme(normalized);
-    setStoredTheme(normalized);
     mutate('settings', { ...cat.settings, theme: normalized, themeId: '' });
   };
 
@@ -370,9 +617,15 @@ function App() {
     const id = typeof nextId === 'string' ? nextId : '';
     const custom = id ? registeredThemes.find((t) => t && t.id === id && !t.builtin) : undefined;
     if (custom) {
-      const resolvedMode: ThemeMode = custom.mode === 'light' ? 'light' : 'dark';
-      applyTheme(resolvedMode);
-      applyCustomThemeTokens(custom.tokens);
+      if (themeHasVariants(custom)) {
+        const resolved = resolveTheme(themeMode);
+        applyTheme(themeMode);
+        applyCustomThemeTokens(resolveCustomThemeTokens(custom, resolved));
+      } else {
+        const resolvedMode: ThemeMode = custom.mode === 'light' ? 'light' : 'dark';
+        applyTheme(resolvedMode);
+        applyCustomThemeTokens(resolveCustomThemeTokens(custom, resolvedMode === 'light' ? 'light' : 'dark'));
+      }
     } else {
       clearCustomThemeTokens();
       applyTheme(themeMode);
@@ -423,6 +676,48 @@ function App() {
       setPage(1);
     }
   }, [activePanelId, catalogLoaded, registeredPanels]);
+  const loadPanelQuery = async (pluginId: string, silent = false) => {
+    if (!pluginId) return;
+    const panel = registeredPanels.find((item) => item.pluginId === pluginId || item.id === pluginId);
+    const canQuery = Boolean(panel?.dynamic || panel?.refreshable || !panel?.schema);
+    if (!canQuery) {
+      setPanelLiveSchema(null);
+      setPanelDynamic(false);
+      setPanelQueryError('');
+      setPanelQueryLoading(false);
+      return;
+    }
+    if (!silent) setPanelQueryLoading(true);
+    try {
+      const res = await api('panelQuery', { pluginId });
+      const schema = extractPanelSchema(res);
+      if (schema) {
+        setPanelLiveSchema(schema);
+        setPanelDynamic(true);
+        setPanelQueryError('');
+      } else {
+        setPanelLiveSchema(null);
+        setPanelDynamic(Boolean(panel?.dynamic));
+        setPanelQueryError(panel?.schema ? '' : '动态面板未返回可渲染内容');
+      }
+    } catch (e: any) {
+      setPanelLiveSchema(null);
+      setPanelDynamic(Boolean(panel?.dynamic || panel?.refreshable));
+      setPanelQueryError(panel?.schema ? '' : e?.message || '动态面板暂时无法加载');
+    } finally {
+      setPanelQueryLoading(false);
+    }
+  };
+  useEffect(() => {
+    setPanelLiveSchema(null);
+    setPanelQueryError('');
+    setPanelDynamic(Boolean(activePanel?.dynamic || activePanel?.refreshable));
+    if (!activePanel?.pluginId) {
+      setPanelQueryLoading(false);
+      return;
+    }
+    void loadPanelQuery(activePanel.pluginId);
+  }, [activePanel?.pluginId, seq]);
   useEffect(() => {
     if (!activePanel && !details && !workbench.isPageEnabled(pages[page][0])) {
       setPage(1);
@@ -1164,8 +1459,70 @@ function App() {
   const pack = ext?.current || p;
   const endpointUrl = cat.apiPort ? 'http://127.0.0.1:' + cat.apiPort + '/v1' : '';
   function body() {
-    if (activePanel) {
-      return <DeclarativePanelView panel={activePanel} onCopy={copyText} />;
+    if (activePanel && activePanelView) {
+      return (
+        <DeclarativePanelView
+          panel={activePanelView}
+          onCopy={copyText}
+          dynamic={panelDynamic}
+          loading={panelQueryLoading}
+          error={panelQueryError || undefined}
+          onRefresh={
+            panelDynamic
+              ? () => {
+                  void loadPanelQuery(activePanel.pluginId);
+                }
+              : undefined
+          }
+          onAction={async (actionId, payload) => {
+            try {
+              const res = await api('panelAction', {
+                pluginId: activePanel.pluginId,
+                actionId,
+                payload,
+              });
+              const schema = extractPanelSchema(res);
+              if (schema) {
+                setPanelLiveSchema(schema);
+                setPanelDynamic(true);
+                setPanelQueryError('');
+                return;
+              }
+              await loadPanelQuery(activePanel.pluginId, true);
+            } catch (e: any) {
+              setPanelQueryError(e?.message || '面板操作失败');
+            }
+          }}
+        />
+      );
+    }
+    if (details && nonProviderExt && ext?.current) {
+      return (
+        <NonProviderPluginDetail
+          ext={ext}
+          pack={pack}
+          logo={logo(pack?.icon ? pack : ext.current)}
+          loading={loading}
+          registeredPanels={registeredPanels}
+          activeThemeId={activeThemeId}
+          onToggle={() => mutate('toggle', { id: product })}
+          onOpenVersions={() => openVersionHistory(product)}
+          onRollback={() =>
+            ext?.previous && confirm('回滚到 ' + ext.previous.version, 'rollback', { id: product })
+          }
+          onUninstall={() => confirm('卸载扩展并清除回滚记录', 'uninstall', { id: product })}
+          onApplyTheme={(themeId) => selectThemeId(themeId)}
+          onOpenPanel={(panelId) => {
+            setActivePanelId(panelId);
+            D(false);
+            Prod('');
+            setArchive(false);
+            Q('');
+            M('');
+            E('');
+          }}
+        />
+      );
     }
     if (details && !target) return <Empty>插件已移除</Empty>;
     if (ext && !ext.enabled && mode !== 'about') return <Empty>扩展已停用，请在使用说明中启用。</Empty>;
@@ -1396,6 +1753,13 @@ function App() {
             onOpenRouteCheck={(fullModelId) => {
               R(fullModelId);
               setPage(2);
+            }}
+            onProbeModels={async (modelIds) => {
+              const res = await api('probeModels', { product: target.id, modelIds });
+              if (Array.isArray(res)) return res;
+              if (Array.isArray(res?.results)) return res.results;
+              if (Array.isArray(res?.models)) return res.models;
+              return [];
             }}
           />
         );
@@ -1797,10 +2161,30 @@ function App() {
                   {i === 1 && <span className="count">{products.length + cat.installed.length}</span>}
                 </NavItem>
               ))}
-              {registeredPanels.length > 0 && (
+              {workspacePanels.map((panelItem) => (
+                <NavItem
+                  key={panelItem.id}
+                  active={activePanel?.id === panelItem.id}
+                  title={panelItem.label}
+                  aria-label={panelItem.label}
+                  onClick={() => {
+                    setActivePanelId(panelItem.id);
+                    D(false);
+                    Prod('');
+                    setArchive(false);
+                    Q('');
+                    M('');
+                    E('');
+                  }}
+                >
+                  <Icon i={0} />
+                  <span className="truncate">{panelItem.label}</span>
+                </NavItem>
+              ))}
+              {extensionPanels.length > 0 && (
                 <>
                   <div className="caption">扩展面板</div>
-                  {registeredPanels.map((panelItem) => (
+                  {extensionPanels.map((panelItem) => (
                     <NavItem
                       key={panelItem.id}
                       active={activePanel?.id === panelItem.id}
@@ -1822,7 +2206,7 @@ function App() {
                   ))}
                 </>
               )}
-              {manageIndices.length > 0 && (
+              {(manageIndices.length > 0 || managePanels.length > 0) && (
                 <>
                   <div className="fill" />
                   <div className="caption">管理</div>
@@ -1838,6 +2222,26 @@ function App() {
                 >
                   <Icon i={glyph[i]} />
                   <span>{nav[i]}</span>
+                </NavItem>
+              ))}
+              {managePanels.map((panelItem) => (
+                <NavItem
+                  key={panelItem.id}
+                  active={activePanel?.id === panelItem.id}
+                  title={panelItem.label}
+                  aria-label={panelItem.label}
+                  onClick={() => {
+                    setActivePanelId(panelItem.id);
+                    D(false);
+                    Prod('');
+                    setArchive(false);
+                    Q('');
+                    M('');
+                    E('');
+                  }}
+                >
+                  <Icon i={0} />
+                  <span className="truncate">{panelItem.label}</span>
                 </NavItem>
               ))}
             </>
@@ -1981,11 +2385,14 @@ function App() {
                 ← 返回
               </Button>
             )}
-            {!activePanel && details && target && logo(target)}
+            {!activePanel && details && (target || (nonProviderExt && ext?.current)) && logo(target || ext.current)}
             <div className="fill">
               <div className="r gap-2">
                 <h1>{!activePanel && mode === 'plugins' ? '产品插件' : title}</h1>
                 {!activePanel && details && target && <Tag>{target.family}</Tag>}
+                {!activePanel && details && nonProviderExt && (
+                  <Tag accent>{pluginKindLabel(pluginKindOf(ext))}</Tag>
+                )}
                 {!activePanel && details && target && state(target)?.account && (
                   <Badge
                     good={accountBadgeTone(state(target).account).good}
@@ -2062,7 +2469,7 @@ function App() {
             )}
           </PageHeader>
           )}
-          {!activePanel && details && (
+          {!activePanel && details && !nonProviderExt && (
             <Tabs
               items={['登录账号', '模型能力', '使用说明']}
               index={tab}
@@ -2087,6 +2494,7 @@ function App() {
             </div>
           )}
           {!activePanel &&
+          !nonProviderExt &&
           !data &&
           !err &&
           ['accounts', 'models', 'keys', 'usage', 'tasks'].includes(mode) &&
