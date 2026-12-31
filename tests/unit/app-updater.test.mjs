@@ -50,6 +50,7 @@ function makeJsonResponse(body, status = 200) {
 
 test('getAppVersion 优先读取显式版本并支持从目录读取 package.json', () => {
   assert.equal(getAppVersion({ currentVersion: 'v1.4.2' }), '1.4.2');
+  assert.equal(getAppVersion({ currentVersion: 'vv2.2.2' }), '2.2.2');
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pg-ver-'));
   try {
     fs.mkdirSync(path.join(tmpDir, 'desktop'), { recursive: true });
@@ -405,4 +406,47 @@ test('checkForAppUpdate 补全更新说明遇网络失败时安全回退且不�
   assert.equal(result.latestVersion, '2.2.2');
   assert.doesNotMatch(result.releaseNotes, /<!--/);
   assert.match(result.releaseNotes, /Full Changelog/);
+});
+
+test('cleanReleaseBody 与 Compare 补全会清除未闭合注释与 commit 内 HTML 注释，并支持无前缀提交列表', async () => {
+  const unclosed = '## 说明\n- 正常内容\n<!-- 未闭合注释内容';
+  const cleaned = cleanReleaseBody(unclosed);
+  assert.doesNotMatch(cleaned, /<!--/);
+  assert.match(cleaned, /正常内容/);
+
+  const bareRelease = {
+    tag_name: 'v2.2.3',
+    name: 'v2.2.3',
+    body: '<!-- auto -->\n**Full Changelog**: https://github.com/prismgate-dev/PrismGate/compare/v2.2.2...v2.2.3',
+    html_url: 'https://github.com/prismgate-dev/PrismGate/releases/tag/v2.2.3',
+    published_at: '2026-12-25T12:00:00Z',
+    assets: [],
+  };
+
+  const result = await checkForAppUpdate({
+    currentVersion: 'v2.2.2',
+    allowLocalHttp: false,
+    fetchImpl: async (url) => {
+      const u = String(url);
+      if (u.endsWith('/releases/latest')) return makeJsonResponse(bareRelease);
+      if (u.includes('/compare/')) {
+        return makeJsonResponse({
+          commits: [
+            { sha: '1111111aaaaaaa', commit: { message: '<!-- hidden -->更新界面细节 polish' } },
+            { sha: '2222222bbbbbbb', commit: { message: 'Merge pull request #99 from foo/bar' } },
+            { sha: '3333333ccccccc', commit: { message: 'Adjust retry timing for slow networks' } },
+          ],
+        });
+      }
+      return new Response('not found', { status: 404 });
+    },
+  });
+
+  assert.equal(result.currentVersion, '2.2.2');
+  assert.equal(result.latestVersion, '2.2.3');
+  assert.doesNotMatch(result.releaseNotes, /<!--|hidden/);
+  assert.doesNotMatch(result.releaseNotes, /Merge pull request/);
+  assert.match(result.releaseNotes, /### 其他变更/);
+  assert.match(result.releaseNotes, /更新界面细节 polish \(`1111111`\)/);
+  assert.match(result.releaseNotes, /Adjust retry timing for slow networks \(`3333333`\)/);
 });

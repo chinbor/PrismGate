@@ -36,6 +36,10 @@ export function pair(dir: string) {
 }
 const pkgPattern = /^((?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*)(?:@(latest|\d+\.\d+\.\d+))?$/;
 const gitPattern = /^https:\/\/github\.com\/([\w-]+\/[\w.-]+?)(?:\.git)?(?:#([\w./-]+))?$/;
+const gitSubdirPattern =
+  /^https:\/\/github\.com\/([\w-]+\/[\w.-]+)\/tree\/([\w.-]+)\/([A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+){0,2})$/;
+const officialGitSpecPattern =
+  /^https:\/\/github\.com\/prismgate-dev\/PrismGate\/tree\/(?:main|[a-f0-9]{40})\/plugins\/[a-z][a-z0-9-]{1,62}$/;
 function check(ok: unknown, msg = '插件包格式错误'): asserts ok {
   if (!ok) throw Error(msg);
 }
@@ -322,8 +326,28 @@ for (const id of ids) {
   }
 }
 
-async function get(url: string, max = 262144) {
-  const r = await fetch(url, { redirect: 'error', signal: AbortSignal.timeout(15000) });
+type FetchOptions = {
+  noCache?: boolean;
+  headers?: Record<string, string>;
+};
+
+async function get(url: string, max = 262144, options: FetchOptions = {}) {
+  const headers: Record<string, string> = { ...(options.headers || {}) };
+  if (url.startsWith('https://api.github.com/')) {
+    if (!headers.accept) headers.accept = 'application/vnd.github+json';
+    if (!headers['user-agent']) headers['user-agent'] = 'PrismGate';
+  }
+  if (options.noCache) {
+    headers['cache-control'] = 'no-cache';
+    headers.pragma = 'no-cache';
+  }
+  const init: RequestInit = {
+    redirect: 'error',
+    signal: AbortSignal.timeout(15000),
+    ...(Object.keys(headers).length ? { headers } : {}),
+    ...(options.noCache ? { cache: 'no-store' as RequestCache } : {}),
+  };
+  const r = await fetch(url, init);
   if (!r.ok || !r.body) throw Error('来源暂不可用 HTTP ' + r.status);
   const parts: Buffer[] = [];
   let size = 0;
@@ -334,7 +358,8 @@ async function get(url: string, max = 262144) {
   }
   return Buffer.concat(parts);
 }
-const json = async (url: string) => JSON.parse((await get(url, 2097152)).toString());
+const json = async (url: string, options: FetchOptions = {}) =>
+  JSON.parse((await get(url, 2097152, options)).toString());
 export function marketEntries(data: any) {
   check(data.schemaVersion === 1 || data.schemaVersion === 2);
   const community = data.schemaVersion === 1 ? data.plugins : data.community;
@@ -346,7 +371,9 @@ export function marketEntries(data: any) {
       typeof spec === 'string' && spec.length <= 300 && !spec.includes('..') &&
         (kind === 'npm'
           ? pkgPattern.test(spec) && /@\d+\.\d+\.\d+$/.test(spec)
-          : kind === 'git' && gitPattern.test(spec) && /#[a-f0-9]{40}$/.test(spec)),
+          : kind === 'git' &&
+            ((gitPattern.test(spec) && /#[a-f0-9]{40}$/.test(spec)) ||
+              (tier === 'official' && officialGitSpecPattern.test(spec)))),
     );
     const fields: Record<string, string> = {};
     for (const key of ['id', 'name', 'version', 'summary', 'author', 'repository', 'pluginDir', 'family', 'packageName',
@@ -396,9 +423,18 @@ export async function checkGitHubTopicUpdates(
   fetchImpl: typeof fetch = globalThis.fetch,
 ): Promise<GitHubTopicUpdate[]> {
   if (!Array.isArray(installedList) || !installedList.length) return [];
-  const headers = { accept: 'application/vnd.github+json', 'user-agent': 'PrismGate' };
+  const headers = {
+    accept: 'application/vnd.github+json',
+    'user-agent': 'PrismGate',
+    'cache-control': 'no-cache',
+    pragma: 'no-cache',
+  };
   const fetchJson = async (url: string) => {
-    const res = await fetchImpl(url, { signal: AbortSignal.timeout(8000), headers });
+    const res = await fetchImpl(url, {
+      signal: AbortSignal.timeout(8000),
+      headers,
+      cache: 'no-store',
+    });
     if (!res.ok) return null;
     return res.json();
   };
@@ -451,36 +487,66 @@ export async function discover(kind: string) {
   if (kind === 'topic') {
     const d = await json(
       'https://api.github.com/search/repositories?q=topic:prismgate-plugin+archived:false&per_page=30',
+      { noCache: true },
     );
-    return d.items.map((x: any) => {
-      const avatar = typeof x.owner?.avatar_url === 'string' && x.owner.avatar_url.startsWith('https://avatars.githubusercontent.com/')
-        ? x.owner.avatar_url
-        : undefined;
-      return {
-        kind: 'git',
-        spec: 'https://github.com/' + x.full_name,
-        name: x.name,
-        fullName: x.full_name,
-        summary: typeof x.description === 'string' ? x.description.slice(0, 240) : '',
-        author: x.owner?.login || '',
-        ...(avatar ? { avatarUrl: avatar } : {}),
-        stars: Number(x.stargazers_count || 0),
-        updatedAt: x.pushed_at || x.updated_at || '',
-        tier: 'unverified',
-      };
-    });
+    const rawItems = Array.isArray(d?.items) ? d.items : [];
+    return Promise.all(
+      rawItems.map(async (x: any) => {
+        const avatar =
+          typeof x.owner?.avatar_url === 'string' &&
+          x.owner.avatar_url.startsWith('https://avatars.githubusercontent.com/')
+            ? x.owner.avatar_url
+            : undefined;
+        let icon: string | undefined;
+        const fullName = typeof x.full_name === 'string' ? x.full_name.trim() : '';
+        const branch = typeof x.default_branch === 'string' && x.default_branch.trim() ? x.default_branch.trim() : 'main';
+        if (/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(fullName)) {
+          try {
+            const rawIcon = await get(
+              `https://raw.githubusercontent.com/${fullName}/${encodeURIComponent(branch)}/icon.svg`,
+              16384,
+              { noCache: true },
+            );
+            icon = safeSvgDataUrl(rawIcon.toString('utf8'));
+          } catch {
+            // 仓库未提供 icon.svg 或网络拉取失败时静默回退默认图标
+          }
+        }
+        return {
+          kind: 'git',
+          spec: 'https://github.com/' + fullName,
+          name: x.name,
+          fullName,
+          summary: typeof x.description === 'string' ? x.description.slice(0, 240) : '',
+          author: x.owner?.login || '',
+          ...(icon ? { icon } : {}),
+          ...(avatar ? { avatarUrl: avatar } : {}),
+          stars: Number(x.stargazers_count || 0),
+          updatedAt: x.pushed_at || x.updated_at || '',
+          tier: 'unverified',
+        };
+      }),
+    );
   }
   check(kind === 'community');
   const override = process.env.PRISMGATE_MARKET_URL;
   if (override) {
     const url = new URL(override);
     check(url.protocol === 'https:' && !url.username && !url.password, '注册表须使用无凭据 HTTPS 地址');
-    return marketEntries(await json(url.href));
+    return marketEntries(await json(url.href, { noCache: true }));
   }
   try {
-    return marketEntries(await json('https://raw.githubusercontent.com/prismgate-dev/PrismGate/main/config/plugin-market.json'));
+    return marketEntries(
+      await json('https://raw.githubusercontent.com/prismgate-dev/PrismGate/main/config/plugin-market.json', {
+        noCache: true,
+      }),
+    );
   } catch {
-    return marketEntries(await json('https://cdn.jsdelivr.net/gh/prismgate-dev/PrismGate@main/config/plugin-market.json'));
+    return marketEntries(
+      await json('https://cdn.jsdelivr.net/gh/prismgate-dev/PrismGate@main/config/plugin-market.json', {
+        noCache: true,
+      }),
+    );
   }
 }
 async function bundled(input: any, load: (name: string) => Promise<string | undefined>) {
@@ -500,19 +566,22 @@ async function previewCore(a: any) {
     };
   if (kind === 'folder') return { ...await bundled(a, async name => a.bundleFiles?.[name]), kind, source: '本地文件夹' };
   if (kind === 'git') {
-    const m = spec.match(gitPattern);
-    check(m, '需要公开 GitHub 仓库地址');
-    const api = 'https://api.github.com/repos/' + m[1],
-      ref = m[2] || (await json(api)).default_branch;
-    const commit = (await json(api + '/commits/' + encodeURIComponent(ref))).sha;
+    const sub = spec.match(gitSubdirPattern);
+    const m = sub ? null : spec.match(gitPattern);
+    check(sub || m, '需要公开 GitHub 仓库地址');
+    const repo = sub ? sub[1] : m![1];
+    const subdir = sub ? sub[3] : '';
+    const api = 'https://api.github.com/repos/' + repo;
+    const ref = (sub ? sub[2] : m![2]) || (await json(api, { noCache: true })).default_branch;
+    const commit = (await json(api + '/commits/' + encodeURIComponent(ref), { noCache: true })).sha;
     check(/^[a-f0-9]{40}$/.test(commit) && (!/^[a-f0-9]{40}$/.test(ref) || commit === ref));
-    const base = 'https://raw.githubusercontent.com/' + m[1] + '/' + commit + '/';
+    const base = 'https://raw.githubusercontent.com/' + repo + '/' + commit + '/' + (subdir ? subdir + '/' : '');
     const [pkgBuf, manifestBuf, readmeBuf, changelogBuf, iconBuf] = await Promise.all([
-      get(base + 'package.json'),
-      get(base + 'prism-plugin.json'),
-      get(base + 'README.md').catch(() => null),
-      get(base + 'CHANGELOG.md').catch(() => null),
-      get(base + 'icon.svg', 16384).catch(() => null),
+      get(base + 'package.json', 262144, { noCache: true }),
+      get(base + 'prism-plugin.json', 262144, { noCache: true }),
+      get(base + 'README.md', 262144, { noCache: true }).catch(() => null),
+      get(base + 'CHANGELOG.md', 262144, { noCache: true }).catch(() => null),
+      get(base + 'icon.svg', 16384, { noCache: true }).catch(() => null),
     ]);
     return {
       ...await bundled({
@@ -521,7 +590,7 @@ async function previewCore(a: any) {
         readme: readmeBuf?.toString(),
         changelog: changelogBuf?.toString(),
         icon: iconBuf?.toString('utf8'),
-      }, async name => (await get(base + name)).toString()),
+      }, async name => (await get(base + name, 262144, { noCache: true })).toString()),
       kind,
       source: spec,
       commit,

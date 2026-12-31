@@ -260,8 +260,15 @@ export function ModelTestModal({
       </div>
       <Field
         value={testPrompt}
+        disabled={loading}
         onChange={(e) => setTestPrompt(e.target.value)}
-        placeholder="输入提示词进行一次在线测试"
+        onKeyDown={(e) => {
+          if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && testPrompt.trim() && !loading) {
+            e.preventDefault();
+            runTestModel();
+          }
+        }}
+        placeholder="输入提示词进行一次在线测试（Ctrl+Enter 试运行）"
       />
       {needsMedia && (
         <p className="mt-1.5 mb-0 text-xs leading-relaxed text-muted">
@@ -273,12 +280,19 @@ export function ModelTestModal({
         <div className="mt-2">
           <div className="r split mb-2">
             <Badge
-              good={Boolean(testResult.ok)}
+              tone={testResult.pending ? 'warn' : testResult.ok ? 'success' : 'danger'}
               value={testResult.pending ? '已提交' : testResult.ok ? '测试成功' : '测试失败'}
             />
             {typeof testResult.elapsed_ms === 'number' && <small>{testResult.elapsed_ms} ms</small>}
           </div>
-          {testResult.error && <Notice>{testResult.error}</Notice>}
+          {testResult.error ? (
+            <Notice>{testResult.error}</Notice>
+          ) : (
+            !testResult.ok &&
+            !testResult.pending && (
+              <Notice>试运行未通过，插件未返回详细错误说明，请查看服务日志排查。</Notice>
+            )
+          )}
           <MediaResultList
             data={testResult}
             alt="生成结果"
@@ -289,11 +303,19 @@ export function ModelTestModal({
           />
         </div>
       )}
-      <div className="dialog-footer">
+      <div className="dialog-footer flex-wrap">
+        <span className="mr-auto hidden sm:inline-flex items-center gap-1 text-[11px] text-muted">
+          <kbd className="kbd">Ctrl</kbd>+<kbd className="kbd">Enter</kbd> 快速试运行
+        </span>
         <Button variant="ghost" onClick={close}>
           关闭
         </Button>
-        <Button variant="primary" disabled={!testPrompt.trim() || loading} onClick={runTestModel}>
+        <Button
+          variant="primary"
+          loading={loading}
+          disabled={!testPrompt.trim() || loading}
+          onClick={runTestModel}
+        >
           {loading ? '运行中…' : '开始试运行'}
         </Button>
       </div>

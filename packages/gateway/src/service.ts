@@ -129,21 +129,25 @@ async function restorePersistedOverrides() {
   }
 }
 
+function clearAccountModelCache(id: string) {
+  const key = 'ext-accounts/' + id;
+  const accounts = read(key);
+  if (Array.isArray(accounts)) {
+    for (const account of accounts) {
+      if (!account || typeof account !== 'object') continue;
+      delete account.cachedModels;
+      delete account.modelsUpdatedAt;
+      delete account.discoveryRevision;
+    }
+    save(key, accounts);
+  }
+}
+
 // 插件切换和清除旧代码生成的模型缓存必须一起提交，保留账号和登录态。
 function saveCodeVersion(id: string, installed: any) {
   db.exec('BEGIN IMMEDIATE');
   try {
-    const key = 'ext-accounts/' + id;
-    const accounts = read(key);
-    if (Array.isArray(accounts)) {
-      for (const account of accounts) {
-        if (!account || typeof account !== 'object') continue;
-        delete account.cachedModels;
-        delete account.modelsUpdatedAt;
-        delete account.discoveryRevision;
-      }
-      save(key, accounts);
-    }
+    clearAccountModelCache(id);
     save('plugins', installed);
     db.exec('COMMIT');
   } catch (error) {
@@ -155,17 +159,7 @@ function saveCodeVersion(id: string, installed: any) {
 function saveOverrideVersion(id: string, overrides: any) {
   db.exec('BEGIN IMMEDIATE');
   try {
-    const key = 'ext-accounts/' + id;
-    const accounts = read(key);
-    if (Array.isArray(accounts)) {
-      for (const account of accounts) {
-        if (!account || typeof account !== 'object') continue;
-        delete account.cachedModels;
-        delete account.modelsUpdatedAt;
-        delete account.discoveryRevision;
-      }
-      save(key, accounts);
-    }
+    clearAccountModelCache(id);
     save('overrides', overrides);
     db.exec('COMMIT');
   } catch (error) {
@@ -335,6 +329,8 @@ async function dispatch(action: string, a: any): Promise<any> {
         installed,
         overrides,
       });
+      const communityUpdatedAt = read('communityUpdatedAt');
+      const topicUpdatedAt = read('topicUpdatedAt');
       return {
         products: view.products,
         hasArchive: !!read('archivePath'),
@@ -345,6 +341,8 @@ async function dispatch(action: string, a: any): Promise<any> {
         settings: { ...settings, proxyUrl: undefined },
         topic: read('topic') || [],
         community: read('community') || [],
+        communityUpdatedAt: typeof communityUpdatedAt === 'number' && Number.isFinite(communityUpdatedAt) ? communityUpdatedAt : null,
+        topicUpdatedAt: typeof topicUpdatedAt === 'number' && Number.isFinite(topicUpdatedAt) ? topicUpdatedAt : null,
       };
     }
     case 'status':
@@ -547,7 +545,11 @@ async function dispatch(action: string, a: any): Promise<any> {
     }
     case 'discover': {
       const entries = await discover(a.kind);
+      const updatedAt = Date.now();
       save(a.kind, entries);
+      if (a.kind === 'community' || a.kind === 'topic') {
+        save(a.kind + 'UpdatedAt', updatedAt);
+      }
       return entries;
     }
     case 'checkTopicUpdates':
@@ -561,7 +563,23 @@ async function dispatch(action: string, a: any): Promise<any> {
       const before = hinted || current(item.id);
       const ticket = randomUUID();
       const { bundleFiles, changelogRange, permissionDiff, compareCommits, ...manifest } = item;
-      const summary = { ...manifest, changelogRange, permissionDiff, compareCommits };
+      const communityList: any[] = Array.isArray(read('community')) ? read('community') : [];
+      const verifiedInMarket = Boolean(
+        manifest.officialOverride ||
+          communityList.some(
+            (entry) =>
+              (entry.tier === 'verified' || entry.tier === 'official') &&
+              ((manifest.kind === 'git' &&
+                entry.kind === 'git' &&
+                manifest.commit &&
+                entry.commit === manifest.commit &&
+                entry.id === manifest.id) ||
+                (manifest.kind === 'npm' &&
+                  entry.kind === 'npm' &&
+                  entry.spec === `${manifest.packageName}@${manifest.version}`)),
+          ),
+      );
+      const summary = { ...manifest, verifiedInMarket, changelogRange, permissionDiff, compareCommits };
       const sameVersion = Boolean(before && before.version === summary.version &&
         (!summary.commit || !before.commit || before.commit === summary.commit) &&
         (!summary.bundleSha256 || !before.bundleSha256 || before.bundleSha256 === summary.bundleSha256));
@@ -606,7 +624,7 @@ async function dispatch(action: string, a: any): Promise<any> {
       }
       if (item.codePlugin) return installCode(item, bundleFiles, installed);
       installed[item.id] = { current: item, previous: before, enabled: old?.enabled ?? true };
-      save('plugins', installed);
+      saveCodeVersion(item.id, installed);
       return true;
     }
     case 'restoreBuiltin': {
@@ -626,13 +644,16 @@ async function dispatch(action: string, a: any): Promise<any> {
         if (action === 'uninstall') {
           fs.rmSync(dir, { recursive: true, force: true });
           fs.rmSync(prevCodeDir(a.id), { recursive: true, force: true });
-          db.prepare('DELETE FROM config WHERE id GLOB ? OR id GLOB ?').run('plugin/' + a.id + '/*', 'alias/' + a.id + '/*');
         }
       }
-      if (action === 'toggle') old.enabled = !old.enabled;
+      if (action === 'toggle') {
+        old.enabled = !old.enabled;
+        clearAccountModelCache(a.id);
+      }
       if (action === 'uninstall') {
         delete installed[a.id];
         saveHttpAccounts(a.id, []);
+        db.prepare('DELETE FROM config WHERE id GLOB ? OR id GLOB ?').run('plugin/' + a.id + '/*', 'alias/' + a.id + '/*');
       }
       if (action === 'rollback') {
         if (!old.previous) throw Error('没有旧版本');
@@ -641,6 +662,7 @@ async function dispatch(action: string, a: any): Promise<any> {
           throw Error('请先移除旧地址的账号');
         old.current = old.previous;
         old.previous = null;
+        clearAccountModelCache(a.id);
       }
       save('plugins', installed);
       return true;
@@ -667,8 +689,13 @@ async function dispatch(action: string, a: any): Promise<any> {
         upgrade: Boolean(a?.upgrade),
         checkLatest: true,
       });
-      if (result.ok && pluginHost.has(product)) {
-        await pluginHost.callPlugin(product, 'models', { refresh: true }).catch(() => {});
+      if (result.ok) {
+        clearAccountModelCache(product);
+        if (pluginHost.has(product)) {
+          await pluginHost
+            .callPlugin(product, 'refreshModels', {})
+            .catch(() => pluginHost.callPlugin(product, 'models', { refresh: true }).catch(() => {}));
+        }
       }
       return result;
     }

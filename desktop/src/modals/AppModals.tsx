@@ -49,15 +49,23 @@ export function AppModals(props: AppModalsProps) {
   const { modal, close, info, err, loading } = props;
   if (!modal) return null;
 
+  const installLoading = modal === '确认安装' && Boolean(info?.loading);
+  const installError = modal === '确认安装' && Boolean(info?.error && !info?.item);
   const installItem = modal === '确认安装' ? info?.item : null;
-  const installIsSameVersion = modal === '确认安装' ? isSamePluginVersion(info) : false;
+  const installIsSameVersion = modal === '确认安装' && installItem ? isSamePluginVersion(info) : false;
   const modalTitle =
-    modal === '确认安装' && installItem
-      ? installIsSameVersion
-        ? '已是最新版本'
-        : info?.before
-          ? '确认升级'
-          : '确认安装'
+    modal === '确认安装'
+      ? installLoading
+        ? '正在获取更新与清单信息…'
+        : installError
+          ? '预览加载失败'
+          : installItem
+            ? installIsSameVersion
+              ? '已是最新版本'
+              : info?.before
+                ? '确认升级'
+                : '确认安装'
+            : modal
       : modal;
   const modalSize =
     modal === '任务与作品详情' || (modal === '确认安装' && !installIsSameVersion) ? 'lg' : 'default';
@@ -76,7 +84,7 @@ export function AppModals(props: AppModalsProps) {
     <Modal title={modalTitle} close={close} size={modalSize}>
       {renderContent()}
       {err && <Notice>{err}</Notice>}
-      {loading && (
+      {loading && !installLoading && (
         <p className="muted inline-flex items-center gap-1.5 mt-2">
           <Spinner size={13} />
           <span>正在处理…</span>

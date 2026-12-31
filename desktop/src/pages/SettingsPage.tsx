@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { Badge, Button, Panel, Select, Spinner, ThemeToggle, type ThemeMode } from '../components.js';
-import type { AppUpdateInfo } from '../modals/AppUpdateModal.js';
+import { formatAppVersion, type AppUpdateInfo } from '../modals/AppUpdateModal.js';
 
 export type DesktopSettings = {
   refresh: number;
@@ -159,7 +159,7 @@ function SwitchRow({
         <span
           className={
             'absolute top-0.5 h-[18px] w-[18px] rounded-full bg-white shadow-sm transition-transform duration-150 ' +
-            (checked ? 'left-[22px]' : 'left-0.5')
+            (checked ? 'left-[22px]' : 'left-0.5 border border-edge-strong')
           }
         />
       </button>
@@ -212,11 +212,11 @@ export function SettingsPage({
     });
 
   return (
-    <div className="pad">
-      <div className="grid grid-cols-1 md:grid-cols-[220px_minmax(0,1fr)] gap-3.5 items-start">
+    <div className="pad min-w-0">
+      <div className="grid grid-cols-1 lg:grid-cols-[220px_minmax(0,1fr)] gap-3.5 items-start">
         <Panel>
           <div className="panel-title mb-2">设置分类</div>
-          <nav className="flex flex-col gap-1" aria-label="设置分组">
+          <nav className="grid grid-cols-2 lg:grid-cols-1 gap-1" aria-label="设置分组">
             {SECTIONS.map((item) => {
               const active = section === item.id;
               return (
@@ -299,33 +299,35 @@ export function SettingsPage({
                     : appUpdate?.status === 'verifying'
                       ? '校验中'
                       : hasUpdate
-                        ? `发现新版本 v${appUpdate?.latestVersion}`
+                        ? `发现新版本 ${formatAppVersion(appUpdate?.latestVersion)}`
                         : appUpdate?.status === 'up-to-date'
                           ? '已是最新'
                           : isChecking
                             ? '检查中'
                             : '未检查';
+            const currentVer = formatAppVersion(appUpdate?.currentVersion) || 'v0.1.0';
+            const latestVer = formatAppVersion(appUpdate?.latestVersion);
             return (
               <Panel>
                 <div className="r split wrap gap-3">
                   <div className="min-w-0">
-                    <div className="r gap-2 mb-1">
+                    <div className="r wrap gap-2 mb-1">
                       <div className="panel-title">应用版本与更新</div>
                       <Badge tone={badgeTone} value={badgeText} />
                     </div>
-                    <small className="block">
-                      当前客户端版本：<code className="font-mono text-ink">v{appUpdate?.currentVersion || '0.1.0'}</code>
-                      {appUpdate?.latestVersion && hasUpdate && (
+                    <small className="block break-words">
+                      当前客户端版本：<code className="font-mono text-ink">{currentVer}</code>
+                      {latestVer && hasUpdate && (
                         <>
-                          {' '}· 最新版本：<code className="font-mono text-accent-bright">v{appUpdate.latestVersion}</code>
+                          {' '}· 最新版本：<code className="font-mono text-accent-bright">{latestVer}</code>
                         </>
                       )}
                       {appUpdate?.error && (
-                        <span className="block text-danger mt-1">{appUpdate.error}</span>
+                        <span className="block text-critical mt-1">{appUpdate.error}</span>
                       )}
                     </small>
                   </div>
-                  <div className="r gap-2 shrink-0">
+                  <div className="r wrap gap-2 shrink-0">
                     {onCheckAppUpdate && (
                       <Button
                         size="sm"
@@ -435,37 +437,37 @@ export function SettingsPage({
                         </span>
                       </div>
                     </div>
-                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 mb-3">
-                      <div className="rounded-control border border-edge bg-base/60 p-2.5">
+                    <div className="grid grid-cols-2 xl:grid-cols-4 gap-2.5 mb-3">
+                      <div className="min-w-0 rounded-control border border-edge bg-base/60 p-2.5">
                         <small className="block text-[11px] text-muted">账号分区缓存</small>
-                        <div className="text-sm font-semibold text-ink mt-0.5">
+                        <div className="text-sm font-semibold tabular-nums text-ink mt-0.5">
                           {rep ? formatBytes(partitionCacheBytes) : '—'}
                         </div>
                         <small className="text-[11px] text-muted">
                           {rep ? `可释放 ${formatBytes(rep.reclaimableCacheBytes)}` : '—'}
                         </small>
                       </div>
-                      <div className="rounded-control border border-edge bg-base/60 p-2.5">
+                      <div className="min-w-0 rounded-control border border-edge bg-base/60 p-2.5">
                         <small className="block text-[11px] text-muted">孤儿分区</small>
-                        <div className="text-sm font-semibold text-ink mt-0.5">
+                        <div className="text-sm font-semibold tabular-nums text-ink mt-0.5">
                           {rep ? formatBytes(orphanBytes) : '—'}
                         </div>
                         <small className="text-[11px] text-muted">
                           {rep ? `${orphanPartitions.length} 个未登记分区` : '—'}
                         </small>
                       </div>
-                      <div className="rounded-control border border-edge bg-base/60 p-2.5">
+                      <div className="min-w-0 rounded-control border border-edge bg-base/60 p-2.5">
                         <small className="block text-[11px] text-muted">生成资产</small>
-                        <div className="text-sm font-semibold text-ink mt-0.5">
+                        <div className="text-sm font-semibold tabular-nums text-ink mt-0.5">
                           {rep ? formatBytes(assetsBytes) : '—'}
                         </div>
                         <small className="text-[11px] text-muted">
                           {rep ? `${assetsCount} 个本地文件` : '—'}
                         </small>
                       </div>
-                      <div className="rounded-control border border-edge bg-base/60 p-2.5">
+                      <div className="min-w-0 rounded-control border border-edge bg-base/60 p-2.5">
                         <small className="block text-[11px] text-muted">数据库</small>
-                        <div className="text-sm font-semibold text-ink mt-0.5">
+                        <div className="text-sm font-semibold tabular-nums text-ink mt-0.5">
                           {rep ? formatBytes(dbTotalBytes) : '—'}
                         </div>
                         <small className="text-[11px] text-muted">
@@ -585,10 +587,11 @@ export function SettingsPage({
                           key={backupId}
                           className="flex items-center justify-between gap-2 px-3 py-2 border-b last:border-b-0 border-edge text-xs"
                         >
-                          <code className="text-ink">{backupId.slice(0, 12)}</code>
-                          <small className="fill text-right">{b.created_at || b.timestamp || '已归档'}</small>
+                          <code className="shrink-0 text-ink">{backupId.slice(0, 12)}</code>
+                          <small className="fill min-w-0 truncate text-right">{b.created_at || b.timestamp || '已归档'}</small>
                           <Button
                             size="sm"
+                            className="shrink-0"
                             disabled={loading || !backupId}
                             onClick={() => onRestoreBackup(backupId)}
                           >
@@ -625,11 +628,11 @@ export function SettingsPage({
                         return (
                           <div
                             key={item.id}
-                            className="flex items-center justify-between gap-3 px-3 py-2 border-b last:border-b-0 border-edge text-xs"
+                            className="flex flex-wrap sm:flex-nowrap items-center justify-between gap-2.5 px-3 py-2 border-b last:border-b-0 border-edge text-xs"
                           >
-                            <div className="min-w-0">
+                            <div className="min-w-0 flex-1">
                               <div className="text-ink font-medium">{item.label}</div>
-                              <div className="text-muted truncate" title={item.detail}>
+                              <div className="text-muted break-words" title={item.detail}>
                                 {item.detail}
                               </div>
                             </div>
@@ -646,13 +649,13 @@ export function SettingsPage({
                         {diagnostics.cooling.map((c: any) => (
                           <div
                             key={c.key}
-                            className="flex items-center justify-between gap-2 px-3 py-1.5 border-b last:border-b-0 border-edge text-xs"
+                            className="flex flex-wrap items-center justify-between gap-2 px-3 py-1.5 border-b last:border-b-0 border-edge text-xs"
                           >
-                            <code className="text-ink">
+                            <code className="min-w-0 break-all text-ink">
                               {c.modelId}
                               {c.accountId ? ` · ${c.accountId}` : ''}
                             </code>
-                            <span className="text-soft">
+                            <span className="shrink-0 text-soft">
                               失败 {c.failures} 次 · 剩余 {Math.ceil((c.cooldownRemainingMs || 0) / 1000)}s
                             </span>
                           </div>

@@ -39,6 +39,9 @@ export type PluginsPageProps = {
   installed: any[];
   community: CatalogItem[];
   topic: CatalogItem[];
+  communityUpdatedAt?: number | null;
+  topicUpdatedAt?: number | null;
+  marketSyncing?: boolean;
   topicUpdates?: Record<string, TopicUpdateInfo>;
   services: any[];
   online: boolean;
@@ -51,6 +54,7 @@ export type PluginsPageProps = {
   onPowerAll: (op: 'start' | 'stop') => void;
   onPreview: (kind: string, spec?: string) => void;
   onDiscover: (kind: 'community' | 'topic', silent?: boolean) => void;
+  onAutoSync?: (kind: 'community' | 'topic') => void;
 };
 
 const CAP_FILTERS = [
@@ -60,8 +64,6 @@ const CAP_FILTERS = [
   ['video', '视频'],
   ['music', '音乐'],
   ['audio', '音频 / 语音'],
-  ['web', '网页'],
-  ['build', '构建'],
 ] as const;
 
 function extensionSourceLabel(current: any): string {
@@ -200,6 +202,44 @@ function unifiedStatus(serviceState: any): { text: string; good: boolean } {
   return { text: '已停止', good: false };
 }
 
+export function formatSyncTime(ts?: number | null, now = Date.now()): string {
+  if (typeof ts !== 'number' || !Number.isFinite(ts) || ts <= 0) return '尚未同步';
+  const diff = Math.max(0, now - ts);
+  if (diff < 60_000) return '刚刚同步';
+  if (diff < 3_600_000) return `${Math.floor(diff / 60_000)} 分钟前同步`;
+  if (diff < 86_400_000) return `${Math.floor(diff / 3_600_000)} 小时前同步`;
+  return `${Math.floor(diff / 86_400_000)} 天前同步`;
+}
+
+export function resolveDiscoverVersionDisplay(
+  localVersion?: string,
+  remoteVersion?: string,
+): { text: string; title?: string; relation: 'upgrade' | 'local-newer' | 'same' | 'remote-only' | 'local-only' | 'none' } {
+  const vLocal = typeof localVersion === 'string' ? localVersion.trim() : '';
+  const vRemote = typeof remoteVersion === 'string' ? remoteVersion.trim() : '';
+  if (vLocal && vRemote) {
+    const cmp = compareSemver(vRemote, vLocal);
+    if (cmp > 0) {
+      return {
+        text: `v${vLocal} → v${vRemote}`,
+        title: `本地已装 v${vLocal}，目录最新版本 v${vRemote}`,
+        relation: 'upgrade',
+      };
+    }
+    if (cmp < 0) {
+      return {
+        text: `已装 v${vLocal}`,
+        title: `当前已安装 v${vLocal}（远端目录版本 v${vRemote}）`,
+        relation: 'local-newer',
+      };
+    }
+    return { text: `v${vRemote}`, relation: 'same' };
+  }
+  if (vLocal) return { text: `已装 v${vLocal}`, relation: 'local-only' };
+  if (vRemote) return { text: `v${vRemote}`, relation: 'remote-only' };
+  return { text: '', relation: 'none' };
+}
+
 function handleRowKeyDown(e: React.KeyboardEvent, action: () => void) {
   if (e.key === 'Enter' || e.key === ' ') {
     e.preventDefault();
@@ -220,6 +260,9 @@ export function PluginsPage({
   installed,
   community,
   topic,
+  communityUpdatedAt,
+  topicUpdatedAt,
+  marketSyncing,
   topicUpdates,
   services,
   online,
@@ -232,15 +275,30 @@ export function PluginsPage({
   onPowerAll,
   onPreview,
   onDiscover,
+  onAutoSync,
 }: PluginsPageProps) {
   const [discoverSource, setDiscoverSource] = useState<'community' | 'topic'>('community');
   const [discoverCap, setDiscoverCap] = useState('');
   const [discoverSort, setDiscoverSort] = useState<'default' | 'stars' | 'updated' | 'name'>('default');
+  const [nowTick, setNowTick] = useState(() => Date.now());
   const autoFetched = useRef<{ community: boolean; topic: boolean }>({ community: false, topic: false });
 
-  // 首次切入「发现插件」或切换发现源时静默拉取一次，告别空白页手动点同步；同时确保社区精选已加载以便对 GitHub 开源去重
   useEffect(() => {
-    if (tab !== 1 || !online || loading) return;
+    if (tab !== 1) return;
+    setNowTick(Date.now());
+    const timer = setInterval(() => setNowTick(Date.now()), 30_000);
+    return () => clearInterval(timer);
+  }, [tab]);
+
+  // 切入「发现插件」或切换发现源时：优先走 5 分钟过期自动静默同步，兼容无 onAutoSync 时首次空目录自动拉取
+  useEffect(() => {
+    if (tab !== 1 || !online) return;
+    if (onAutoSync) {
+      onAutoSync('community');
+      if (discoverSource === 'topic') onAutoSync('topic');
+      return;
+    }
+    if (loading) return;
     if (!community.length && !autoFetched.current.community) {
       autoFetched.current.community = true;
       onDiscover('community', true);
@@ -249,7 +307,7 @@ export function PluginsPage({
       autoFetched.current.topic = true;
       onDiscover('topic', true);
     }
-  }, [tab, discoverSource, online, loading, community.length, topic.length]);
+  }, [tab, discoverSource, online, loading, community.length, topic.length, onAutoSync]);
 
   const getServiceState = (x: any) => services.find((s) => s.id === x?.service);
   const qLower = query.trim().toLowerCase();
@@ -402,9 +460,9 @@ export function PluginsPage({
                           className="inline-flex items-center rounded px-1.5 py-0.5 text-[10px] font-medium text-accent-bright bg-accent/15 border border-accent/35 hover:bg-accent/25 transition-colors shrink-0"
                           onClick={(e) => {
                             e.stopPropagation();
-                            onOpenPlugin(x.id);
+                            onPreview(officialUpdate.kind, officialUpdate.spec);
                           }}
-                          title={`官方已发布新版本 v${officialUpdate.version}（当前 v${x.version}），点击进入详情查看`}
+                          title={`官方已发布新版本 v${officialUpdate.version}（当前 v${x.version}），点击预览热更新`}
                         >
                           有更新 v{officialUpdate.version}
                         </button>
@@ -642,15 +700,42 @@ export function PluginsPage({
           </Button>
         </Toolbar>
 
-        <div className="px-gutter pb-2.5 text-[11px] text-muted">
-          {discoverSource === 'community'
-            ? '社区精选条目均通过 GitHub Actions 协议与安全校验并锁定版本/提交。'
-            : '来自 GitHub 公开主题 topic:prismgate-plugin（自动过滤已入驻「社区精选」的仓库），安装前请在预览窗口核对清单与说明。'}
-        </div>
+        {(() => {
+          const activeUpdatedAt = discoverSource === 'community' ? communityUpdatedAt : topicUpdatedAt;
+          const syncText =
+            busyKey === 'discover' || marketSyncing ? '正在同步…' : formatSyncTime(activeUpdatedAt, nowTick);
+          const syncTitle =
+            typeof activeUpdatedAt === 'number' && Number.isFinite(activeUpdatedAt) && activeUpdatedAt > 0
+              ? `上次同步时间：${new Date(activeUpdatedAt).toLocaleString()}`
+              : '尚未从远端同步目录';
+          return discoverSource === 'community' ? (
+            <div className="px-gutter pb-2.5 text-[11px] text-muted flex items-center justify-between gap-2 flex-wrap">
+              <span>社区精选条目均通过 GitHub Actions 协议与安全校验并锁定版本/提交。</span>
+              <span className="shrink-0 font-mono" title={syncTitle}>
+                {syncText}
+              </span>
+            </div>
+          ) : (
+            <>
+              <div className="px-gutter pb-2 text-[11px] text-muted flex items-center justify-between gap-2 flex-wrap">
+                <span>自动发现 GitHub 公开主题插件仓库，已过滤入驻「社区精选」的条目。</span>
+                <span className="shrink-0 font-mono" title={syncTitle}>
+                  {syncText}
+                </span>
+              </div>
+              <div className="mx-gutter mb-3 rounded-control border border-warning/35 bg-warning/10 px-3 py-2 text-[11.5px] leading-relaxed text-ink">
+                <b className="text-warning">安全风险提示：</b>
+                以下插件来自 GitHub 公开主题 <code className="font-mono text-[11px]">topic:prismgate-plugin</code>
+                （已自动过滤入驻「社区精选」的仓库），
+                <b>尚未经过 PrismGate 官方代码审核</b>。安装与运行第三方开源代码可能存在账号凭据泄露、恶意行为或异常计费风险，使用前请务必在预览弹窗中核对仓库作者、源码链接与申请权限（网络 / 文件 / CLI）后再谨慎决定。
+              </div>
+            </>
+          );
+        })()}
 
         {items.length === 0 ? (
           <Empty>
-            {busyKey === 'discover'
+            {busyKey === 'discover' || marketSyncing
               ? '正在同步插件目录…'
               : discoverSource === 'community'
                 ? '社区精选暂未收录新插件，可切换「GitHub 开源」或点击右上角「安装插件」手动导入'
@@ -659,8 +744,10 @@ export function PluginsPage({
         ) : (
           items.map((x) => {
             const installedEntry = findInstalledRecord(x, installed);
+            const builtinMatch = x.id ? products.find((p) => p.id === x.id) : undefined;
             const installedFlag = isCatalogItemInstalled(x, installed, products);
-            const installedId = installedEntry?.current?.id;
+            const installedId = installedEntry?.current?.id || builtinMatch?.id;
+            const localVersion = installedEntry?.current?.version || builtinMatch?.version;
             const rawTopicUpdate = installedId ? topicUpdates?.[installedId] : undefined;
             const topicUpdate =
               rawTopicUpdate && rawTopicUpdate.latestCommit !== installedEntry?.current?.commit
@@ -680,9 +767,10 @@ export function PluginsPage({
               }
             };
             const title = x.name || (x.kind === 'git' ? parseRepoName(x.spec) : x.spec);
+            const versionDisplay = resolveDiscoverVersionDisplay(installedFlag ? localVersion : undefined, x.version);
             const metaParts = [
               x.author ? `@${x.author}` : '',
-              x.version ? `v${x.version}` : '',
+              versionDisplay.text,
               typeof x.stars === 'number' && x.stars > 0 ? `★ ${x.stars}` : '',
             ].filter(Boolean);
 
@@ -715,7 +803,15 @@ export function PluginsPage({
                       </span>
                     )}
                     {metaParts.length > 0 && (
-                      <span className="text-[11px] text-muted truncate">{metaParts.join(' · ')}</span>
+                      <span
+                        className={
+                          'text-[11px] truncate ' +
+                          (versionDisplay.relation === 'upgrade' ? 'text-accent-bright font-medium' : 'text-muted')
+                        }
+                        title={versionDisplay.title}
+                      >
+                        {metaParts.join(' · ')}
+                      </span>
                     )}
                   </div>
                   <div className="text-xs text-soft truncate mt-0.5" title={x.summary || x.spec}>
