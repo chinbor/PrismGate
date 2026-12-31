@@ -528,7 +528,7 @@ export function safeFile(name) {
   const parts = name.split('/');
   if (parts.length > 3) return false;
   const file = parts[parts.length - 1];
-  if (!/^[a-z0-9][a-z0-9_.-]*\.(?:mjs|json|md|svg)$/i.test(file) || RESERVED_SEG.test(file)) return false;
+  if (!/^[a-z0-9][a-z0-9_.-]*\.(?:mjs|json|md|svg|ipynb)$/i.test(file) || RESERVED_SEG.test(file)) return false;
   for (let i = 0; i < parts.length - 1; i++) {
     const seg = parts[i];
     if (!/^[a-z0-9][a-z0-9_-]{0,47}$/i.test(seg) || seg.toLowerCase() === 'node_modules' || RESERVED_SEG.test(seg)) {
