@@ -1282,7 +1282,7 @@ function App() {
             }}
             onRevealFile={async (filePath) => {
               try {
-                await api('revealFile', { path: filePath });
+                await api('revealFile', { pluginId: product, path: filePath });
                 showToast('已在资源管理器定位文件，路径已复制');
               } catch (e: any) {
                 E(e.message);
