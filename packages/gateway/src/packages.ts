@@ -452,23 +452,43 @@ export async function discover(kind: string) {
     const d = await json(
       'https://api.github.com/search/repositories?q=topic:prismgate-plugin+archived:false&per_page=30',
     );
-    return d.items.map((x: any) => {
-      const avatar = typeof x.owner?.avatar_url === 'string' && x.owner.avatar_url.startsWith('https://avatars.githubusercontent.com/')
-        ? x.owner.avatar_url
-        : undefined;
-      return {
-        kind: 'git',
-        spec: 'https://github.com/' + x.full_name,
-        name: x.name,
-        fullName: x.full_name,
-        summary: typeof x.description === 'string' ? x.description.slice(0, 240) : '',
-        author: x.owner?.login || '',
-        ...(avatar ? { avatarUrl: avatar } : {}),
-        stars: Number(x.stargazers_count || 0),
-        updatedAt: x.pushed_at || x.updated_at || '',
-        tier: 'unverified',
-      };
-    });
+    const rawItems = Array.isArray(d?.items) ? d.items : [];
+    return Promise.all(
+      rawItems.map(async (x: any) => {
+        const avatar =
+          typeof x.owner?.avatar_url === 'string' &&
+          x.owner.avatar_url.startsWith('https://avatars.githubusercontent.com/')
+            ? x.owner.avatar_url
+            : undefined;
+        let icon: string | undefined;
+        const fullName = typeof x.full_name === 'string' ? x.full_name.trim() : '';
+        const branch = typeof x.default_branch === 'string' && x.default_branch.trim() ? x.default_branch.trim() : 'main';
+        if (/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(fullName)) {
+          try {
+            const rawIcon = await get(
+              `https://raw.githubusercontent.com/${fullName}/${encodeURIComponent(branch)}/icon.svg`,
+              16384,
+            );
+            icon = safeSvgDataUrl(rawIcon.toString('utf8'));
+          } catch {
+            // 仓库未提供 icon.svg 或网络拉取失败时静默回退默认图标
+          }
+        }
+        return {
+          kind: 'git',
+          spec: 'https://github.com/' + fullName,
+          name: x.name,
+          fullName,
+          summary: typeof x.description === 'string' ? x.description.slice(0, 240) : '',
+          author: x.owner?.login || '',
+          ...(icon ? { icon } : {}),
+          ...(avatar ? { avatarUrl: avatar } : {}),
+          stars: Number(x.stargazers_count || 0),
+          updatedAt: x.pushed_at || x.updated_at || '',
+          tier: 'unverified',
+        };
+      }),
+    );
   }
   check(kind === 'community');
   const override = process.env.PRISMGATE_MARKET_URL;
