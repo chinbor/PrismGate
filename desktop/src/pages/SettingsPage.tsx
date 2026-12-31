@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Badge, Button, Panel, Select, Spinner, ThemeToggle, type ThemeMode } from '../components.js';
 import { formatAppVersion, type AppUpdateInfo } from '../modals/AppUpdateModal.js';
 
@@ -80,6 +80,7 @@ export type SettingsPageProps = {
   loading: boolean;
   cacheStats: CacheStats | null;
   cacheBusy: boolean;
+  showStorageSection?: boolean;
   storage?: StorageManagerControls;
   appUpdate?: AppUpdateInfo | null;
   appUpdateChecking?: boolean;
@@ -180,6 +181,7 @@ export function SettingsPage({
   loading,
   cacheStats,
   cacheBusy,
+  showStorageSection = true,
   storage,
   appUpdate,
   appUpdateChecking,
@@ -197,6 +199,17 @@ export function SettingsPage({
 }: SettingsPageProps) {
   const [section, setSection] = useState<SectionId>('general');
   const [includeLogs, setIncludeLogs] = useState(false);
+  const visibleSections = showStorageSection
+    ? SECTIONS
+    : SECTIONS.filter((item) => item.id !== 'cache');
+
+  useEffect(() => {
+    if (!showStorageSection && section === 'cache') {
+      setSection('general');
+    }
+  }, [showStorageSection, section]);
+
+  const activeSection: SectionId = !showStorageSection && section === 'cache' ? 'general' : section;
   const enableTray = settings.enableTray !== false;
   const closeToBackground = settings.closeToBackground !== false;
   const autoLaunch = settings.autoLaunch === true;
@@ -217,8 +230,8 @@ export function SettingsPage({
         <Panel className="mb-0">
           <div className="panel-title mb-2.5">设置分类</div>
           <nav className="grid grid-cols-2 lg:grid-cols-1 gap-1" aria-label="设置分组">
-            {SECTIONS.map((item) => {
-              const active = section === item.id;
+            {visibleSections.map((item) => {
+              const active = activeSection === item.id;
               return (
                 <button
                   key={item.id}
@@ -240,7 +253,7 @@ export function SettingsPage({
           </nav>
         </Panel>
         <div className="min-w-0">
-          {section === 'general' && (
+          {activeSection === 'general' && (
             <Panel
               className={
                 '[&>.field-group:last-child]:mb-0' +
@@ -279,7 +292,7 @@ export function SettingsPage({
               </Select>
             </Panel>
           )}
-          {section === 'general' && (onCheckAppUpdate || appUpdate) && (() => {
+          {activeSection === 'general' && (onCheckAppUpdate || appUpdate) && (() => {
             const isChecking = Boolean(appUpdateChecking) || appUpdate?.status === 'checking';
             const isDownloading = appUpdate?.status === 'downloading' || appUpdate?.status === 'verifying';
             const isReady = appUpdate?.status === 'ready';
@@ -353,7 +366,7 @@ export function SettingsPage({
               </Panel>
             );
           })()}
-          {section === 'runtime' && (
+          {activeSection === 'runtime' && (
             <Panel className="mb-0">
               <div className="panel-title mb-1">后台与启动</div>
               <small className="block mb-2 leading-5">
@@ -382,7 +395,7 @@ export function SettingsPage({
               />
             </Panel>
           )}
-          {section === 'cache' && (
+          {activeSection === 'cache' && showStorageSection && (
             <>
               {storage && (() => {
                 const rep = storage.report;
@@ -618,7 +631,7 @@ export function SettingsPage({
               </Panel>
             </>
           )}
-          {section === 'diag' && (
+          {activeSection === 'diag' && (
             <>
               <Panel>
                 <div className="r split wrap items-start sm:items-center gap-3 mb-3">

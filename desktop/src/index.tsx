@@ -38,6 +38,7 @@ import { PluginsPage, findCommunityUpdate, findOfficialUpdate } from './pages/Pl
 import { AppModals } from './modals/AppModals.js';
 import { AppUpdateModal, type AppUpdateInfo } from './modals/AppUpdateModal.js';
 import { defaultPromptForModel, type ModelTestInfo } from './modals/ModelTestModal.js';
+import { resolveCorePlugins, resolveWorkbenchState, resolveWorkspaceProfiles } from './workbench/kernel.js';
 declare global {
   interface Window {
     gate: {
@@ -61,8 +62,11 @@ const pages = [
   ['keys', 'API 接入', 15],
   ['settings', '设置', 3],
 ] as const;
+const pageKeys = pages.map((x) => x[0]);
 const nav = pages.map((x) => x[1]);
 const glyph = pages.map((x) => x[2]);
+type PluginsTab = 'installed' | 'official' | 'community' | 'core';
+const PLUGINS_TABS: readonly PluginsTab[] = ['installed', 'official', 'community', 'core'];
 const labels: Record<string, string> = {
   text: '对话',
   video: '视频',
@@ -195,6 +199,7 @@ function App() {
     [offset, setOffset] = useState(0),
     [product, Prod] = useState(''),
     [tab, T] = useState(0),
+    [pluginsTab, setPluginsTab] = useState<PluginsTab>('installed'),
     [filter, F] = useState(false),
     [capFilter, setCapFilter] = useState(''),
     [details, D] = useState(false),
@@ -237,6 +242,7 @@ function App() {
   const ext = cat.installed.find((x: any) => x.current.id === product);
   const codeEnabled = Boolean(ext?.enabled && ext.current.codePlugin);
   const products: any[] = cat.products,
+    workbench = resolveWorkbenchState(cat.corePlugins),
     p = ext?.current.codePlugin ? ext.current : products.find((x) => x.id === product),
     state = (x: any) => services.find((s) => s.id === x?.service);
   const driver = ext?.current?.runtime?.type === 'openai-http' ? 'api-key' : state(p)?.accountDriver ?? (state(p)?.webUrl && p?.accountDriver === 'api-key' ? 'web' : p?.accountDriver);
@@ -334,6 +340,7 @@ function App() {
     Prod(id);
     D(detail);
     T(0);
+    setPluginsTab('installed');
     Q('');
     F(false);
     setCapFilter('');
@@ -345,11 +352,16 @@ function App() {
   useEffect(
     () =>
       window.gate.navigate((id) => {
-        if (id === 'tasks') setPage(3);
+        if (id === 'tasks') setPage(workbench.isPageEnabled('tasks') ? 3 : 1);
         else if (products.some((item) => item.id === id)) setPage(1, id, true);
       }),
-    [products],
+    [products, workbench.enabledPageKeys],
   );
+  useEffect(() => {
+    if (!details && !workbench.isPageEnabled(pages[page][0])) {
+      setPage(1);
+    }
+  }, [details, page, cat.corePlugins]);
   const reload = async () => {
     const c = await api('catalog');
     setCat(c);
@@ -393,6 +405,9 @@ function App() {
       );
     }
   };
+  const ensureMarketSynced = (kind: 'official' | 'community' | 'topic') => {
+    void syncMarketInBackground(kind);
+  };
   useEffect(() => window.gate.loginState((id, status) => {
     const name = products.find(item => item.id === id)?.name || id;
     refresh(x => x + 1);
@@ -403,7 +418,10 @@ function App() {
     reload()
       .then((c) => {
         if (c.settings?.theme) setThemeMode(normalizeThemeMode(c.settings.theme));
-        setPage(c.settings.start);
+        const wb = resolveWorkbenchState(c.corePlugins);
+        const startIdx = typeof c.settings?.start === 'number' ? c.settings.start : 1;
+        const safeStart = pages[startIdx] && wb.isPageEnabled(pages[startIdx][0]) ? startIdx : 1;
+        setPage(safeStart);
       })
       .catch((e) => E(e.message));
   }, []);
@@ -525,15 +543,20 @@ function App() {
   const mode = details ? ['accounts', 'models', 'about'][tab] : pages[page][0];
   useEffect(() => {
     if (!online || !catalogLoaded || isTestRuntime()) return;
-    void syncMarketInBackground('official');
-    if (mode === 'plugins' && tab === 1) {
-      void syncMarketInBackground('topic');
+    ensureMarketSynced('official');
+    if (mode === 'plugins' && pluginsTab === 'community') {
+      ensureMarketSynced('topic');
     }
-  }, [online, catalogLoaded, mode, tab, cat.officialUpdatedAt, cat.topicUpdatedAt]);
+  }, [online, catalogLoaded, mode, pluginsTab, cat.officialUpdatedAt, cat.topicUpdatedAt]);
   useEffect(() => {
     let live = true;
     if (mode !== 'tasks') U(null);
     E('');
+    if (!details && !workbench.isPageEnabled(mode)) {
+      return () => {
+        live = false;
+      };
+    }
     if (mode === 'plugins') {
       api('usage', { days: 30 })
         .then((u) => {
@@ -1007,10 +1030,13 @@ function App() {
       case 'plugins':
         return (
           <PluginsPage
-            tab={tab}
+            tab={Math.max(0, PLUGINS_TABS.indexOf(pluginsTab))}
             onTabChange={(n) => {
-              T(n);
+              const nextTab = PLUGINS_TABS[n] ?? 'installed';
+              setPluginsTab(nextTab);
               Q('');
+              if (nextTab === 'official') ensureMarketSynced('official');
+              if (nextTab === 'community') ensureMarketSynced('topic');
             }}
             query={q}
             onQueryChange={Q}
@@ -1033,6 +1059,8 @@ function App() {
             loading={loading}
             busyKey={busyKey}
             usageByProduct={usageByProduct}
+            corePlugins={cat.corePlugins}
+            workspaceProfiles={cat.workspaceProfiles}
             tr={tr}
             renderLogo={(item, boxed = true) => logo(item, boxed)}
             onOpenPlugin={(id) => setPage(1, id, true)}
@@ -1044,10 +1072,35 @@ function App() {
               )
             }
             onPreview={(kind, specValue) => preview(kind, specValue)}
-            onAutoSync={(kind) => void syncMarketInBackground(kind)}
+            onAutoSync={(kind) => ensureMarketSynced(kind)}
+            onToggleCorePlugin={(id, enabled) =>
+              work(async () => {
+                const res = await api('toggleCorePlugin', { id, enabled });
+                if (Array.isArray(res?.corePlugins)) {
+                  setCat((prev: any) => ({ ...prev, corePlugins: res.corePlugins }));
+                }
+                const fresh = await reload();
+                const list = resolveCorePlugins(res?.corePlugins ?? fresh?.corePlugins);
+                const item = list.find((entry) => entry.id === id);
+                const actualEnabled = typeof res?.enabled === 'boolean' ? res.enabled : enabled;
+                showToast(`已${actualEnabled ? '开启' : '关闭'}「${item?.name || id}」`);
+              }, 'toggle-core-' + id)
+            }
+            onApplyWorkspaceProfile={(profileId) =>
+              work(async () => {
+                const res = await api('applyWorkspaceProfile', { profileId });
+                if (Array.isArray(res?.corePlugins)) {
+                  setCat((prev: any) => ({ ...prev, corePlugins: res.corePlugins }));
+                }
+                const fresh = await reload();
+                const profiles = resolveWorkspaceProfiles(fresh?.workspaceProfiles ?? cat.workspaceProfiles);
+                const profile = profiles.find((entry) => entry.id === profileId);
+                showToast(profile ? `已切换工作区预设「${profile.name}」` : '已切换工作区预设');
+              }, 'apply-profile-' + profileId)
+            }
             onDiscover={(kind, silent) =>
               silent
-                ? void syncMarketInBackground(kind)
+                ? ensureMarketSynced(kind)
                 : work(
                     async () => {
                       await api('discover', { kind });
@@ -1287,6 +1340,7 @@ function App() {
             loading={loading}
             cacheStats={cacheStats}
             cacheBusy={cacheBusy}
+            showStorageSection={workbench.isCoreEnabled('core.storage')}
             appUpdate={appUpdate}
             appUpdateChecking={appUpdateChecking}
             onCheckAppUpdate={() => void checkAppUpdate(true)}
@@ -1413,26 +1467,38 @@ function App() {
   return (
     <section className="app">
       <aside>
-        <Button variant="brand" onClick={() => setPage(0)}>
+        <Button variant="brand" onClick={() => setPage(workbench.isPageEnabled(pages[0][0]) ? 0 : 1)}>
           <img width="28" height="28" src="logo.svg" alt="PrismGate" />
           <span>PrismGate</span>
         </Button>
-        {pages.map((_, i) => (
-          <React.Fragment key={i}>
-            {i === 0 && <div className="caption">工作区</div>}
-            {i === 4 && (
-              <>
-                <div className="fill" />
-                <div className="caption">管理</div>
-              </>
-            )}
-            <NavItem active={page === i} onClick={() => setPage(i)}>
-              <Icon i={glyph[i]} />
-              <span>{nav[i]}</span>
-              {i === 1 && <span className="count">{products.length + cat.installed.length}</span>}
-            </NavItem>
-          </React.Fragment>
-        ))}
+        {(() => {
+          const workspaceIndices = [0, 1, 2, 3].filter((i) => workbench.isPageEnabled(pages[i][0]));
+          const manageIndices = [4, 5, 6].filter((i) => workbench.isPageEnabled(pages[i][0]));
+          return (
+            <>
+              {workspaceIndices.length > 0 && <div className="caption">工作区</div>}
+              {workspaceIndices.map((i) => (
+                <NavItem key={i} active={page === i} onClick={() => setPage(i)}>
+                  <Icon i={glyph[i]} />
+                  <span>{nav[i]}</span>
+                  {i === 1 && <span className="count">{products.length + cat.installed.length}</span>}
+                </NavItem>
+              ))}
+              {manageIndices.length > 0 && (
+                <>
+                  <div className="fill" />
+                  <div className="caption">管理</div>
+                </>
+              )}
+              {manageIndices.map((i) => (
+                <NavItem key={i} active={page === i} onClick={() => setPage(i)}>
+                  <Icon i={glyph[i]} />
+                  <span>{nav[i]}</span>
+                </NavItem>
+              ))}
+            </>
+          );
+        })()}
         <div className="local r split">
           <Badge good={online} value={online ? '网关在线' : '网关离线'} />
           {online && (
@@ -1485,7 +1551,9 @@ function App() {
               </span>
             </button>
           )}
-          <ThemeToggle compact value={resolveTheme(themeMode)} onChange={changeTheme} />
+          {workbench.isCoreEnabled('core.themes') && (
+            <ThemeToggle compact value={resolveTheme(themeMode)} onChange={changeTheme} />
+          )}
           <Button
             variant="ghost"
             size="sm"
@@ -1647,6 +1715,8 @@ function App() {
         setErr={E}
         nav={nav}
         glyph={glyph}
+        pageKeys={pageKeys}
+        enabledPageKeys={workbench.enabledPageKeys}
         products={products}
         match={match}
         tr={tr}

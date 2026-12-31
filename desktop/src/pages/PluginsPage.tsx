@@ -1,5 +1,13 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Badge, Button, Empty, Group, Icon, SearchBox, Select, Tabs, Tag, Toolbar } from '../components.js';
+import {
+  CORE_PLUGIN_CATEGORY_LABELS,
+  resolveCorePlugins,
+  resolveWorkbenchState,
+  resolveWorkspaceProfiles,
+  type CorePluginItem,
+  type WorkspaceProfile,
+} from '../workbench/kernel.js';
 
 export type CatalogItem = {
   kind: 'npm' | 'git' | string;
@@ -50,6 +58,8 @@ export type PluginsPageProps = {
   loading: boolean;
   busyKey: string;
   usageByProduct?: Record<string, number>;
+  corePlugins?: CorePluginItem[];
+  workspaceProfiles?: WorkspaceProfile[];
   tr: (value: string) => string;
   renderLogo: (product?: any, boxed?: boolean) => React.ReactNode;
   onOpenPlugin: (id: string) => void;
@@ -57,6 +67,8 @@ export type PluginsPageProps = {
   onPreview: (kind: string, spec?: string) => void;
   onDiscover: (kind: 'official' | 'topic' | 'community', silent?: boolean) => void;
   onAutoSync?: (kind: 'official' | 'topic' | 'community') => void;
+  onToggleCorePlugin?: (id: string, enabled: boolean) => void;
+  onApplyWorkspaceProfile?: (profileId: string) => void;
 };
 
 const CAP_FILTERS = [
@@ -272,6 +284,8 @@ export function PluginsPage({
   loading,
   busyKey,
   usageByProduct,
+  corePlugins,
+  workspaceProfiles,
   tr,
   renderLogo,
   onOpenPlugin,
@@ -279,6 +293,8 @@ export function PluginsPage({
   onPreview,
   onDiscover,
   onAutoSync,
+  onToggleCorePlugin,
+  onApplyWorkspaceProfile,
 }: PluginsPageProps) {
   const [discoverCap, setDiscoverCap] = useState('');
   const [discoverSort, setDiscoverSort] = useState<'default' | 'stars' | 'updated' | 'name'>('default');
@@ -300,20 +316,20 @@ export function PluginsPage({
   useEffect(() => {
     if (!online) return;
     if (onAutoSync) {
-      onAutoSync('official');
-      if (tab === 1) onAutoSync('topic');
+      if (tab === 0 || tab === 1) onAutoSync('official');
+      if (tab === 2) onAutoSync('topic');
       return;
     }
     if (loading) return;
-    if (!officialCatalog.length && !autoFetched.current.official) {
+    if ((tab === 0 || tab === 1) && !officialCatalog.length && !autoFetched.current.official) {
       autoFetched.current.official = true;
       onDiscover('official', true);
     }
-    if (tab === 1 && !topic.length && !autoFetched.current.topic) {
+    if (tab === 2 && !topic.length && !autoFetched.current.topic) {
       autoFetched.current.topic = true;
       onDiscover('topic', true);
     }
-  }, [tab, online, loading, officialCatalog.length, topic.length, onAutoSync]);
+  }, [tab, online, loading, officialCatalog.length, topic.length, onAutoSync, onDiscover]);
 
   const getServiceState = (x: any) => services.find((s) => s.id === x?.service);
   const qLower = query.trim().toLowerCase();
@@ -652,7 +668,7 @@ export function PluginsPage({
             <button
               type="button"
               className="text-accent-bright hover:underline font-medium"
-              onClick={() => onTabChange(1)}
+              onClick={() => onTabChange(2)}
             >
               浏览社区插件 →
             </button>
@@ -868,16 +884,331 @@ export function PluginsPage({
     );
   };
 
+  const renderOfficialTab = () => {
+    const items = officialCatalog
+      .filter((x) => matchesCapability(x.capabilities || []))
+      .filter((x) =>
+        match(
+          [
+            x.name || '',
+            x.id || '',
+            x.fullName || '',
+            x.spec || '',
+            x.summary || '',
+            x.author || '',
+            ...(x.capabilities || []).map(tr),
+          ].join(' '),
+        ),
+      );
+
+    const isSyncingOfficial = busyKey === 'discover-official' || marketSyncing;
+    const syncText = isSyncingOfficial ? '正在检查更新…' : formatSyncTime(officialUpdatedAt, nowTick);
+    const syncTitle =
+      typeof officialUpdatedAt === 'number' && Number.isFinite(officialUpdatedAt) && officialUpdatedAt > 0
+        ? `官方仓库上次检查时间：${new Date(officialUpdatedAt).toLocaleString()}`
+        : '尚未检查官方独立仓库更新';
+
+    return (
+      <>
+        <Toolbar>
+          <SearchBox value={query} placeholder="搜索官方插件" onChange={onQueryChange} />
+          <Select
+            compact
+            aria-label="官方插件按能力筛选"
+            value={capFilter}
+            onChange={(e) => onCapFilterChange(e.target.value)}
+            className="min-w-[104px]"
+          >
+            {CAP_FILTERS.map(([code, label]) => (
+              <option key={code || 'all'} value={code}>
+                {label}
+              </option>
+            ))}
+          </Select>
+          <span className="fill" />
+          <Button
+            loading={busyKey === 'discover-official'}
+            disabled={!online || loading}
+            onClick={() => onDiscover('official', false)}
+          >
+            {busyKey !== 'discover-official' && (
+              <Icon size={13} path="M21 12a9 9 0 1 1-2.64-6.36M21 3v6h-6" />
+            )}
+            刷新目录
+          </Button>
+        </Toolbar>
+
+        <div className="px-gutter pb-2.5 text-[11.5px] text-muted flex items-center justify-between gap-2 flex-wrap">
+          <span>来自官方组织 prismgate-dev 的独立插件仓库，支持独立更新与版本回滚</span>
+          <span className="shrink-0 font-mono text-[11px]" title={syncTitle}>
+            {syncText}
+          </span>
+        </div>
+
+        {items.length === 0 ? (
+          <Empty>
+            <div className="flex flex-col items-center gap-3">
+              <span>
+                {isSyncingOfficial
+                  ? '正在同步官方插件目录…'
+                  : officialCatalog.length > 0
+                    ? '没有匹配的官方插件'
+                    : '尚未加载到官方插件目录'}
+              </span>
+              {!isSyncingOfficial && officialCatalog.length === 0 && (
+                <Button
+                  size="sm"
+                  variant="primary"
+                  disabled={!online || loading}
+                  onClick={() => onDiscover('official', false)}
+                >
+                  立即刷新
+                </Button>
+              )}
+            </div>
+          </Empty>
+        ) : (
+          items.map((x) => {
+            const installedEntry = findInstalledRecord(x, installed);
+            const builtinMatch = x.id ? products.find((p) => p.id === x.id) : undefined;
+            const installedFlag = isCatalogItemInstalled(x, installed, products);
+            const installedRecord = installedEntry?.current || builtinMatch;
+            const installedId = installedRecord?.id || x.id;
+            const localVersion = installedRecord?.version;
+            const hasUpdate = Boolean(installedRecord && isUpdateAvailable(installedRecord, x));
+            const title = x.name || (x.kind === 'git' ? parseRepoName(x.spec) : x.spec);
+            const versionDisplay = resolveDiscoverVersionDisplay(
+              installedFlag ? localVersion : undefined,
+              x.version,
+            );
+            const handleActivate = () => {
+              if (installedFlag && !hasUpdate && installedId) {
+                onOpenPlugin(installedId);
+              } else {
+                onPreview(x.kind, x.spec);
+              }
+            };
+
+            return (
+              <div
+                key={x.id || x.spec}
+                role="button"
+                tabIndex={0}
+                className="line group/row cursor-pointer hover:bg-hover/40"
+                onClick={handleActivate}
+                onKeyDown={(e) => handleRowKeyDown(e, handleActivate)}
+              >
+                {renderLogo(x.icon ? x : builtinMatch || x)}
+                <div className="flex-1 min-w-0">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <b className="text-[13.5px] font-semibold text-ink tracking-tight truncate" title={title}>
+                      {title}
+                    </b>
+                    <Tag accent className="h-5 px-1.5 text-[10.5px] leading-none shrink-0">
+                      官方
+                    </Tag>
+                    {versionDisplay.text && (
+                      <span
+                        className={
+                          'text-[11px] font-mono shrink-0 ' +
+                          (versionDisplay.relation === 'upgrade' ? 'text-accent-bright font-medium' : 'text-muted')
+                        }
+                        title={versionDisplay.title}
+                      >
+                        {versionDisplay.text}
+                      </span>
+                    )}
+                  </div>
+                  <div className="text-xs text-soft truncate mt-0.5" title={x.summary || x.spec}>
+                    {x.summary || x.spec}
+                  </div>
+                </div>
+                {renderCapabilities(x.capabilities || [])}
+                <div className="shrink-0 flex items-center gap-2.5">
+                  {hasUpdate ? (
+                    renderUpdateButton(
+                      x.version ? `更新至 v${x.version}` : '有新版本 · 更新',
+                      x.version && localVersion
+                        ? `当前 v${localVersion} → 最新 v${x.version}，点击查看变更并更新`
+                        : '官方仓库有新版本，点击查看变更并更新',
+                      () => onPreview(x.kind, x.spec),
+                    )
+                  ) : installedFlag ? (
+                    <Badge good value="已安装" className="min-w-[88px] h-6 justify-center shrink-0" />
+                  ) : (
+                    <button
+                      type="button"
+                      className="inline-flex items-center justify-center min-w-[88px] h-7 px-3 rounded-control text-[11px] font-medium text-accent-bright bg-accent/12 border border-accent/30 hover:bg-accent/20 hover:border-accent/45 transition-colors whitespace-nowrap shrink-0"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onPreview(x.kind, x.spec);
+                      }}
+                    >
+                      安装
+                    </button>
+                  )}
+                  <span className="w-4 inline-flex items-center justify-end text-muted group-hover/row:text-ink transition-colors shrink-0">
+                    <Icon i={7} size={14} />
+                  </span>
+                </div>
+              </div>
+            );
+          })
+        )}
+      </>
+    );
+  };
+
+  const renderCoreIcon = (item: CorePluginItem) => {
+    const iconIndex: Record<string, number> = {
+      'core.overview': 16,
+      'core.routes': 4,
+      'core.tasks': 2,
+      'core.analytics': 14,
+      'core.access': 15,
+      'core.storage': 3,
+      'core.mcp': 0,
+    };
+    if (item.id === 'core.themes') {
+      return (
+        <span className="logo-box text-accent-bright">
+          <Icon size={16} path="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z" />
+        </span>
+      );
+    }
+    return (
+      <span className="logo-box text-soft">
+        <Icon i={iconIndex[item.id] ?? 0} size={16} />
+      </span>
+    );
+  };
+
+  const renderCoreTab = () => {
+    const coreList = resolveCorePlugins(corePlugins);
+    const profiles = resolveWorkspaceProfiles(workspaceProfiles);
+    const wb = resolveWorkbenchState(coreList);
+    const currentProfileId = wb.activeProfileId(profiles);
+    const disabledToggle = loading || !onToggleCorePlugin;
+    const disabledProfile = loading || !onApplyWorkspaceProfile;
+
+    return (
+      <>
+        <div className="px-gutter pt-3 pb-3 border-b border-edge">
+          <div className="flex items-center justify-between gap-2 mb-2.5">
+            <span className="text-xs font-semibold tracking-wide text-soft">工作区预设</span>
+            <span className="text-[11px] text-muted">
+              {currentProfileId
+                ? `当前匹配：${profiles.find((p) => p.id === currentProfileId)?.name || currentProfileId}`
+                : '当前为自定义组合'}
+            </span>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+            {profiles.map((profile) => {
+              const active = currentProfileId === profile.id;
+              return (
+                <button
+                  key={profile.id}
+                  type="button"
+                  disabled={disabledProfile}
+                  aria-pressed={active}
+                  onClick={() => onApplyWorkspaceProfile?.(profile.id)}
+                  className={
+                    'text-left rounded-control border px-3 py-2.5 transition-colors duration-150 cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed ' +
+                    (active
+                      ? 'border-accent bg-accent/10 text-ink shadow-xs'
+                      : 'border-edge bg-raised/70 text-soft hover:border-edge-strong hover:bg-hover/60 hover:text-ink')
+                  }
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[13px] font-semibold text-ink truncate">{profile.name}</span>
+                    {active && (
+                      <Tag accent className="h-5 px-1.5 text-[10px] leading-none shrink-0">
+                        当前
+                      </Tag>
+                    )}
+                  </div>
+                  <div className="text-[11px] leading-4 text-muted mt-1 line-clamp-2">
+                    {profile.description}
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        <section>
+          <Group className="split min-h-9 py-1">
+            <span className="inline-flex items-center gap-2">
+              <span className="text-xs font-semibold tracking-wide text-soft">内置功能模块</span>
+              <span className="inline-flex items-center justify-center min-w-[20px] h-[18px] px-1.5 rounded-full bg-hover/90 border border-edge text-[10.5px] font-mono font-medium text-soft tabular-nums">
+                {coreList.filter((item) => item.enabled !== false).length}/{coreList.length}
+              </span>
+            </span>
+          </Group>
+          {coreList.map((item) => {
+            const enabled = item.enabled !== false;
+            const catLabel = CORE_PLUGIN_CATEGORY_LABELS[item.category] || '系统能力';
+            return (
+              <div key={item.id} className="line hover:bg-hover/30">
+                {renderCoreIcon(item)}
+                <div className="flex-1 min-w-0">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <b className="text-[13.5px] font-semibold text-ink tracking-tight truncate">
+                      {item.name}
+                    </b>
+                    <Tag className="h-5 px-1.5 text-[10.5px] leading-none shrink-0">{catLabel}</Tag>
+                  </div>
+                  <div className="text-xs text-soft truncate mt-0.5" title={item.description}>
+                    {item.description}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={enabled}
+                  aria-label={item.name}
+                  disabled={disabledToggle}
+                  onClick={() => onToggleCorePlugin?.(item.id, !enabled)}
+                  className={
+                    'relative h-6 w-11 shrink-0 rounded-full border transition-[background-color,border-color] duration-150 disabled:opacity-60 disabled:cursor-not-allowed ' +
+                    (enabled ? 'bg-accent border-accent' : 'bg-base border-edge-strong')
+                  }
+                >
+                  <span
+                    className={
+                      'absolute top-1/2 -translate-y-1/2 left-0 h-[18px] w-[18px] rounded-full bg-white shadow-sm transition-transform duration-150 ' +
+                      (enabled ? 'translate-x-[22px]' : 'translate-x-0.5 border border-edge-strong/70')
+                    }
+                  />
+                </button>
+              </div>
+            );
+          })}
+        </section>
+
+        <div className="px-gutter py-3.5 text-[11.5px] leading-relaxed text-muted border-t border-edge">
+          「插件中心」与「设置」为微内核常驻基石不可关闭；关闭任何内置功能仅隐藏其入口并暂停对应面板轮询，不会删除你的历史数据、任务或已登录账号。
+        </div>
+      </>
+    );
+  };
+
   return (
     <>
       <Tabs
-        items={['已安装', '社区插件']}
+        items={['已安装', '官方插件', '社区插件', '内置功能']}
         index={tab}
         on={(n) => {
           onTabChange(n);
         }}
       />
-      {tab === 0 ? renderInstalledTab() : renderCommunityTab()}
+      {tab === 0
+        ? renderInstalledTab()
+        : tab === 1
+          ? renderOfficialTab()
+          : tab === 2
+            ? renderCommunityTab()
+            : renderCoreTab()}
     </>
   );
 }

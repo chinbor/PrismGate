@@ -6,6 +6,8 @@ export type QuickNavModalProps = {
   setQ: (v: string) => void;
   nav: readonly string[];
   glyph: readonly number[];
+  pageKeys?: readonly string[];
+  enabledPageKeys?: Set<string>;
   products: any[];
   match: (value: string) => boolean;
   tr: (value: string) => string;
@@ -14,11 +16,15 @@ export type QuickNavModalProps = {
   setPage: (p: number, prod?: string, detail?: boolean) => void;
 };
 
+const DEFAULT_PAGE_KEYS = ['overview', 'plugins', 'route', 'tasks', 'usage', 'keys', 'settings'] as const;
+
 export function QuickNavModal({
   q,
   setQ,
   nav,
   glyph,
+  pageKeys,
+  enabledPageKeys,
   products,
   match,
   tr,
@@ -26,22 +32,25 @@ export function QuickNavModal({
   logo,
   setPage,
 }: QuickNavModalProps) {
+  const keys = pageKeys ?? DEFAULT_PAGE_KEYS;
   return (
     <>
       <Field autoFocus value={q} placeholder="搜索页面和产品" onChange={(e) => setQ(e.target.value)} />
       <div className="max-h-80 overflow-auto space-y-0.5">
-        {nav.map(
-          (x, i) =>
-            match(x) && (
-              <Row key={'nav-' + i} onClick={() => setPage(i)}>
-                <span className="text-soft">
-                  <Icon i={glyph[i]} />
-                </span>
-                <span className="fill text-ink">{x}</span>
-                <span className="text-[11px] text-muted">页面</span>
-              </Row>
-            ),
-        )}
+        {nav.map((x, i) => {
+          const pageKey = keys[i];
+          if (enabledPageKeys && pageKey && !enabledPageKeys.has(pageKey)) return null;
+          if (!match(x)) return null;
+          return (
+            <Row key={'nav-' + i} onClick={() => setPage(i)}>
+              <span className="text-soft">
+                <Icon i={glyph[i]} />
+              </span>
+              <span className="fill text-ink">{x}</span>
+              <span className="text-[11px] text-muted">页面</span>
+            </Row>
+          );
+        })}
         {products
           .filter((x) => match(x.name + x.id + (x.family || '') + (x.capabilities || []).map(tr).join('')))
           .map((x) => {
