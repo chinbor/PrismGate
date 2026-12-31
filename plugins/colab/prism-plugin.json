@@ -1,6 +1,6 @@
 {
   "id": "colab",
-  "version": "1.0.4",
+  "version": "1.0.0",
   "protocolVersion": 1,
   "name": "Google Colab",
   "family": "Google",
@@ -32,7 +32,9 @@
       "label": "Google Colab CLI",
       "hint": "远端执行 CPU / T4 配方前需在本机安装并登录 google-colab-cli。",
       "command": "pip install google-colab-cli",
-      "versionArgs": ["--version"],
+      "versionArgs": [
+        "--version"
+      ],
       "install": {
         "manager": "pip",
         "package": "google-colab-cli"

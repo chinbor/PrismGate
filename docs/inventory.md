@@ -5,7 +5,7 @@
 | 插件 | 版本 | 类别 | 接入方式 |
 | --- | --- | --- | --- |
 | AI Studio | 1.0.0 | text, image, video, music, speech | 网页登录 / https://generativelanguage.googleapis.com/v1beta/openai |
-| Google Colab | 1.0.4 | image, video, audio, speech, music | 网页登录（原生协议） |
+| Google Colab | 1.0.0 | image, video, audio, speech, music | 网页登录（原生协议） |
 | Flow | 1.0.0 | image, video | 网页登录（原生协议） |
 | Flow Music | 1.0.0 | music | 网页登录（原生协议） |
 | Gemini | 1.0.0 | text, image, speech | 网页登录（原生协议） |
