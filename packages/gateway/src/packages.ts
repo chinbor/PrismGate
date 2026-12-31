@@ -955,10 +955,12 @@ export async function migrateLegacyOfficialPlugins({
   } catch { /* 没有可读的网页账号时仍迁移 SQLite 账号 */ }
 
   const readInstalled = () => JSON.parse(String(db.prepare("SELECT value FROM config WHERE id='plugins'").get()?.value || '{}'));
+  const readOverrides = () => JSON.parse(String(db.prepare("SELECT value FROM config WHERE id='official-overrides'").get()?.value || '{}'));
+  const overrides = readOverrides();
   const missing = (id: string, installed: Record<string, unknown>) =>
     !Object.hasOwn(installed, id) && !pluginHost.has(id) &&
     !fs.existsSync(path.join(pluginsRoot, id, 'prism-plugin.json')) &&
-    !fs.existsSync(path.join(home, 'installed-plugins', id));
+    (!fs.existsSync(path.join(home, 'installed-plugins', id)) || Object.hasOwn(overrides, id));
   if (!candidates.size) return;
   const installed = readInstalled();
   const pending = [...candidates].filter((id) => missing(id, installed));
