@@ -7,6 +7,36 @@ import { bundleDigest, safeFile, isCodeManifest } from './code-bundle.js';
 import { products, providerDirs, inspectProvider } from './packages.js';
 import type { AccountScheduler } from './account-scheduler.js';
 
+export type PluginLogEntry = {
+  ts: number;
+  level: 'info' | 'warn' | 'error';
+  source: 'stderr' | 'rpc' | 'lifecycle' | 'dev-watch';
+  message: string;
+  method?: string;
+  durationMs?: number;
+};
+
+const MAX_PLUGIN_LOGS = 100;
+const MAX_LOG_MESSAGE_LEN = 500;
+
+/**
+ * 脱敏插件诊断日志中的凭据与隐私信息，并将单条日志限制在 500 字符以内。
+ */
+export function redactLogText(raw: string): string {
+  const input = String(raw ?? '').replace(/\r\n/g, '\n').trim();
+  if (!input) return '';
+  const redacted = input
+    .replace(/(\bauthorization\s*:\s*)([^\r\n]+)/gi, '$1***')
+    .replace(/(\bcookie\s*:\s*)([^\r\n]+)/gi, '$1***')
+    .replace(/\bBearer\s+[A-Za-z0-9._~+/=-]{4,}/gi, 'Bearer ***')
+    .replace(/\bsk-[A-Za-z0-9_-]{4,}/g, 'sk-***')
+    .replace(/\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g, '***@***');
+  if (redacted.length <= MAX_LOG_MESSAGE_LEN) return redacted;
+  return redacted.slice(0, MAX_LOG_MESSAGE_LEN - 3) + '...';
+}
+
+type LogCallback = (entry: Omit<PluginLogEntry, 'ts'>) => void;
+
 type Options = {
   pluginsRoot: string;
   home?: string;
@@ -14,7 +44,13 @@ type Options = {
   save: (key: string, value: any) => void;
   onReload?: (id: string) => void;
 };
-type Job = { resolve: (value: any) => void; reject: (error: Error) => void; timer: NodeJS.Timeout };
+type Job = {
+  resolve: (value: any) => void;
+  reject: (error: Error) => void;
+  timer: NodeJS.Timeout;
+  method: string;
+  startedAt: number;
+};
 type StreamListener = {
   onChunk: (data: any) => void;
   onEnd?: (status?: string, error?: string) => void;
@@ -80,6 +116,7 @@ class PluginProcess {
   protocolVersion = 1;
   capabilities = { streaming: false, cancel: false };
   power = false;
+  private onLog?: LogCallback;
   readonly ready: Promise<void>;
   readonly exited: Promise<void>;
   constructor(
@@ -90,7 +127,9 @@ class PluginProcess {
     opts: Options,
     onClose: () => void,
     isExternal = false,
+    onLog?: LogCallback,
   ) {
+    this.onLog = onLog;
     this.shared = manifest.adapter === 'node-stdio';
     const entryPath = path.join(dir, manifest.entry);
     const useSandbox =
@@ -154,10 +193,34 @@ class PluginProcess {
       stdio: 'pipe',
     });
     this.exited = new Promise((resolve) => this.child.once('close', () => resolve()));
-    this.child.stderr.resume();
+    createInterface({ input: this.child.stderr }).on('line', (line) => {
+      const trimmed = line.trim();
+      if (!trimmed) return;
+      const isErr = /\b(?:error|exception|fatal|uncaught)\b|报错|异常/i.test(trimmed);
+      this.onLog?.({
+        level: isErr ? 'error' : 'warn',
+        source: 'stderr',
+        message: trimmed,
+      });
+    });
     this.child.stdin.on('error', () => this.close());
-    this.child.once('error', () => this.close());
-    this.child.once('close', () => {
+    this.child.once('error', (err) => {
+      this.onLog?.({
+        level: 'error',
+        source: 'lifecycle',
+        message: `插件进程错误：${err?.message || String(err)}`,
+      });
+      this.close();
+    });
+    this.child.once('close', (code, signal) => {
+      const unexpected = !this.stopped && !this.draining;
+      if (unexpected) {
+        this.onLog?.({
+          level: 'error',
+          source: 'lifecycle',
+          message: `插件进程意外退出 (code=${code ?? 'null'}, signal=${signal ?? 'none'})`,
+        });
+      }
       this.close();
       onClose();
     });
@@ -212,8 +275,27 @@ class PluginProcess {
         this.consecutiveTimeouts = 0;
         clearTimeout(job.timer);
         this.jobs.delete(msg.id);
-        if (msg.error) job.reject(Error(msg.error.message || '插件调用失败'));
-        else job.resolve(msg.result);
+        const durationMs = Math.max(0, Date.now() - job.startedAt);
+        if (msg.error) {
+          const errMsg = msg.error.message || '插件调用失败';
+          this.onLog?.({
+            level: 'error',
+            source: 'rpc',
+            method: job.method,
+            durationMs,
+            message: `RPC ${job.method} 失败 (${durationMs}ms)：${errMsg}`,
+          });
+          job.reject(Error(errMsg));
+        } else {
+          this.onLog?.({
+            level: 'info',
+            source: 'rpc',
+            method: job.method,
+            durationMs,
+            message: `RPC ${job.method} 完成 (${durationMs}ms)`,
+          });
+          job.resolve(msg.result);
+        }
         this.onSettled();
       } catch {
         this.close();
@@ -352,10 +434,19 @@ class PluginProcess {
       if (this.draining || this.stopped || this.jobs.size >= 32) throw Error('插件不可用或繁忙');
       clearTimeout(this.idle);
       const id = ++this.serial;
+      const startedAt = Date.now();
       const timer = setTimeout(
         () => {
           if (!this.jobs.delete(id)) return;
           this.timedOut.add(id);
+          const durationMs = Math.max(0, Date.now() - startedAt);
+          this.onLog?.({
+            level: 'error',
+            source: 'rpc',
+            method: action,
+            durationMs,
+            message: `RPC ${action} 超时 (${durationMs}ms)`,
+          });
           reject(Error('插件响应超时，请先确认任务状态'));
           if (++this.consecutiveTimeouts >= 3) this.close();
           else this.onSettled();
@@ -367,12 +458,20 @@ class PluginProcess {
           ? 10000
           : 175000,
       );
-      this.jobs.set(id, { resolve, reject, timer });
+      this.jobs.set(id, { resolve, reject, timer, method: action, startedAt });
       try {
         this.send({ id, method: action, params: args });
       } catch (e) {
         clearTimeout(timer);
         this.jobs.delete(id);
+        const durationMs = Math.max(0, Date.now() - startedAt);
+        this.onLog?.({
+          level: 'error',
+          source: 'rpc',
+          method: action,
+          durationMs,
+          message: `RPC ${action} 发送失败 (${durationMs}ms)：${(e as Error)?.message || String(e)}`,
+        });
         reject(e);
       }
     });
@@ -404,8 +503,43 @@ export class PluginHost {
   private loading = new Map<string, Promise<PluginProcess>>();
   private watchers: fs.FSWatcher[] = [];
   private timers = new Map<string, NodeJS.Timeout>();
+  private pluginLogs = new Map<string, PluginLogEntry[]>();
   private closed = false;
   constructor(private opts: Options) {}
+  appendLog(id: string, entry: Omit<PluginLogEntry, 'ts'>): void {
+    const key = String(id || '').trim();
+    if (!key) return;
+    const message = redactLogText(entry.message);
+    if (!message) return;
+    const record: PluginLogEntry = {
+      ts: Date.now(),
+      level: entry.level,
+      source: entry.source,
+      message,
+      ...(entry.method !== undefined ? { method: entry.method } : {}),
+      ...(entry.durationMs !== undefined ? { durationMs: entry.durationMs } : {}),
+    };
+    let list = this.pluginLogs.get(key);
+    if (!list) {
+      list = [];
+      this.pluginLogs.set(key, list);
+    }
+    list.push(record);
+    if (list.length > MAX_PLUGIN_LOGS) {
+      list.splice(0, list.length - MAX_PLUGIN_LOGS);
+    }
+  }
+  getLogs(id: string, limit?: number): PluginLogEntry[] {
+    const list = this.pluginLogs.get(String(id || '').trim());
+    if (!list || list.length === 0) return [];
+    if (typeof limit === 'number' && Number.isFinite(limit) && limit > 0) {
+      return list.slice(-Math.floor(limit));
+    }
+    return list.slice();
+  }
+  clearLogs(id: string): void {
+    this.pluginLogs.delete(String(id || '').trim());
+  }
   private external = new Map<string, { manifest: any; dir: string; override?: boolean; dev?: boolean }>();
   private providers() {
     const map = new Map<string, any>();
@@ -586,17 +720,30 @@ export class PluginHost {
         if (this.loaded.get(id) === thread) this.loaded.delete(id);
       },
       Boolean(external),
+      (entry) => this.appendLog(id, entry),
     );
     this.processes.add(thread);
     try {
       await thread.ready;
     } catch (err) {
+      this.appendLog(id, {
+        level: 'error',
+        source: 'lifecycle',
+        message: `插件启动失败：${(err as Error)?.message || String(err)}`,
+      });
       thread.close();
       throw err;
     }
     if (this.closed || !thread.alive) throw Error('插件宿主已关闭');
     const old = this.loaded.get(id);
     this.loaded.set(id, thread);
+    this.appendLog(id, {
+      level: 'info',
+      source: 'lifecycle',
+      message: old
+        ? `插件进程已重载 (${product.version || 'dev'})`
+        : `插件进程已启动 (${product.version || 'dev'})`,
+    });
     old?.drain();
     return thread;
   }

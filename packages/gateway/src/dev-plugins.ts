@@ -30,9 +30,20 @@ export type LoadDevPluginsOptions = ResolveDevPluginDirsOptions & {
   builtinProducts: readonly Record<string, any>[];
 };
 
+export type DevPluginWatcher = {
+  close(): void;
+  watchedIds(): string[];
+};
+
+export type DevPluginWatcherOptions = {
+  debounceMs?: number;
+};
+
 const PLUGIN_ID_RE = /^[a-z][a-z0-9-]{1,62}$/;
 const DEV_VERSION_RE = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
 const IGNORED_CHILD_DIRS = new Set(['.git', 'node_modules']);
+const WATCHED_EXT_RE = /\.(?:mjs|js|json|svg|md)$/i;
+const IGNORED_TEMP_RE = /(?:\.tmp|\.bak|\.swp|\.swo|~)$/i;
 
 function stripQuotes(raw: string): string {
   const trimmed = raw.trim();
@@ -349,4 +360,110 @@ export function loadDevPlugins(options: LoadDevPluginsOptions): Map<string, DevP
     }
   }
   return mounts;
+}
+
+function normalizeWatchedFilename(filename: string | Buffer | null | undefined): string | null {
+  if (filename === null || filename === undefined) return null;
+  const normalized = String(filename).replace(/\\/g, '/').trim();
+  if (!normalized) return null;
+  const segments = normalized.split('/').filter(Boolean);
+  if (segments.length === 0) return null;
+  for (const seg of segments) {
+    if (IGNORED_CHILD_DIRS.has(seg) || seg.startsWith('.')) return null;
+  }
+  const baseName = segments[segments.length - 1];
+  if (IGNORED_TEMP_RE.test(baseName)) return null;
+  if (!WATCHED_EXT_RE.test(baseName)) return null;
+  return segments.join('/');
+}
+
+/**
+ * 为本地开发挂载的插件目录建立防抖文件监听。
+ * - Windows / macOS 启用 `recursive: true`，Linux 若底层不支持自动降级为非递归监听，绝不崩溃；
+ * - 忽略 `.git`、`node_modules`、隐藏/临时文件与非源码扩展名；
+ * - 按插件 ID 独立防抖（默认 300ms）触发 `onChange(id, filename)`。
+ */
+export function createDevPluginWatcher(
+  mounts: Map<string, DevPluginMount>,
+  onChange: (id: string, filename: string) => void | Promise<void>,
+  options?: DevPluginWatcherOptions,
+): DevPluginWatcher {
+  const debounceMs =
+    typeof options?.debounceMs === 'number' &&
+    Number.isFinite(options.debounceMs) &&
+    options.debounceMs >= 0
+      ? options.debounceMs
+      : 300;
+  const watchers = new Map<string, fs.FSWatcher>();
+  const timers = new Map<string, NodeJS.Timeout>();
+  let closed = false;
+
+  const wantRecursive = process.platform === 'win32' || process.platform === 'darwin';
+
+  for (const [id, mount] of mounts.entries()) {
+    const onFsEvent: fs.WatchListener<string> = (_eventType, rawFilename) => {
+      if (closed) return;
+      const file = normalizeWatchedFilename(rawFilename);
+      if (!file) return;
+      const prevTimer = timers.get(id);
+      if (prevTimer) clearTimeout(prevTimer);
+      const timer = setTimeout(() => {
+        timers.delete(id);
+        if (closed) return;
+        Promise.resolve(onChange(id, file)).catch((err) => {
+          console.warn(
+            '[dev-plugins] 开发插件热重载回调失败:',
+            id,
+            (err as Error)?.message || err,
+          );
+        });
+      }, debounceMs);
+      timer.unref();
+      timers.set(id, timer);
+    };
+
+    let watcher: fs.FSWatcher | null = null;
+    try {
+      watcher = fs.watch(mount.dir, { recursive: wantRecursive }, onFsEvent);
+    } catch {
+      try {
+        watcher = fs.watch(mount.dir, { recursive: false }, onFsEvent);
+      } catch (err) {
+        console.warn(
+          '[dev-plugins] 启动开发插件文件监听失败:',
+          id,
+          (err as Error)?.message || err,
+        );
+      }
+    }
+
+    if (watcher) {
+      watcher.on('error', (err) => {
+        console.warn(
+          '[dev-plugins] 开发插件文件监听异常:',
+          id,
+          (err as Error)?.message || err,
+        );
+      });
+      watchers.set(id, watcher);
+    }
+  }
+
+  return {
+    close() {
+      if (closed) return;
+      closed = true;
+      for (const timer of timers.values()) clearTimeout(timer);
+      timers.clear();
+      for (const watcher of watchers.values()) {
+        try {
+          watcher.close();
+        } catch {}
+      }
+      watchers.clear();
+    },
+    watchedIds() {
+      return Array.from(watchers.keys());
+    },
+  };
 }
