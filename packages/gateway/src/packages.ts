@@ -955,51 +955,16 @@ export async function migrateLegacyOfficialPlugins({
   } catch { /* 没有可读的网页账号时仍迁移 SQLite 账号 */ }
 
   const readInstalled = () => JSON.parse(String(db.prepare("SELECT value FROM config WHERE id='plugins'").get()?.value || '{}'));
-  const readOverrides = () => JSON.parse(String(db.prepare("SELECT value FROM config WHERE id='overrides'").get()?.value || '{}'));
-  const overrides = readOverrides();
-  const missing = (id: string, installed: Record<string, unknown>) =>
-    !Object.hasOwn(installed, id) && !pluginHost.has(id) &&
-    !fs.existsSync(path.join(pluginsRoot, id, 'prism-plugin.json')) &&
-    !fs.existsSync(path.join(home, 'installed-plugins', id));
+  const missing = (id: string, installed: Record<string, unknown>) => {
+    if (Object.hasOwn(installed, id) || pluginHost.has(id)) return false;
+    if (fs.existsSync(path.join(pluginsRoot, id, 'prism-plugin.json'))) return false;
+    const dir = path.join(home, 'installed-plugins', id);
+    // 空目录（测试/占位）不触发网络迁移；已有旧版清单但未登记在 config.plugins 的残留目录（如旧热覆盖）仍走官方签名迁移转正。
+    return !fs.existsSync(dir) || fs.existsSync(path.join(dir, 'prism-plugin.json'));
+  };
   if (!candidates.size) return;
-
-  // 若本地 installed-plugins/<id> 已有完整官方插件包（如旧版热覆盖或历史迁移残留），先本地零网络登记并挂载。
   const installed = readInstalled();
-  for (const id of candidates) {
-    if (Object.hasOwn(installed, id) || pluginHost.has(id)) continue;
-    const existingDir = path.join(home, 'installed-plugins', id);
-    if (!fs.existsSync(path.join(existingDir, 'prism-plugin.json')) || !fs.existsSync(path.join(existingDir, 'package.json'))) continue;
-    try {
-      const inspected = inspectProvider(existingDir);
-      if (inspected.id !== id || inspected.packageName !== '@prismgate/plugin-' + id) continue;
-      const ov = overrides[id];
-      const record = {
-        enabled: true,
-        kind: ov?.kind || 'git',
-        spec: ov?.spec || `https://github.com/prismgate-dev/prismgate-plugin-${id}`,
-        tier: 'official',
-        codePlugin: true,
-        installedDir: existingDir,
-        current: {
-          ...inspected,
-          ...(ov?.commit ? { commit: ov.commit } : {}),
-          codePlugin: true,
-          tier: 'official',
-          verifiedInMarket: true,
-        },
-      };
-      await serialize(async () => {
-        const latest = readInstalled();
-        if (Object.hasOwn(latest, id)) return;
-        latest[id] = record;
-        db.prepare("INSERT OR REPLACE INTO config(id,value) VALUES('plugins',?)").run(JSON.stringify(latest));
-        await pluginHost.registerExternal(record.current, existingDir);
-      });
-    } catch { /* 本地目录不完整或校验失败，忽略 */ }
-  }
-
-  const latestAfterAdopt = readInstalled();
-  const pending = [...candidates].filter((id) => missing(id, latestAfterAdopt));
+  const pending = [...candidates].filter((id) => missing(id, installed));
   if (!pending.length) return;
 
   // 自动执行仅信任签名目录，不使用手动浏览市场时的未签名回退来源。

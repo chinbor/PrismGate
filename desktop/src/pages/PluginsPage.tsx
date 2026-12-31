@@ -424,8 +424,20 @@ export function PluginsPage({
     );
   };
 
-  const visibleOfficial = products.filter(matchesOfficial);
-  const visibleExtensions = installed.filter(matchesExtension);
+  const isOfficialInstalled = (entry: any) =>
+    entry?.tier === 'official' ||
+    entry?.current?.tier === 'official' ||
+    /^@prismgate\/plugin-/.test(String(entry?.current?.packageName || '')) ||
+    /^https:\/\/github\.com\/prismgate-dev\//i.test(String(entry?.spec || entry?.current?.source || ''));
+
+  const officialFromInstalled = installed
+    .filter(isOfficialInstalled)
+    .map((entry: any) => entry.current)
+    .filter((c: any) => c && !products.some((p) => p.id === c.id));
+  const communityInstalled = installed.filter((entry: any) => !isOfficialInstalled(entry));
+
+  const visibleOfficial = [...products, ...officialFromInstalled].filter(matchesOfficial);
+  const visibleExtensions = communityInstalled.filter(matchesExtension);
   const isFiltering = Boolean(qLower || capFilter || filterAttention);
 
   const renderCapabilities = (caps: string[] = []) =>

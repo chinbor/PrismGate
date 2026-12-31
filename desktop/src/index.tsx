@@ -1797,7 +1797,7 @@ function App() {
               </span>
             </button>
           )}
-          <ThemeToggle compact value={resolveTheme(themeMode)} onChange={changeTheme} />
+          <ThemeToggle compact value={themeMode} onChange={changeTheme} />
           <button
             type="button"
             onClick={() => {
@@ -1936,7 +1936,19 @@ function App() {
         </div>
         <footer>
           <span className="fill truncate">
-            {products.length} 官方 · {cat.installed.length} 扩展
+            {(() => {
+              const isOfficialExt = (entry: any) =>
+                entry?.tier === 'official' ||
+                entry?.current?.tier === 'official' ||
+                /^@prismgate\/plugin-/.test(String(entry?.current?.packageName || '')) ||
+                /^https:\/\/github\.com\/prismgate-dev\//i.test(String(entry?.spec || entry?.current?.source || ''));
+              const officialCount =
+                products.length +
+                (cat.installed || []).filter((e: any) => isOfficialExt(e) && !products.some((p) => p.id === e?.current?.id))
+                  .length;
+              const communityCount = (cat.installed || []).filter((e: any) => !isOfficialExt(e)).length;
+              return `${officialCount} 官方 · ${communityCount} 社区`;
+            })()}
             {online && cat.apiPort ? ` · 127.0.0.1:${cat.apiPort}` : ''}
           </span>
           <span className="inline-flex items-center gap-1.5 shrink-0">

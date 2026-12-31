@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Badge, Button, Panel, Select, Spinner, ThemeToggle, type ThemeMode } from '../components.js';
+import { Badge, Button, Panel, Select, Spinner, type ThemeMode } from '../components.js';
 import { formatAppVersion, type AppUpdateInfo } from '../modals/AppUpdateModal.js';
 
 export type RegisteredThemeItem = {
@@ -120,7 +120,7 @@ export type SettingsPageProps = {
 };
 
 const SECTIONS = [
-  { id: 'general', label: '常规与外观', hint: '主题、启动页与刷新间隔' },
+  { id: 'general', label: '常规设置', hint: '启动页、刷新间隔与更新' },
   { id: 'runtime', label: '后台与启动', hint: '托盘、关闭行为与开机自启' },
   { id: 'cache', label: '存储与缓存', hint: '存储空间管理与本地缓存' },
   { id: 'backup', label: '备份与迁移', hint: '安全配置备份与恢复' },
@@ -304,12 +304,8 @@ export function SettingsPage({
         <div className="min-w-0 w-full max-w-[780px] space-y-4">
           {activeSection === 'general' && (
             <Panel className="mb-0 shadow-sm [&>.field-group:last-child]:mb-0">
-              <div className="panel-title mb-1">常规与外观</div>
-              <small className="block mb-4 leading-5">调整界面主题、启动默认页面和网关状态刷新间隔。</small>
-              <div className="field-group">
-                <span className="field-label">界面主题</span>
-                <ThemeToggle value={themeMode} onChange={onChangeTheme} />
-              </div>
+              <div className="panel-title mb-1">常规设置</div>
+              <small className="block mb-4 leading-5">调整启动默认页面和网关状态刷新间隔，界面主题可在顶部栏随时切换。</small>
               {externalThemes.length > 0 && (
                 <div className="field-group">
                   <div className="flex items-center justify-between gap-2 mb-1.5">
