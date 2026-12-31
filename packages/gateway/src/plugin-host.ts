@@ -406,7 +406,7 @@ export class PluginHost {
   private timers = new Map<string, NodeJS.Timeout>();
   private closed = false;
   constructor(private opts: Options) {}
-  private external = new Map<string, { manifest: any; dir: string; override?: boolean }>();
+  private external = new Map<string, { manifest: any; dir: string; override?: boolean; dev?: boolean }>();
   private providers() {
     const map = new Map<string, any>();
     for (const p of products) map.set(p.id, p);
@@ -417,7 +417,22 @@ export class PluginHost {
     return products.some(p => p.id === id) || this.external.has(id);
   }
   registerExternal(manifest: any, dir: string) {
-    const { id } = manifest;
+    const { id } = manifest || {};
+    const isDev = Boolean(manifest?.devMount && manifest?.kind === 'dev');
+    if (isDev) {
+      if (
+        !manifest.codePlugin ||
+        !isCodeManifest(manifest) ||
+        !/^[a-z][a-z0-9-]{1,62}$/.test(id) ||
+        products.some((p) => p.id === id) ||
+        !path.isAbsolute(dir)
+      ) {
+        throw Error('社区插件标识或目录无效');
+      }
+      this.external.set(id, { manifest, dir, dev: true });
+      providerDirs.set(id, dir);
+      return;
+    }
     if (!manifest.codePlugin || !isCodeManifest(manifest) || !/^[a-z][a-z0-9-]{1,62}$/.test(id) ||
         this.has(id) || !this.opts.home || path.resolve(dir) !== path.resolve(this.opts.home, 'installed-plugins', id))
       throw Error('社区插件标识或目录无效');
@@ -433,12 +448,19 @@ export class PluginHost {
       !path.isAbsolute(dir)
     )
       throw Error('热覆盖插件标识或目录无效');
+    const isDev = Boolean(manifest?.devMount && manifest?.kind === 'dev');
     const previous = [...this.processes].filter((t) => t.id === id);
-    this.external.set(id, { manifest: { ...manifest, codePlugin: true }, dir, override: true });
+    this.external.set(id, {
+      manifest: { ...manifest, codePlugin: true },
+      dir,
+      override: true,
+      ...(isDev ? { dev: true } : {}),
+    });
     providerDirs.set(id, dir);
     this.loaded.delete(id);
     for (const t of previous) t.drain();
     await Promise.all(previous.map((t) => t.exited));
+    await this.loading.get(id)?.catch(() => {});
   }
   async unregisterExternal(id: string) {
     if (!this.external.delete(id)) return;
@@ -491,27 +513,37 @@ export class PluginHost {
     const external = this.external.get(id);
     const product = external?.manifest ?? products.find((p) => p.id === id);
     if (this.closed || !product) throw Error('未知或已停用的插件');
-    const root = fs.realpathSync(
-      providerDirs.has(id) ? path.dirname(providerDirs.get(id)!) : this.opts.pluginsRoot,
-    );
-    const dir = fs.realpathSync(path.join(root, id));
-    if (path.dirname(dir) !== root || path.basename(dir) !== id) throw Error('插件路径无效');
+    let dir: string;
+    if (external?.dev) {
+      dir = fs.realpathSync(external.dir);
+      if (!fs.lstatSync(dir).isDirectory()) throw Error('插件路径无效');
+    } else {
+      const root = fs.realpathSync(
+        providerDirs.has(id) ? path.dirname(providerDirs.get(id)!) : this.opts.pluginsRoot,
+      );
+      dir = fs.realpathSync(path.join(root, id));
+      if (path.dirname(dir) !== root || path.basename(dir) !== id) throw Error('插件路径无效');
+      if (external) {
+        if (
+          !external.override &&
+          root !== path.join(fs.realpathSync(this.opts.home!), 'installed-plugins')
+        )
+          throw Error('社区插件目录无效');
+        if (fs.realpathSync(external.dir) !== dir) throw Error('社区插件目录无效');
+      }
+    }
     if (external) {
-      if (
-        !external.override &&
-        root !== path.join(fs.realpathSync(this.opts.home!), 'installed-plugins')
-      )
-        throw Error('社区插件目录无效');
-      if (fs.realpathSync(external.dir) !== dir) throw Error('社区插件目录无效');
       if (Array.isArray(product.fileList) && typeof product.bundleSha256 === 'string') {
         if (!product.fileList.includes(product.entry)) throw Error('社区插件目录无效');
         const files: Record<string, string> = {};
+        const dirPrefix = (process.platform === 'win32' ? dir.toLowerCase() : dir) + path.sep;
         for (const name of product.fileList) {
           if (!safeFile(name)) throw Error('插件文件名无效');
           const file = path.join(dir, name), stat = fs.lstatSync(file);
           if (!stat.isFile() || stat.size > 262144) throw Error('插件文件无效');
           const real = fs.realpathSync(file);
-          if (!real.startsWith(dir + path.sep)) throw Error('插件文件路径越界');
+          const realNorm = process.platform === 'win32' ? real.toLowerCase() : real;
+          if (!realNorm.startsWith(dirPrefix)) throw Error('插件文件路径越界');
           files[name] = fs.readFileSync(real, 'utf8');
         }
         if (bundleDigest(product.fileList, files) !== product.bundleSha256) throw Error('插件文件已变更');

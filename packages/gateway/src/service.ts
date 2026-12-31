@@ -33,6 +33,7 @@ import {
   SOURCE_CONFLICT_REPO_ERROR,
 } from './code-install.js';
 import { createPluginRegistry, isOfficialOverridePackage, resolveCatalogView } from './plugin-registry.js';
+import { loadDevPlugins, readDevPluginDir, type DevPluginMount } from './dev-plugins.js';
 import { fetchMediaPreview, mediaMime } from './media-preview.js';
 
 const home = process.env.PRISMGATE_NEXT_HOME || path.resolve(__dirname, '../.runtime');
@@ -105,6 +106,7 @@ function isPidAlive(pid: unknown): boolean {
 }
 
 const pluginsRoot = path.resolve(__dirname, '../../plugins');
+const workspaceRoot = path.dirname(pluginsRoot);
 const pluginHost = new PluginHost({
   pluginsRoot,
   home,
@@ -159,6 +161,37 @@ async function restorePersistedOverrides() {
       if (fs.lstatSync(dir).isDirectory()) await pluginHost.registerOverride(record.current, dir);
     } catch {
       console.error('官方热覆盖目录不可用', id);
+    }
+  }
+}
+
+const devMounts = new Map<string, DevPluginMount>();
+function devMountRecords(): Record<string, { current: Record<string, any>; enabled: boolean }> {
+  const out: Record<string, { current: Record<string, any>; enabled: boolean }> = {};
+  for (const [id, mount] of devMounts.entries()) {
+    out[id] = { current: mount.item, enabled: true };
+  }
+  return out;
+}
+async function mountDevPlugins() {
+  const loaded = loadDevPlugins({
+    builtinProducts: products,
+    envValue: process.env.PRISMGATE_DEV_PLUGINS,
+    workspaceRoot,
+  });
+  for (const [id, mount] of loaded.entries()) {
+    try {
+      if (mount.isOfficialMatch) {
+        await pluginHost.registerOverride(mount.item, mount.dir);
+      } else {
+        if (pluginHost.has(id)) {
+          await pluginHost.unregisterExternal(id);
+        }
+        pluginHost.registerExternal(mount.item, mount.dir);
+      }
+      devMounts.set(id, mount);
+    } catch (error) {
+      console.warn('[dev-plugins] 挂载开发插件失败:', id, (error as Error)?.message || error);
     }
   }
 }
@@ -294,7 +327,17 @@ function run(action: string, a: any): Promise<any> {
     prereqChanges = result.then(() => {}, () => {});
     return result;
   }
-  if (!['install', 'toggle', 'uninstall', 'rollback', 'restoreBuiltin', 'rollbackToVersion'].includes(action))
+  if (
+    ![
+      'install',
+      'toggle',
+      'uninstall',
+      'rollback',
+      'restoreBuiltin',
+      'rollbackToVersion',
+      'reloadDevPlugin',
+    ].includes(action)
+  )
     return dispatch(action, a);
   const result = changes.then(() => dispatch(action, a));
   changes = result.then(() => {}, () => {});
@@ -363,6 +406,7 @@ async function dispatch(action: string, a: any): Promise<any> {
         ),
         installed,
         overrides,
+        devMounts: devMountRecords(),
       });
       const officialUpdatedAt = read('officialUpdatedAt');
       const communityUpdatedAt = read('communityUpdatedAt');
@@ -393,6 +437,40 @@ async function dispatch(action: string, a: any): Promise<any> {
       }
       await pluginHost.loadAll();
       return { reloaded: pluginHost.list().map((x) => x.id) };
+    }
+    case 'reloadDevPlugin': {
+      const id = typeof a?.id === 'string' ? a.id.trim() : '';
+      const oldMount = devMounts.get(id);
+      if (!oldMount) throw Error('该插件未处于本地开发挂载模式');
+      const fresh = readDevPluginDir(oldMount.dir, products);
+      if (fresh.id !== id) throw Error('本地开发插件标识已变更，请重启服务重新挂载');
+      devMounts.set(id, fresh);
+      if (fresh.isOfficialMatch) {
+        await pluginHost.registerOverride(fresh.item, fresh.dir);
+        clearAccountModelCache(id);
+        await pluginHost.loadOne(id, true);
+      } else {
+        await pluginHost.unregisterExternal(id);
+        pluginHost.registerExternal(fresh.item, fresh.dir);
+        clearAccountModelCache(id);
+        await pluginHost.loadOne(id, true);
+      }
+      return {
+        id,
+        version: fresh.item.version,
+        dir: fresh.dir,
+        reloadedAt: fresh.loadedAt,
+      };
+    }
+    case 'devPluginsStatus': {
+      return Array.from(devMounts.values()).map((mount) => ({
+        id: mount.id,
+        name: String(mount.item.name || mount.id),
+        version: String(mount.item.version || ''),
+        dir: mount.dir,
+        isOfficial: mount.isOfficialMatch,
+        loadedAt: mount.loadedAt,
+      }));
     }
     case 'alias': {
       const validTarget =
@@ -593,7 +671,12 @@ async function dispatch(action: string, a: any): Promise<any> {
     case 'checkTopicUpdates':
       return checkGitHubTopicUpdates(Object.values(installed));
     case 'preview': {
-      const registry = createPluginRegistry({ builtins: products, installed, overrides });
+      const registry = createPluginRegistry({
+        builtins: products,
+        installed,
+        overrides,
+        devMounts: devMountRecords(),
+      });
       const current = (id: string) => registry.resolve(id)?.manifest || null;
       const hinted = a.beforeId ? current(a.beforeId) : null;
       const item = await preview(a, hinted);
@@ -688,7 +771,11 @@ async function dispatch(action: string, a: any): Promise<any> {
       return true;
     }
     case 'restoreBuiltin': {
-      return restoreBuiltin(String(a.id || ''), overrides);
+      const restoreId = String(a?.id || '').trim();
+      if (devMounts.has(restoreId)) {
+        throw Error('该插件正通过本地开发模式挂载，请移除 PRISMGATE_DEV_PLUGINS 配置后管理');
+      }
+      return restoreBuiltin(restoreId, overrides);
     }
     case 'pluginVersions': {
       const id = typeof a?.id === 'string' ? a.id.trim() : '';
@@ -795,6 +882,9 @@ async function dispatch(action: string, a: any): Promise<any> {
     case 'rollbackToVersion': {
       const id = typeof a?.id === 'string' ? a.id.trim() : '';
       if (!id) throw Error('未找到指定插件');
+      if (devMounts.has(id)) {
+        throw Error('该插件正通过本地开发模式挂载，请移除 PRISMGATE_DEV_PLUGINS 配置后管理');
+      }
       const isOfficial = products.some((p) => p.id === id);
       if (isOfficial) {
         await rollbackToVersion(
@@ -830,6 +920,10 @@ async function dispatch(action: string, a: any): Promise<any> {
     case 'toggle':
     case 'uninstall':
     case 'rollback': {
+      const targetId = typeof a?.id === 'string' ? a.id.trim() : '';
+      if (devMounts.has(targetId)) {
+        throw Error('该插件正通过本地开发模式挂载，请移除 PRISMGATE_DEV_PLUGINS 配置后管理');
+      }
       if (!Object.hasOwn(installed, a.id)) throw Error('插件不存在');
       const old = installed[a.id];
       if (old.current.codePlugin && action !== 'rollback') {
@@ -866,7 +960,12 @@ async function dispatch(action: string, a: any): Promise<any> {
       return true;
     }
     case 'checkPrerequisites': {
-      const registry = createPluginRegistry({ builtins: products, installed, overrides });
+      const registry = createPluginRegistry({
+        builtins: products,
+        installed,
+        overrides,
+        devMounts: devMountRecords(),
+      });
       const target = registry.resolve(a.product)?.manifest ?? null;
       const list = Array.isArray(a.prerequisites) ? a.prerequisites : target?.prerequisites || [];
       return probePrerequisites((validatePrerequisites(list) ?? []) as PrerequisiteDecl[], {
@@ -877,7 +976,12 @@ async function dispatch(action: string, a: any): Promise<any> {
       const product = typeof a?.product === 'string' ? a.product.trim() : '';
       const name = typeof a?.name === 'string' ? a.name.trim() : '';
       if (!product || !name) throw Error('缺少插件标识或依赖名称');
-      const registry = createPluginRegistry({ builtins: products, installed, overrides });
+      const registry = createPluginRegistry({
+        builtins: products,
+        installed,
+        overrides,
+        devMounts: devMountRecords(),
+      });
       const target = registry.resolve(product)?.manifest ?? null;
       if (!target) throw Error('找不到该插件');
       const list = (validatePrerequisites(target.prerequisites) ?? []) as PrerequisiteDecl[];
@@ -1131,6 +1235,7 @@ async function dispatch(action: string, a: any): Promise<any> {
 
 async function start() {
   await restorePersistedOverrides();
+  await mountDevPlugins();
   if (process.env.PRISMGATE_DEV === '1') pluginHost.watch();
   const api = routes.createApp();
   apiPort = await api.listen({

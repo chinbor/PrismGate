@@ -61,6 +61,36 @@ npm run plugin:check -- ./demo-web --strict
 
 [插件开发与入驻指南](docs/plugin-development.md)介绍插件类型、协议、权限声明、调试和社区精选 PR 流程。入驻时使用完整 40 位小写 GitHub 提交 SHA 或精确 npm 版本，在 `config/market-submissions.json` 添加记录，生成并一并提交 `config/plugin-market.json`；在插件说明与权限声明中如实说明计费、网络、外部 CLI 和地区限制。
 
+## 独立插件仓库本地开发与热挂载调试（方案 A）
+
+- **唯一开发真相源**：8 个官方插件维护在独立仓库 `prismgate-dev/prismgate-plugin-*`，个人/社区插件维护在各自仓库（公开仓库添加 `topic:prismgate-plugin` 自动发现）。主仓 `PrismGate/plugins/` 仅作为主程序发版时的**随包离线基线**，日常开发不要直接修改主仓 `plugins/`。
+- **方式一：环境变量 `PRISMGATE_DEV_PLUGINS`**（可填多个目录，也可直接填包含多个插件仓库的父目录）：
+
+```powershell
+# Windows PowerShell
+$env:PRISMGATE_DEV_PLUGINS = "D:\path\to\prismgate-plugin-muse;D:\path\to\prismgate-plugin-autodl"
+npm run dev --prefix desktop
+```
+
+```bash
+# macOS / Linux
+export PRISMGATE_DEV_PLUGINS="/path/to/prismgate-plugin-muse:/path/to/prismgate-plugin-autodl"
+npm run dev --prefix desktop
+```
+
+- **方式二：根目录 `.prismgate-dev.json`**（已加入 `.gitignore`，不入库）：
+
+```json
+{
+  "plugins": [
+    "../prismgate-plugin-muse",
+    "../prismgate-plugin-autodl"
+  ]
+}
+```
+
+- **完整开发闭环**：在独立插件仓库改代码 → PrismGate 插件详情页点击 **`重载代码`** 零打包即时真机验证 → `npm run plugin:check -- <插件目录>` 静态核验 → 独立仓库提交推送与发版 → 发版前运行 `node scripts/sync-official-plugins.mjs` 或在 GitHub Actions 手动触发 **`Sync Official Plugins`** 工作流同步随包离线基线（自动提 PR，不直推 `main`）。
+
 ## 安全与提交规范
 
 - 禁止提交真实 API Key、Cookie、Token、密码、邮箱、数据库或本地运行数据；日志、测试夹具、截图与提交记录也必须脱敏。使用假凭据和虚构示例。

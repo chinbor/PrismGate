@@ -334,6 +334,7 @@ export function PluginsPage({
       x.family || '',
       x.summary || '',
       x.usage?.summary || '',
+      x.devMount ? '本地开发 dev' : '',
       x.officialOverride ? '已更新 官方更新' : '',
       ...(x.capabilities || []).map(tr),
     ].join(' ');
@@ -355,6 +356,7 @@ export function PluginsPage({
       c.version || '',
       c.packageName || '',
       c.summary || '',
+      c.devMount ? '本地开发 dev' : '',
       extensionSourceLabel(c),
       ...(c.capabilities || []).map(tr),
     ].join(' ');
@@ -493,19 +495,28 @@ export function PluginsPage({
                       {x.version && (
                         <span className="text-[11px] font-mono text-muted shrink-0">v{x.version}</span>
                       )}
-                      {x.officialOverride && (
+                      {x.devMount ? (
                         <span
-                          className="shrink-0"
-                          title={
-                            x.builtinVersion
-                              ? `已更新至 v${x.version}（随包基线 v${x.builtinVersion}）`
-                              : `已更新至 v${x.version}`
-                          }
+                          className="inline-flex items-center h-5 px-1.5 rounded border border-accent/40 bg-accent/10 text-[10.5px] font-medium text-accent leading-none shrink-0"
+                          title={x.devDir ? `本地开发热挂载：${x.devDir}` : '本地开发热挂载'}
                         >
-                          <Tag accent className="h-5 px-1.5 text-[10.5px] leading-none">
-                            已更新
-                          </Tag>
+                          本地开发
                         </span>
+                      ) : (
+                        x.officialOverride && (
+                          <span
+                            className="shrink-0"
+                            title={
+                              x.builtinVersion
+                                ? `已更新至 v${x.version}（随包基线 v${x.builtinVersion}）`
+                                : `已更新至 v${x.version}`
+                            }
+                          >
+                            <Tag accent className="h-5 px-1.5 text-[10.5px] leading-none">
+                              已更新
+                            </Tag>
+                          </span>
+                        )
                       )}
                       {usageCount > 0 && (
                         <span className="hidden md:inline-flex items-center gap-1 text-[11px] text-muted shrink-0 tabular-nums">
@@ -589,6 +600,14 @@ export function PluginsPage({
                           <span className="text-[11px] font-mono text-muted shrink-0">· {c.version}</span>
                         )}
                       </span>
+                      {c.devMount && (
+                        <span
+                          className="inline-flex items-center h-5 px-1.5 rounded border border-accent/40 bg-accent/10 text-[10.5px] font-medium text-accent leading-none shrink-0"
+                          title={c.devDir ? `本地开发热挂载：${c.devDir}` : '本地开发热挂载'}
+                        >
+                          本地开发
+                        </span>
+                      )}
                       <Tag className="h-5 px-1.5 text-[10.5px] leading-none shrink-0">{sourceLabel}</Tag>
                     </div>
                     {summary && (

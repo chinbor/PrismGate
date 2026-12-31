@@ -26,6 +26,8 @@ __pycache__/
 /v1-tasks.db-shm
 /test-results/
 /settings.json
+# 本机插件开发热挂载配置（仅本地调试使用，不入库）
+.prismgate-dev.json
 *.log
 
 # 内置插件 plugins/*/runtime/ 下的运行态数据、凭证、日志、虚拟环境与编译产物（仅提交纯净源码）
