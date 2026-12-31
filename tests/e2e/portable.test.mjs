@@ -28,7 +28,7 @@ const app = await _electron.launch({
 let pid;
 try {
   const page = await app.firstWindow({ timeout: 25000 });
-  await page.getByText('Flow', { exact: true }).first().waitFor({ timeout: 15000 });
+  await page.getByText('网关在线', { exact: true }).first().waitFor({ timeout: 15000 });
   assert(await app.evaluate(({ app }) => app.isPackaged));
   const runtime = JSON.parse(readFileSync(join(root, 'data/desktop/service/runtime.json'), 'utf8'));
   pid = runtime.pid;
@@ -43,8 +43,9 @@ try {
     return result.data;
   };
   const catalog = await rpc('catalog');
-  assert.equal(catalog.products.length, 8);
-  assert.equal((await rpc('status')).length, 8);
+  assert.equal(catalog.products.length, 0);
+  assert.equal(catalog.corePlugins.length, 9);
+  assert.ok(Array.isArray(await rpc('status')));
   assert.deepEqual(await rpc('tasks'), []);
   assert(catalog.apiPort);
   const url = 'http://127.0.0.1:' + catalog.apiPort + '/v1/models';
@@ -56,7 +57,7 @@ try {
   assert(Array.isArray((await models.json()).data));
   await rpc('revoke', { id: (await rpc('keys'))[0].id });
   assert.equal((await fetch(url, { headers })).status, 401);
-  console.log('便携版窗口、独立执行器、八项产品、模型列表和密钥撤销通过');
+  console.log('便携版窗口、独立执行器、九项内置插件、零预装校验、模型列表和密钥撤销通过');
 } finally {
   await app
     .evaluate(({ app }) => {
