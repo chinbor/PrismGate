@@ -2813,7 +2813,7 @@ function App() {
               <span
                 className={
                   'h-1.5 w-1.5 rounded-full ' +
-                  (appUpdate.status === 'ready'
+                  (appUpdate.status === 'ready' && appUpdate.verified
                     ? 'bg-emerald-400'
                     : appUpdate.status === 'downloading' || appUpdate.status === 'verifying'
                       ? 'bg-amber-400 animate-pulse'
@@ -2825,7 +2825,7 @@ function App() {
                   ? `更新中 ${appUpdate.percent}%`
                   : appUpdate.status === 'verifying'
                     ? '校验中…'
-                    : appUpdate.status === 'ready'
+                    : appUpdate.status === 'ready' && appUpdate.verified
                       ? '就绪 · 点击重启'
                       : `新版本 v${appUpdate.latestVersion}`}
               </span>

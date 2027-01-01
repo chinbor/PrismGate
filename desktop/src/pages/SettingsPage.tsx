@@ -432,7 +432,7 @@ export function SettingsPage({
           {activeSection === 'general' && (onCheckAppUpdate || appUpdate) && (() => {
             const isChecking = Boolean(appUpdateChecking) || appUpdate?.status === 'checking';
             const isDownloading = appUpdate?.status === 'downloading' || appUpdate?.status === 'verifying';
-            const isReady = appUpdate?.status === 'ready';
+            const isReady = appUpdate?.status === 'ready' && appUpdate?.verified !== false;
             const hasUpdate = Boolean(appUpdate?.hasUpdate);
             const badgeTone: 'success' | 'warn' | 'danger' | 'neutral' =
               appUpdate?.status === 'error'
@@ -460,7 +460,7 @@ export function SettingsPage({
                           : isChecking
                             ? '检查中'
                             : '未检查';
-            const currentVer = formatAppVersion(appUpdate?.currentVersion) || 'v0.1.0';
+            const currentVer = formatAppVersion(appUpdate?.currentVersion) || '—';
             const latestVer = formatAppVersion(appUpdate?.latestVersion);
             return (
               <Panel className="mb-0 shadow-sm">

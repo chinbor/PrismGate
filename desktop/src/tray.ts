@@ -84,6 +84,14 @@ export function installTray(
             },
             { type: 'separator' },
             { label: '退出桌面端（保留网关）', click: () => app.quit() },
+            {
+              label: '完全退出（停止网关）',
+              click: () => {
+                void call('shutdown')
+                  .catch(() => {})
+                  .finally(() => app.quit());
+              },
+            },
           ]),
         );
       });

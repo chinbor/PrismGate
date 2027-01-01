@@ -7,7 +7,7 @@
  * 4. 独立 Node 后台开启 PRISMGATE_DEV=1 自动监听 plugins/<id>/index.mjs 热重载插件。
  */
 import * as esbuild from 'esbuild';
-import { copyFileSync, mkdirSync } from 'node:fs';
+import { copyFileSync, mkdirSync, readFileSync } from 'node:fs';
 import { spawn } from 'node:child_process';
 import path from 'node:path';
 import { createRequire } from 'node:module';
@@ -34,6 +34,7 @@ function spawnChild(tag, cmd, args, extraEnv = {}) {
   return p;
 }
 
+const appVersion = JSON.parse(readFileSync(path.join(cwd, 'package.json'), 'utf8')).version;
 const common = {
   bundle: true,
   nodePaths: [path.join(cwd, 'node_modules')],
@@ -41,6 +42,7 @@ const common = {
   format: 'cjs',
   target: 'node24',
   sourcemap: true,
+  define: { __PRISMGATE_APP_VERSION__: JSON.stringify(appVersion) },
 };
 
 const contexts = await Promise.all([

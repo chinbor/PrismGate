@@ -12,6 +12,8 @@ export type AppUpdateInfo = {
   assetName: string;
   assetSize: number;
   canAutoApply: boolean;
+  checksumAvailable?: boolean;
+  verified?: boolean;
   status:
     | 'idle'
     | 'checking'
@@ -82,7 +84,9 @@ function statusBadge(update: AppUpdateInfo): { tone: 'success' | 'warn' | 'dange
     case 'verifying':
       return { tone: 'warn', label: 'SHA-256 校验中' };
     case 'ready':
-      return { tone: 'success', label: '校验通过 · 就绪' };
+      return update.verified
+        ? { tone: 'success', label: '校验通过 · 就绪' }
+        : { tone: 'warn', label: '已下载 · 未校验' };
     case 'applying':
       return { tone: 'warn', label: '正在应用更新' };
     case 'error':
@@ -126,7 +130,7 @@ export function AppUpdateModal({
   const percent = Math.max(0, Math.min(100, Number(update.percent) || 0));
   const currentVersionLabel = formatAppVersion(update.currentVersion) || '—';
   const latestVersionLabel = formatAppVersion(update.latestVersion);
-  const canDownload = Boolean(update.hasUpdate && update.assetName);
+  const canDownload = Boolean(update.hasUpdate && update.assetName && update.checksumAvailable !== false);
 
   return (
     <Modal
@@ -197,7 +201,9 @@ export function AppUpdateModal({
                     ? '正在比对 SHA-256 校验值…'
                     : update.status === 'applying'
                       ? '正在退出当前应用并替换程序文件…'
-                      : 'SHA-256 校验通过，安装包已就绪'}
+                      : update.verified
+                        ? 'SHA-256 校验通过，安装包已就绪'
+                        : '安装包已下载，但尚未通过 SHA-256 校验'}
               </span>
               <span className="font-mono text-soft">
                 {percent}%
@@ -254,7 +260,13 @@ export function AppUpdateModal({
 
         {update.hasUpdate && !update.assetName && update.status !== 'error' && (
           <Notice>
-            当前 Release 未附带 Windows 安装包，请点击「在 GitHub 查看」手动下载或等待新版本资产发布。
+            当前 Release 未附带 Windows 桌面安装包，请点击「在 GitHub 查看」手动下载或等待新版本资产发布。
+          </Notice>
+        )}
+
+        {update.hasUpdate && update.assetName && update.checksumAvailable === false && update.status !== 'error' && (
+          <Notice>
+            当前 Release 缺少 SHA256SUMS.txt，已禁止自动下载和应用。请前往 GitHub Release 核对后再手动更新。
           </Notice>
         )}
 
@@ -280,7 +292,7 @@ export function AppUpdateModal({
             >
               取消
             </Button>
-            {update.status === 'ready' ? (
+            {update.status === 'ready' && update.verified ? (
               <Button size="sm" variant="primary" onClick={onApply}>
                 {update.canAutoApply ? '立即重启并更新' : '打开更新包目录'}
               </Button>

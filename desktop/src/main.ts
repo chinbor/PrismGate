@@ -83,7 +83,72 @@ function getCurrentDesktopVersion(): string {
   const fromEnv = process.env.PRISMGATE_APP_VERSION?.trim();
   if (fromEnv) return getAppVersion({ currentVersion: fromEnv });
   const electronVer = typeof app.getVersion === 'function' ? app.getVersion() : '';
-  return getAppVersion({ currentVersion: electronVer, baseDir: portableRoot });
+  if (electronVer) {
+    try {
+      return getAppVersion({ currentVersion: electronVer });
+    } catch {}
+  }
+  return getAppVersion({ baseDir: portableRoot });
+}
+
+function readRuntimeInfo(): { port: number; token: string; pid: number } {
+  const parsed = JSON.parse(fs.readFileSync(path.join(home, 'runtime.json'), 'utf8'));
+  return {
+    port: Number(parsed?.port),
+    token: String(parsed?.token || ''),
+    pid: Number(parsed?.pid),
+  };
+}
+
+function isPidAlive(pid: number): boolean {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error: any) {
+    return error?.code === 'EPERM';
+  }
+}
+
+function readPingPayload(data: unknown): { ok: boolean; version: string; pid: number } {
+  if (data === 'prismgate-service-ipc-v4') return { ok: true, version: '', pid: 0 };
+  if (data && typeof data === 'object') {
+    const payload = data as { protocol?: unknown; version?: unknown; pid?: unknown };
+    if (payload.protocol === 'prismgate-service-ipc-v4') {
+      return {
+        ok: true,
+        version: typeof payload.version === 'string' ? payload.version.trim() : '',
+        pid: Number.isInteger(payload.pid) ? Number(payload.pid) : 0,
+      };
+    }
+  }
+  return { ok: false, version: '', pid: 0 };
+}
+
+async function waitForPidExit(pid: number, timeoutMs: number): Promise<boolean> {
+  const deadline = Date.now() + timeoutMs;
+  while (isPidAlive(pid) && Date.now() < deadline) await sleep(200);
+  return !isPidAlive(pid);
+}
+
+async function stopBackendService(): Promise<number> {
+  let pid = 0;
+  try {
+    pid = readRuntimeInfo().pid;
+  } catch {}
+  try {
+    await call('shutdown');
+  } catch {}
+  if (pid > 0) {
+    const exited = await waitForPidExit(pid, 15000);
+    if (!exited) {
+      try {
+        process.kill(pid);
+      } catch {}
+      await waitForPidExit(pid, 5000);
+    }
+  }
+  return pid;
 }
 
 type DesktopAppUpdateState = {
@@ -98,6 +163,8 @@ type DesktopAppUpdateState = {
   assetUrl: string;
   assetSize: number;
   sha256SumsUrl: string;
+  checksumAvailable: boolean;
+  verified: boolean;
   canAutoApply: boolean;
   status: AppUpdateStatus;
   percent: number;
@@ -121,6 +188,8 @@ const appUpdateState: DesktopAppUpdateState = {
   assetUrl: '',
   assetSize: 0,
   sha256SumsUrl: '',
+  checksumAvailable: false,
+  verified: false,
   canAutoApply: isPortablePackaged(),
   status: 'idle',
   percent: 0,
@@ -145,6 +214,8 @@ function getPublicAppUpdateState() {
     publishedAt: appUpdateState.publishedAt,
     assetName: appUpdateState.assetName,
     assetSize: appUpdateState.assetSize,
+    checksumAvailable: appUpdateState.checksumAvailable,
+    verified: appUpdateState.verified,
     canAutoApply: appUpdateState.canAutoApply,
     status: appUpdateState.status,
     percent: appUpdateState.percent,
@@ -201,6 +272,9 @@ async function handleAppUpdateCheck(args?: { force?: boolean }) {
     appUpdateState.assetUrl = res.assetUrl;
     appUpdateState.assetSize = res.assetSize;
     appUpdateState.sha256SumsUrl = res.sha256SumsUrl;
+    appUpdateState.checksumAvailable = Boolean(res.checksumAvailable && res.sha256SumsUrl);
+    appUpdateState.canAutoApply =
+      isPortablePackaged() && Boolean(res.assetName) && appUpdateState.checksumAvailable;
     appUpdateState.checkedAt = Date.now();
     appUpdateState.error = '';
 
@@ -210,9 +284,10 @@ async function handleAppUpdateCheck(args?: { force?: boolean }) {
       appUpdateState.totalBytes = res.assetSize;
       appUpdateState.downloadPath = '';
       appUpdateState.downloadedSha256 = '';
+      appUpdateState.verified = false;
       appUpdateState.status = res.hasUpdate ? 'available' : 'up-to-date';
     } else {
-      appUpdateState.status = res.hasUpdate ? 'ready' : 'up-to-date';
+      appUpdateState.status = res.hasUpdate && appUpdateState.verified ? 'ready' : res.hasUpdate ? 'available' : 'up-to-date';
     }
     return { data: getPublicAppUpdateState() };
   } catch (err) {
@@ -229,6 +304,9 @@ function handleAppUpdateDownload() {
   if (!appUpdateState.hasUpdate || !appUpdateState.assetUrl || !appUpdateState.assetName) {
     return { error: '当前没有可下载的更新包' };
   }
+  if (!appUpdateState.sha256SumsUrl) {
+    return { error: '缺少 SHA256SUMS.txt，已禁止自动应用更新' };
+  }
 
   appUpdateState.status = 'downloading';
   appUpdateState.percent = 0;
@@ -236,6 +314,7 @@ function handleAppUpdateDownload() {
   appUpdateState.totalBytes = appUpdateState.assetSize;
   appUpdateState.downloadPath = '';
   appUpdateState.downloadedSha256 = '';
+  appUpdateState.verified = false;
   appUpdateState.error = '';
 
   const updatesDir = path.join(app.getPath('userData'), 'updates');
@@ -254,18 +333,23 @@ function handleAppUpdateDownload() {
     },
   })
     .then((result) => {
+      if (!result.verified) {
+        throw new Error('更新包未通过 SHA-256 校验，已禁止自动应用');
+      }
       appUpdateState.status = 'ready';
       appUpdateState.percent = 100;
       appUpdateState.downloadedBytes = result.bytes;
       appUpdateState.totalBytes = result.bytes;
       appUpdateState.downloadPath = result.filePath;
       appUpdateState.downloadedSha256 = result.sha256;
+      appUpdateState.verified = true;
       appUpdateState.error = '';
     })
     .catch((err) => {
       appUpdateState.status = 'error';
       appUpdateState.downloadPath = '';
       appUpdateState.downloadedSha256 = '';
+      appUpdateState.verified = false;
       appUpdateState.error = err instanceof Error ? err.message : '更新包下载失败';
     })
     .finally(() => {
@@ -291,19 +375,26 @@ async function handleAppUpdateApply() {
     };
   }
 
-  if (!appUpdateState.downloadedSha256) {
-    return { error: '缺少更新包 SHA-256 校验记录，请重新下载' };
+  if (!appUpdateState.verified || !appUpdateState.downloadedSha256 || !appUpdateState.sha256SumsUrl) {
+    return { error: '缺少有效的 SHA-256 校验记录，已禁止自动应用更新' };
   }
   const actualSha = await computeFileSha256(appUpdateState.downloadPath);
   if (actualSha !== appUpdateState.downloadedSha256.toLowerCase()) {
     return { error: '更新包 SHA-256 校验不匹配，已中止更新，请重新下载' };
   }
 
+  const backendPid = await stopBackendService();
+  if (backendPid > 0 && isPidAlive(backendPid)) {
+    return { error: '后台服务未能退出，已中止更新' };
+  }
+
   const scriptText = buildWindowsApplyScript({
     pid: process.pid,
+    backendPid: backendPid || undefined,
     zipPath: appUpdateState.downloadPath,
     installDir: portableRoot,
     exePath: portableExePath,
+    logPath: path.join(portableRoot, 'data', 'apply-update.log'),
   });
   const scriptPath = path.join(path.dirname(appUpdateState.downloadPath), 'apply-update.ps1');
   fs.writeFileSync(scriptPath, '\uFEFF' + scriptText, 'utf8');
@@ -423,14 +514,24 @@ async function call(action: string, args: unknown = {}) {
     headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
     body: JSON.stringify({ action, args }),
     redirect: 'error',
-    signal: AbortSignal.timeout(action === 'ping' ? 1500 : 180000),
+    signal: AbortSignal.timeout(action === 'ping' ? 1500 : action === 'shutdown' ? 20000 : 180000),
   });
   return (await r.json()) as any;
 }
-async function ready() {
+async function pingBackend(): Promise<{ ok: boolean; version: string; pid: number }> {
   try {
-    if ((await call('ping')).data === 'prismgate-service-ipc-v4') return;
-  } catch {}
+    return readPingPayload((await call('ping')).data);
+  } catch {
+    return { ok: false, version: '', pid: 0 };
+  }
+}
+
+async function ready() {
+  const expectedVersion = getCurrentDesktopVersion();
+  const existing = await pingBackend();
+  if (existing.ok && existing.version === expectedVersion) return;
+  if (existing.ok) await stopBackendService();
+
   const child = spawn(
     app.isPackaged ? path.join(portableRoot, 'runtime/node.exe') : process.env.npm_node_execpath || 'node',
     [path.join(__dirname, 'service.cjs')],
@@ -443,6 +544,7 @@ async function ready() {
         NODE_ENV: app.isPackaged ? 'production' : process.env.NODE_ENV,
         PRISMGATE_NEXT_HOME: home,
         PRISMGATE_USER_DATA_DIR: app.getPath('userData'),
+        PRISMGATE_APP_VERSION: expectedVersion,
       },
     },
   );
@@ -450,9 +552,8 @@ async function ready() {
   child.unref();
   for (let i = 0; i < 80; i++) {
     await sleep(125);
-    try {
-      if ((await call('ping')).data === 'prismgate-service-ipc-v4') return;
-    } catch {}
+    const ping = await pingBackend();
+    if (ping.ok && ping.version === expectedVersion) return;
   }
   throw Error('未能连接独立后台');
 }

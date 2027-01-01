@@ -42,7 +42,13 @@ try {
     assert(!result.error, action + ' 未成功');
     return result.data;
   };
+  const packagedVersion = JSON.parse(readFileSync(join(root, 'resources/app/package.json'), 'utf8')).version;
   const catalog = await rpc('catalog');
+  assert.equal(catalog.hostVersion, packagedVersion);
+  assert.notEqual(packagedVersion, '0.1.0');
+  const ping = await rpc('ping');
+  assert.equal(ping.protocol, 'prismgate-service-ipc-v4');
+  assert.equal(ping.version, packagedVersion);
   assert.equal(catalog.products.length, 0);
   assert.equal(catalog.corePlugins.length, 9);
   assert.ok(Array.isArray(await rpc('status')));
@@ -65,5 +71,9 @@ try {
     })
     .catch(() => {});
   await wait(500);
-  if (pid) process.kill(pid);
+  if (pid) {
+    try {
+      process.kill(pid);
+    } catch {}
+  }
 }
