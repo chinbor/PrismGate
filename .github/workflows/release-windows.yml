@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "自定义版本号（如 v1.0.0-rc1，留空自动使用日期+短SHA）"
+        description: "自定义版本号（如 v3.0.0-beta.1，留空则使用 desktop/package.json）"
         required: false
         default: ""
 
@@ -28,18 +28,33 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: "24"
+      - name: 解析 SemVer 并校验 tag 与 package.json 一致
+        shell: pwsh
+        env:
+          REQUESTED_VERSION: ${{ inputs.version }}
+        run: |
+          $versions = node -e "const fs=require('fs'); const read=p=>JSON.parse(fs.readFileSync(p,'utf8')); const lock=read('desktop/package-lock.json'); const rows=[['package.json',read('package.json').version],['desktop/package.json',read('desktop/package.json').version],['packages/gateway/package.json',read('packages/gateway/package.json').version],['desktop/package-lock.json',lock.version],['desktop/package-lock.json packages root', lock.packages[''].version]]; for (const [name,value] of rows) { if (!/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(String(value||''))) { console.error(name+' 不是有效 SemVer: '+value); process.exit(1);} } const desktop=rows[1][1]; for (const [name,value] of rows) { if (value!==desktop) { console.error(name+' 版本 '+value+' 与 desktop/package.json '+desktop+' 不一致'); process.exit(1);} } process.stdout.write(desktop);"
+          if ($LASTEXITCODE) { throw '版本字段校验失败' }
+          $desktopVersion = "$versions".Trim()
+          $raw = if ($env:REQUESTED_VERSION) { $env:REQUESTED_VERSION } elseif ($env:GITHUB_REF_TYPE -eq 'tag') { $env:GITHUB_REF_NAME } else { $desktopVersion }
+          $semver = $raw -replace '^v', ''
+          if ($semver -notmatch '^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$') { throw "无法解析 SemVer: $raw" }
+          if ($semver -ne $desktopVersion) { throw "发布版本 $semver 与 package.json $desktopVersion 不一致" }
+          $tag = "v$semver"
+          $zipName = "PrismGate-Desktop-$tag-windows-amd64.zip"
+          $isPrerelease = $semver.Contains('-')
+          "APP_VERSION=$semver" >> $env:GITHUB_ENV
+          "RELEASE_TAG=$tag" >> $env:GITHUB_ENV
+          "ZIP_NAME=$zipName" >> $env:GITHUB_ENV
+          "IS_PRERELEASE=$isPrerelease" >> $env:GITHUB_ENV
       - run: npm ci --prefix desktop
       - run: node desktop/node_modules/electron/install.js
       - run: npm test
       - run: npm run package:win
       - name: 打包并验证解压后的成品
         shell: pwsh
-        env:
-          REQUESTED_VERSION: ${{ inputs.version }}
         run: |
-          $version = if ($env:REQUESTED_VERSION) { $env:REQUESTED_VERSION } elseif ($env:GITHUB_REF_TYPE -eq "tag") { $env:GITHUB_REF_NAME } else { $env:GITHUB_SHA.Substring(0,8) }
-          if ($version -notmatch '^[A-Za-z0-9._-]+$') { throw 'Invalid version' }
-          $zipName = "PrismGate-$version-windows-amd64.zip"
+          $zipName = $env:ZIP_NAME
           tar.exe -a -cf $zipName -C release/PrismGate .
           if ($LASTEXITCODE) { throw 'Archive failed' }
           $preview = Join-Path $env:RUNNER_TEMP "PrismGate 首次启动"
@@ -48,13 +63,11 @@ jobs:
           if ($LASTEXITCODE) { throw 'Windows archive validation failed' }
           $hash = (Get-FileHash $zipName -Algorithm SHA256).Hash.ToLower()
           "$hash  $zipName" | Out-File -Encoding ascii "SHA256SUMS.txt"
-          "ZIP_NAME=$zipName" >> $env:GITHUB_ENV
-          "RELEASE_VERSION=$version" >> $env:GITHUB_ENV
 
       - name: Upload Windows Release Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: PrismGate-${{ env.RELEASE_VERSION }}-windows-amd64
+          name: PrismGate-Desktop-${{ env.RELEASE_TAG }}-windows-amd64
           path: |
             ${{ env.ZIP_NAME }}
             SHA256SUMS.txt
@@ -65,7 +78,9 @@ jobs:
         run: |
           $tag = $env:GITHUB_REF_NAME
           $ver = $tag -replace '^v', ''
-          $prevTag = (git tag --sort=-v:refname | Where-Object { $_ -ne $tag -and $_ -match '^v' } | Select-Object -First 1)
+          $prevTag = ''
+          $described = git describe --tags --abbrev=0 --match 'v[0-9]*' HEAD^ 2>$null
+          if ($LASTEXITCODE -eq 0 -and $described) { $prevTag = "$described".Trim() }
           $body = ''
           if (Test-Path -LiteralPath 'CHANGELOG.md') {
             $raw = Get-Content -LiteralPath 'CHANGELOG.md' -Raw -Encoding utf8
@@ -96,6 +111,8 @@ jobs:
         with:
           generate_release_notes: false
           body_path: release-notes.md
+          prerelease: ${{ env.IS_PRERELEASE == 'True' }}
+          make_latest: ${{ env.IS_PRERELEASE != 'True' }}
           files: |
             ${{ env.ZIP_NAME }}
             SHA256SUMS.txt

@@ -16,6 +16,9 @@ const dest = resolve(process.argv[2]);
 if (existsSync(dest) && readdirSync(dest).length) throw Error('需要空的暂存目录');
 const desktop = import.meta.dirname;
 const electron = join(desktop, 'node_modules/electron/dist');
+const appVersion = JSON.parse(readFileSync(join(desktop, 'package.json'), 'utf8')).version;
+if (typeof appVersion !== 'string' || !/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(appVersion.trim()))
+  throw Error('desktop/package.json 缺少有效的 SemVer 版本号');
 for (const name of ['resources/app', 'runtime', 'desktop/dist', 'plugins']) {
   mkdirSync(join(dest, name), { recursive: true });
 }
@@ -30,7 +33,7 @@ writeFileSync(
   join(dest, 'resources/app/package.json'),
   JSON.stringify({
     name: 'prismgate-desktop',
-    version: '0.1.0',
+    version: appVersion.trim(),
     main: 'index.cjs',
   }),
 );

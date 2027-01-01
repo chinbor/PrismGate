@@ -5,10 +5,16 @@ import {
   computeFileSha256,
   downloadAppUpdate,
   getAppVersion,
+  listMcpClientsUsingRuntimeNode,
 } from '../../packages/gateway/src/app-updater.js';
 import { codeFiles, staticFiles } from '../../packages/gateway/src/code-bundle.js';
 import { webProfiles } from './profiles.js';
 import { installTray } from './tray.js';
+import {
+  isPidAlive,
+  pingRuntime as pingRuntimeAt,
+  stopVerifiedBackend,
+} from './backend-control.js';
 import { app, BrowserWindow, clipboard, dialog, ipcMain, session, shell } from 'electron';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -83,7 +89,45 @@ function getCurrentDesktopVersion(): string {
   const fromEnv = process.env.PRISMGATE_APP_VERSION?.trim();
   if (fromEnv) return getAppVersion({ currentVersion: fromEnv });
   const electronVer = typeof app.getVersion === 'function' ? app.getVersion() : '';
-  return getAppVersion({ currentVersion: electronVer, baseDir: portableRoot });
+  if (electronVer) {
+    try {
+      return getAppVersion({ currentVersion: electronVer });
+    } catch {}
+  }
+  return getAppVersion({ baseDir: portableRoot });
+}
+
+async function pingRuntime(): Promise<{ ok: boolean; version: string; pid: number }> {
+  return pingRuntimeAt(home);
+}
+
+async function stopBackendService(opts?: { ifIdle?: boolean }): Promise<{ pid: number; busy: number }> {
+  return stopVerifiedBackend(home, opts);
+}
+
+function updateResultPath(): string {
+  return path.join(portableRoot, 'data', 'apply-update-result.json');
+}
+
+function consumeUpdateResult() {
+  const candidates = [
+    updateResultPath(),
+    path.join(app.getPath('userData'), 'updates', 'apply-update-result.json'),
+  ];
+  for (const file of candidates) {
+    try {
+      if (!fs.existsSync(file)) continue;
+      const parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
+      fs.unlinkSync(file);
+      if (parsed?.ok === false) {
+        appUpdateState.lastApplyError = typeof parsed.message === 'string' ? parsed.message : '上次更新失败';
+        appUpdateState.lastApplyLogPath = typeof parsed.logPath === 'string' ? parsed.logPath : '';
+        appUpdateState.error = appUpdateState.lastApplyError;
+        appUpdateState.status = 'error';
+      }
+      return;
+    } catch {}
+  }
 }
 
 type DesktopAppUpdateState = {
@@ -98,6 +142,8 @@ type DesktopAppUpdateState = {
   assetUrl: string;
   assetSize: number;
   sha256SumsUrl: string;
+  checksumAvailable: boolean;
+  verified: boolean;
   canAutoApply: boolean;
   status: AppUpdateStatus;
   percent: number;
@@ -107,6 +153,8 @@ type DesktopAppUpdateState = {
   downloadedSha256: string;
   checkedAt: number;
   error: string;
+  lastApplyError: string;
+  lastApplyLogPath: string;
 };
 
 const appUpdateState: DesktopAppUpdateState = {
@@ -121,6 +169,8 @@ const appUpdateState: DesktopAppUpdateState = {
   assetUrl: '',
   assetSize: 0,
   sha256SumsUrl: '',
+  checksumAvailable: false,
+  verified: false,
   canAutoApply: isPortablePackaged(),
   status: 'idle',
   percent: 0,
@@ -130,6 +180,8 @@ const appUpdateState: DesktopAppUpdateState = {
   downloadedSha256: '',
   checkedAt: 0,
   error: '',
+  lastApplyError: '',
+  lastApplyLogPath: '',
 };
 
 let appUpdateDownloadPromise: Promise<void> | null = null;
@@ -145,6 +197,8 @@ function getPublicAppUpdateState() {
     publishedAt: appUpdateState.publishedAt,
     assetName: appUpdateState.assetName,
     assetSize: appUpdateState.assetSize,
+    checksumAvailable: appUpdateState.checksumAvailable,
+    verified: appUpdateState.verified,
     canAutoApply: appUpdateState.canAutoApply,
     status: appUpdateState.status,
     percent: appUpdateState.percent,
@@ -152,6 +206,8 @@ function getPublicAppUpdateState() {
     totalBytes: appUpdateState.totalBytes,
     downloadPath: appUpdateState.downloadPath,
     error: appUpdateState.error,
+    lastApplyError: appUpdateState.lastApplyError,
+    lastApplyLogPath: appUpdateState.lastApplyLogPath,
   };
 }
 
@@ -201,6 +257,9 @@ async function handleAppUpdateCheck(args?: { force?: boolean }) {
     appUpdateState.assetUrl = res.assetUrl;
     appUpdateState.assetSize = res.assetSize;
     appUpdateState.sha256SumsUrl = res.sha256SumsUrl;
+    appUpdateState.checksumAvailable = Boolean(res.checksumAvailable && res.sha256SumsUrl);
+    appUpdateState.canAutoApply =
+      isPortablePackaged() && Boolean(res.assetName) && appUpdateState.checksumAvailable;
     appUpdateState.checkedAt = Date.now();
     appUpdateState.error = '';
 
@@ -210,9 +269,10 @@ async function handleAppUpdateCheck(args?: { force?: boolean }) {
       appUpdateState.totalBytes = res.assetSize;
       appUpdateState.downloadPath = '';
       appUpdateState.downloadedSha256 = '';
+      appUpdateState.verified = false;
       appUpdateState.status = res.hasUpdate ? 'available' : 'up-to-date';
     } else {
-      appUpdateState.status = res.hasUpdate ? 'ready' : 'up-to-date';
+      appUpdateState.status = res.hasUpdate && appUpdateState.verified ? 'ready' : res.hasUpdate ? 'available' : 'up-to-date';
     }
     return { data: getPublicAppUpdateState() };
   } catch (err) {
@@ -229,6 +289,9 @@ function handleAppUpdateDownload() {
   if (!appUpdateState.hasUpdate || !appUpdateState.assetUrl || !appUpdateState.assetName) {
     return { error: '当前没有可下载的更新包' };
   }
+  if (!appUpdateState.sha256SumsUrl) {
+    return { error: '缺少 SHA256SUMS.txt，已禁止自动应用更新' };
+  }
 
   appUpdateState.status = 'downloading';
   appUpdateState.percent = 0;
@@ -236,6 +299,7 @@ function handleAppUpdateDownload() {
   appUpdateState.totalBytes = appUpdateState.assetSize;
   appUpdateState.downloadPath = '';
   appUpdateState.downloadedSha256 = '';
+  appUpdateState.verified = false;
   appUpdateState.error = '';
 
   const updatesDir = path.join(app.getPath('userData'), 'updates');
@@ -254,18 +318,23 @@ function handleAppUpdateDownload() {
     },
   })
     .then((result) => {
+      if (!result.verified) {
+        throw new Error('更新包未通过 SHA-256 校验，已禁止自动应用');
+      }
       appUpdateState.status = 'ready';
       appUpdateState.percent = 100;
       appUpdateState.downloadedBytes = result.bytes;
       appUpdateState.totalBytes = result.bytes;
       appUpdateState.downloadPath = result.filePath;
       appUpdateState.downloadedSha256 = result.sha256;
+      appUpdateState.verified = true;
       appUpdateState.error = '';
     })
     .catch((err) => {
       appUpdateState.status = 'error';
       appUpdateState.downloadPath = '';
       appUpdateState.downloadedSha256 = '';
+      appUpdateState.verified = false;
       appUpdateState.error = err instanceof Error ? err.message : '更新包下载失败';
     })
     .finally(() => {
@@ -291,19 +360,36 @@ async function handleAppUpdateApply() {
     };
   }
 
-  if (!appUpdateState.downloadedSha256) {
-    return { error: '缺少更新包 SHA-256 校验记录，请重新下载' };
+  if (!appUpdateState.verified || !appUpdateState.downloadedSha256 || !appUpdateState.sha256SumsUrl) {
+    return { error: '缺少有效的 SHA-256 校验记录，已禁止自动应用更新' };
   }
   const actualSha = await computeFileSha256(appUpdateState.downloadPath);
   if (actualSha !== appUpdateState.downloadedSha256.toLowerCase()) {
     return { error: '更新包 SHA-256 校验不匹配，已中止更新，请重新下载' };
   }
 
+  const mcpClients = listMcpClientsUsingRuntimeNode(portableRoot);
+  if (mcpClients.length) {
+    return { error: '检测到 MCP 客户端正在使用安装目录中的 runtime\\node.exe，请先关闭对应的 MCP 客户端后再更新' };
+  }
+
+  const stopped = await stopBackendService({ ifIdle: true });
+  if (stopped.busy > 0) {
+    return { error: `还有 ${stopped.busy} 个请求正在执行，请完成后再更新` };
+  }
+  const backendPid = stopped.pid;
+  if (backendPid > 0 && isPidAlive(backendPid)) {
+    await ready().catch(() => {});
+    return { error: '后台服务未能退出，已中止更新' };
+  }
+
   const scriptText = buildWindowsApplyScript({
     pid: process.pid,
+    backendPid: backendPid || undefined,
     zipPath: appUpdateState.downloadPath,
     installDir: portableRoot,
     exePath: portableExePath,
+    logPath: path.join(portableRoot, 'data', 'apply-update.log'),
   });
   const scriptPath = path.join(path.dirname(appUpdateState.downloadPath), 'apply-update.ps1');
   fs.writeFileSync(scriptPath, '\uFEFF' + scriptText, 'utf8');
@@ -423,14 +509,20 @@ async function call(action: string, args: unknown = {}) {
     headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
     body: JSON.stringify({ action, args }),
     redirect: 'error',
-    signal: AbortSignal.timeout(action === 'ping' ? 1500 : 180000),
+    signal: AbortSignal.timeout(action === 'ping' ? 1500 : action === 'shutdown' ? 20000 : 180000),
   });
   return (await r.json()) as any;
 }
+async function pingBackend(): Promise<{ ok: boolean; version: string; pid: number }> {
+  return pingRuntime();
+}
+
 async function ready() {
-  try {
-    if ((await call('ping')).data === 'prismgate-service-ipc-v4') return;
-  } catch {}
+  const expectedVersion = getCurrentDesktopVersion();
+  const existing = await pingBackend();
+  if (existing.ok && existing.version === expectedVersion) return;
+  if (existing.ok) await stopBackendService();
+
   const child = spawn(
     app.isPackaged ? path.join(portableRoot, 'runtime/node.exe') : process.env.npm_node_execpath || 'node',
     [path.join(__dirname, 'service.cjs')],
@@ -443,16 +535,16 @@ async function ready() {
         NODE_ENV: app.isPackaged ? 'production' : process.env.NODE_ENV,
         PRISMGATE_NEXT_HOME: home,
         PRISMGATE_USER_DATA_DIR: app.getPath('userData'),
+        PRISMGATE_APP_VERSION: expectedVersion,
       },
     },
   );
   child.on('error', () => {});
   child.unref();
-  for (let i = 0; i < 80; i++) {
+  for (let i = 0; i < 96; i++) {
     await sleep(125);
-    try {
-      if ((await call('ping')).data === 'prismgate-service-ipc-v4') return;
-    } catch {}
+    const ping = await pingBackend();
+    if (ping.ok && ping.version === expectedVersion) return;
   }
   throw Error('未能连接独立后台');
 }
@@ -467,6 +559,7 @@ else {
     .whenReady()
     .then(async () => {
       await ready();
+      consumeUpdateResult();
       if (process.argv.includes('--no-window')) return;
       session.defaultSession.setPermissionRequestHandler((_w, _p, cb) => cb(false));
       win = new BrowserWindow({

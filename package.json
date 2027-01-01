@@ -1,7 +1,7 @@
 {
   "name": "prismgate",
   "private": true,
-  "version": "1.0.0",
+  "version": "3.0.0-beta.1",
   "description": "PrismGate — 插件驱动的纯 Node 本地多模态网关宿主与桌面应用",
   "type": "module",
   "engines": {

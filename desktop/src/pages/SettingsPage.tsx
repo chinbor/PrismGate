@@ -123,6 +123,8 @@ export type SettingsPageProps = {
   storage?: StorageManagerControls;
   appUpdate?: AppUpdateInfo | null;
   appUpdateChecking?: boolean;
+  apiAvailable?: boolean;
+  apiListenError?: string;
   onCheckAppUpdate?: () => void;
   onOpenAppUpdate?: () => void;
   onChangeTheme: (mode: ThemeMode) => void;
@@ -260,6 +262,8 @@ export function SettingsPage({
   storage,
   appUpdate,
   appUpdateChecking,
+  apiAvailable,
+  apiListenError,
   onCheckAppUpdate,
   onOpenAppUpdate,
   onChangeTheme,
@@ -432,7 +436,7 @@ export function SettingsPage({
           {activeSection === 'general' && (onCheckAppUpdate || appUpdate) && (() => {
             const isChecking = Boolean(appUpdateChecking) || appUpdate?.status === 'checking';
             const isDownloading = appUpdate?.status === 'downloading' || appUpdate?.status === 'verifying';
-            const isReady = appUpdate?.status === 'ready';
+            const isReady = appUpdate?.status === 'ready' && appUpdate?.verified !== false;
             const hasUpdate = Boolean(appUpdate?.hasUpdate);
             const badgeTone: 'success' | 'warn' | 'danger' | 'neutral' =
               appUpdate?.status === 'error'
@@ -460,7 +464,7 @@ export function SettingsPage({
                           : isChecking
                             ? '检查中'
                             : '未检查';
-            const currentVer = formatAppVersion(appUpdate?.currentVersion) || 'v0.1.0';
+            const currentVer = formatAppVersion(appUpdate?.currentVersion) || '—';
             const latestVer = formatAppVersion(appUpdate?.latestVersion);
             return (
               <Panel className="mb-0 shadow-sm">
@@ -479,6 +483,12 @@ export function SettingsPage({
                       )}
                       {appUpdate?.error && (
                         <span className="block text-critical mt-1">{appUpdate.error}</span>
+                      )}
+                      {appUpdate?.lastApplyError && (
+                        <span className="block text-critical mt-1">
+                          上次更新失败：{appUpdate.lastApplyError}
+                          {appUpdate.lastApplyLogPath ? ` 日志：${appUpdate.lastApplyLogPath}` : ''}
+                        </span>
                       )}
                     </small>
                   </div>
@@ -509,6 +519,11 @@ export function SettingsPage({
               <small className="block mb-2 leading-5">
                 独立 Node 服务与已启动的产品网关会继续在后台运行。关闭主窗口后，可从托盘或再次启动桌面端回到主窗口。
               </small>
+              {apiAvailable === false && apiListenError && (
+                <div className="mb-3 rounded-control border border-critical/30 bg-critical/10 px-3 py-2 text-xs text-critical">
+                  {apiListenError}
+                </div>
+              )}
               <SwitchRow
                 title="显示系统托盘图标"
                 hint="在系统托盘显示 PrismGate，便于快速打开主窗口、查看任务或退出桌面端。"

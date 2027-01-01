@@ -647,14 +647,18 @@ async function isolatedService(t, records = {}) {
   assert.ok(entry, '必须在网关监听端口之前截断测试入口');
   const service = await loadTsModule('', {
     entryPoints: [],
-    stdin: { contents: source + '\nexport { gateway, db, pluginHost, kernel, eventBus, savePluginState, scanActiveJobs, read, run };',
+    stdin: { contents: source + '\nexport { gateway, db, pluginHost, kernel, eventBus, savePluginState, scanActiveJobs, read, run, releaseServiceLock };',
       loader: 'ts', resolveDir: dir },
     define: { 'process.env.PRISMGATE_NEXT_HOME': JSON.stringify(home),
       'process.env.PRISMGATE_PLUGINS_DIR': JSON.stringify(localPlugins), 'process.env.PRISMGATE_APP_VERSION': '"1.0.0"' },
     logLevel: 'error',
   });
   const tasks = new DatabaseSync(join(home, 'tasks.db'));
-  t.after(async () => { await service.pluginHost.close(); tasks.close(); service.gateway.close(); service.db.close(); });
+  t.after(async () => {
+    await service.pluginHost.close(); tasks.close(); service.gateway.close(); service.db.close();
+    // 单例锁在服务存活期间一直占用文件，Windows 上不释放就无法删除临时目录。
+    service.releaseServiceLock();
+  });
   return { ...service, tasks };
 }
 test('恢复时单独停用不兼容插件，保留原因且不影响其他插件', async t => {
