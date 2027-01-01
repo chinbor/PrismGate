@@ -1,3 +1,4 @@
+import { ViewScroll } from './ViewScroll.js';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import {
@@ -32,13 +33,13 @@ import {
   type PanelSchema,
   type RegisteredPanelItem,
 } from './pages/DeclarativePanelView.js';
-import { RoutesPage } from './pages/RoutesPage.js';
-import { PluginModelsTab } from './pages/PluginModelsTab.js';
+import { useRoutesPageState, RoutesPage } from './pages/RoutesPage.js';
+import { usePluginModelsTabState, PluginModelsTab } from './pages/PluginModelsTab.js';
 import { PluginAccountsTab, ProfileGuide } from './pages/PluginAccountsTab.js';
-import { TasksPage } from './pages/TasksPage.js';
+import { useTasksPageState, TasksPage } from './pages/TasksPage.js';
 import { StatsPage } from './pages/StatsPage.js';
-import { AccessPage } from './pages/AccessPage.js';
-import { SettingsPage } from './pages/SettingsPage.js';
+import { useAccessPageState, AccessPage } from './pages/AccessPage.js';
+import { useSettingsPageState, SettingsPage } from './pages/SettingsPage.js';
 import { PluginAboutView } from './pages/PluginAboutView.js';
 import { NonProviderPluginDetail } from './pages/NonProviderPluginDetail.js';
 import {
@@ -47,12 +48,12 @@ import {
   readThemeCss,
   resolveThemeEffects,
 } from './ThemeEffectsCanvas.js';
-import { PluginsPage, findCommunityUpdate, findOfficialUpdate } from './pages/PluginsPage.js';
+import { usePluginsPageState, PluginsPage, findCommunityUpdate, findOfficialUpdate } from './pages/PluginsPage.js';
 import { AppModals } from './modals/AppModals.js';
 import { AppUpdateModal, type AppUpdateInfo } from './modals/AppUpdateModal.js';
 import { CorePluginConfigModal } from './modals/CorePluginConfigModal.js';
-import { PlaygroundPage } from '../../plugins/core-playground/PlaygroundPage.js';
-import { McpPage } from '../../plugins/core-mcp/McpPage.js';
+import { usePlaygroundPageState, PlaygroundPage } from '../../plugins/core-playground/PlaygroundPage.js';
+import { type ClientTabKey, McpPage } from '../../plugins/core-mcp/McpPage.js';
 import { defaultPromptForModel, type ModelTestInfo } from './modals/ModelTestModal.js';
 import { type CorePluginItem, resolveCorePlugins, resolveWorkbenchState, resolveWorkspaceProfiles } from './workbench/kernel.js';
 declare global {
@@ -289,12 +290,12 @@ function svgIconDataUrl(raw?: string): string | undefined {
 
 function PanelGlyph({ name }: { name: string }) {
   const common = {
-    width: 18,
-    height: 18,
+    width: 17,
+    height: 17,
     viewBox: '0 0 24 24',
     fill: 'none',
     stroke: 'currentColor',
-    strokeWidth: 1.8,
+    strokeWidth: 1.65,
     strokeLinecap: 'round' as const,
     strokeLinejoin: 'round' as const,
     'aria-hidden': true,
@@ -376,6 +377,48 @@ function PanelGlyph({ name }: { name: string }) {
       </svg>
     );
   }
+  if (name === 'bell') {
+    return (
+      <svg {...common}>
+        <path d="M18 15v-4a6 6 0 1 0-12 0v4l-2 2.5h16L18 15Z" />
+        <path d="M9.5 20a2.5 2.5 0 0 0 5 0" />
+      </svg>
+    );
+  }
+  if (name === 'cpu') {
+    return (
+      <svg {...common}>
+        <rect x="6" y="6" width="12" height="12" rx="2" />
+        <rect x="9.5" y="9.5" width="5" height="5" rx="0.8" />
+        <path d="M9 2.5V6M15 2.5V6M9 18v3.5M15 18v3.5M2.5 9H6M2.5 15H6M18 9h3.5M18 15h3.5" />
+      </svg>
+    );
+  }
+  if (name === 'database') {
+    return (
+      <svg {...common}>
+        <ellipse cx="12" cy="6" rx="7.5" ry="3" />
+        <path d="M4.5 6v12c0 1.66 3.36 3 7.5 3s7.5-1.34 7.5-3V6" />
+        <path d="M4.5 12c0 1.66 3.36 3 7.5 3s7.5-1.34 7.5-3" />
+      </svg>
+    );
+  }
+  if (name === 'globe') {
+    return (
+      <svg {...common}>
+        <circle cx="12" cy="12" r="8.5" />
+        <ellipse cx="12" cy="12" rx="3.8" ry="8.5" />
+        <path d="M3.8 9.5h16.4M3.8 14.5h16.4" />
+      </svg>
+    );
+  }
+  if (name === 'zap') {
+    return (
+      <svg {...common}>
+        <path d="M13 2.5 4.8 13.5H12l-1 8 8.2-11H12l1-8Z" />
+      </svg>
+    );
+  }
   return (
     <svg {...common}>
       <rect x="4" y="4" width="7" height="7" rx="1.4" />
@@ -386,18 +429,46 @@ function PanelGlyph({ name }: { name: string }) {
   );
 }
 
+function inferPanelGlyphName(panel: RegisteredPanelItem): string {
+  if (panel.panelIcon && panel.panelIcon.trim()) return panel.panelIcon.trim().toLowerCase();
+  const text = `${panel.id || ''} ${panel.pluginId || ''} ${panel.label || ''}`.toLowerCase();
+  if (/radar|雷达|quota|配额/.test(text)) return 'radar';
+  if (/alert|bell|通知|告警|webhook/.test(text)) return 'bell';
+  if (/chart|stat|metric|分析|统计/.test(text)) return 'chart';
+  if (/gauge|monitor|监控|仪表/.test(text)) return 'gauge';
+  if (/shield|sec|安全|审计/.test(text)) return 'shield';
+  if (/term|cli|shell|终端/.test(text)) return 'terminal';
+  if (/cpu|gpu|算力/.test(text)) return 'cpu';
+  if (/db|data|store|存储/.test(text)) return 'database';
+  return 'puzzle';
+}
+
 function PanelNavIcon({ panel }: { panel: RegisteredPanelItem }) {
-  const dataUrl = svgIconDataUrl(panel.icon);
-  if (dataUrl) {
+  const navIconUrl = svgIconDataUrl(panel.navIcon);
+  if (navIconUrl) {
     return (
-      <div className="inline-flex size-[18px] items-center justify-center shrink-0 overflow-hidden rounded-[5px]">
-        <img src={dataUrl} alt="" width={18} height={18} className="size-[18px] object-contain" />
+      <div className="inline-flex size-[18px] items-center justify-center shrink-0">
+        <i
+          aria-hidden="true"
+          className="block size-[17px]"
+          style={{
+            backgroundColor: 'currentColor',
+            WebkitMaskImage: `url("${navIconUrl}")`,
+            maskImage: `url("${navIconUrl}")`,
+            WebkitMaskRepeat: 'no-repeat',
+            maskRepeat: 'no-repeat',
+            WebkitMaskPosition: 'center',
+            maskPosition: 'center',
+            WebkitMaskSize: 'contain',
+            maskSize: 'contain',
+          }}
+        />
       </div>
     );
   }
   return (
-    <div className="inline-flex size-[18px] items-center justify-center shrink-0 text-soft">
-      <PanelGlyph name={panel.panelIcon || 'puzzle'} />
+    <div className="inline-flex size-[18px] items-center justify-center shrink-0">
+      <PanelGlyph name={inferPanelGlyphName(panel)} />
     </div>
   );
 }
@@ -462,6 +533,18 @@ function extractPanelSchema(payload: any): PanelSchema | null {
 }
 
 function App() {
+  const [clientTab, setClientTab] = useState<ClientTabKey>('claude');
+  const [expandedQuotas, setExpandedQuotas] = useState<Record<string, boolean>>({});
+  const playgroundPageState = usePlaygroundPageState();
+  const routesPageState = useRoutesPageState();
+  const pluginModelsTabState = usePluginModelsTabState();
+  const settingsPageState = useSettingsPageState();
+  const pluginsPageState = usePluginsPageState();
+  const accessPageState = useAccessPageState();
+  const tasksPageState = useTasksPageState();
+  const [taskTotal, setTaskTotal]=useState(0);
+  const [taskPending, setTaskPending]=useState(false);
+  const { pageSize, modality, status: taskStatus } = tasksPageState;
   const [cat, setCat] = useState<any>({
       products: [],
       installed: [],
@@ -492,15 +575,22 @@ function App() {
     [page, P] = useState(1),
     [services, S] = useState<any[]>([]),
     [online, O] = useState(false),
-    [q, Q] = useState(''),
+    [taskQuery, setTaskQuery] = useState(''),
+    [archiveQuery, setArchiveQuery] = useState(''),
+    [quickQuery, setQuickQuery] = useState(''),
+    [modelQuery, setModelQuery] = useState(''),
+    [pluginQueries, setPluginQueries] = useState<Partial<Record<PluginsTab, string>>>({}),
+    [pluginCaps, setPluginCaps] = useState<Partial<Record<PluginsTab, string>>>({}),
+    [usageArchive, setUsageArchive] = useState(false),
     [archive, setArchive] = useState(false),
     [days, setDays] = useState(30),
-    [offset, setOffset] = useState(0),
+    [taskPage, setTaskPage] = useState(1),
+    [archivePage, setArchivePage] = useState(1),
     [product, Prod] = useState(''),
     [tab, T] = useState(0),
+    [extensionTab, setExtensionTab] = useState(0),
     [pluginsTab, setPluginsTab] = useState<PluginsTab>('installed'),
     [filter, F] = useState(false),
-    [capFilter, setCapFilter] = useState(''),
     [details, D] = useState(false),
     [data, U] = useState<any>(null),
     [modal, M] = useState(''),
@@ -534,12 +624,11 @@ function App() {
     [appUpdate, setAppUpdate] = useState<AppUpdateInfo | null>(null),
     [appUpdateOpen, setAppUpdateOpen] = useState(false),
     [appUpdateChecking, setAppUpdateChecking] = useState(false),
-    [settingsSectionReq, setSettingsSectionReq] = useState<{
-      section: 'general' | 'runtime' | 'cache' | 'diag';
-      seq: number;
-    } | null>(null),
     [seq, refresh] = useState(0),
     [activeThemePluginConfig, setActiveThemePluginConfig] = useState<Record<string, any>>({});
+  const q = archive ? archiveQuery : taskQuery;
+  const offset = ((archive ? archivePage : taskPage) - 1) * pageSize;
+  const setCurrentPage = archive ? setArchivePage : setTaskPage;
   const previewSeqRef = useRef(0);
   const versionSeqRef = useRef(0);
 
@@ -565,6 +654,7 @@ function App() {
           return {
             ...item,
             icon: item.icon || cur?.icon,
+            navIcon: item.navIcon || cur?.panelNavIcon,
             panelIcon: item.panelIcon || cur?.panel?.panelIcon || cur?.panel?.icon || cur?.panelIcon,
           };
         })
@@ -634,7 +724,7 @@ function App() {
     if (!x?.service && !s) return false;
     return !s?.running || ['warn', 'missing'].includes(s?.account?.state);
   }).length;
-  const match = (s: string) => s.toLowerCase().includes(q.trim().toLowerCase());
+  const matches = (query: string) => (s: string) => s.toLowerCase().includes(query.trim().toLowerCase());
 
   const showToast = (msg: string) => {
     setToast(msg);
@@ -789,18 +879,19 @@ function App() {
     topic: 0,
   });
   const setPage = (n: number, id = '', detail = false) => {
-    if (!activePanelId && n === page && id === product && detail === details && !archive) return;
+    if (!activePanelId && n === page && id === product && detail === details) {
+      M('');
+      return;
+    }
     setActivePanelId('');
     P(n);
-    setArchive(false);
-    setOffset(0);
     Prod(id);
     D(detail);
     T(0);
-    setPluginsTab('installed');
-    Q('');
-    F(false);
-    setCapFilter('');
+    setExtensionTab(0);
+    setModelQuery('');
+    pluginModelsTabState.setModalityFilter('');
+    pluginModelsTabState.setOnlyAvailable(false);
     U(null);
     M('');
     E('');
@@ -1034,7 +1125,7 @@ function App() {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
         M('快速前往');
-        Q('');
+        setQuickQuery('');
       }
       if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'b') {
         e.preventDefault();
@@ -1100,14 +1191,23 @@ function App() {
     }
     if (mode === 'tasks') {
       U([]);
+      setTaskPending(true);
       const query = Object.keys(labels).find((key) => labels[key] === q.trim()) || q.trim();
+      let request = 0;
       const update = () => {
-        api(archive ? 'archiveRows' : 'tasks', { offset, query, paged: true })
-          .then((rows) => {
-            if (live) U(rows);
+        const id = ++request;
+        api(archive ? 'archiveRows' : 'tasks', { offset, query, withMeta: true, pageSize, modality, status: taskStatus })
+          .then((result) => {
+            if (!live || id !== request) return;
+            U(result.items);
+            setTaskTotal(result.total);
+            if (result.offset !== offset) setCurrentPage(result.offset / pageSize + 1);
           })
           .catch((e) => {
-            if (live) E(e.message);
+            if (live && id === request) E(e.message);
+          })
+          .finally(() => {
+            if (live && id === request) setTaskPending(false);
           });
       };
       const timer = setTimeout(update, q ? 180 : 0);
@@ -1253,7 +1353,7 @@ function App() {
         });
     }
     const load = () =>
-      api(mode === 'overview' ? 'tasks' : mode === 'usage' && archive ? 'archiveUsage' : mode, {
+      api(mode === 'overview' ? 'tasks' : mode === 'usage' && usageArchive ? 'archiveUsage' : mode, {
         product: target?.id,
         ...(mode === 'accounts' ? { includeIdentity: true, includeBenefits: canWebLogin } : {}),
         days,
@@ -1275,6 +1375,7 @@ function App() {
     };
   }, [
     mode,
+    activePanel?.id,
     product,
     seq,
     ext?.enabled,
@@ -1282,7 +1383,11 @@ function App() {
     logService,
     canWebLogin,
     archive,
+    usageArchive,
     offset,
+    pageSize,
+    modality,
+    taskStatus,
     days,
     mode === 'tasks' ? q : null,
   ]);
@@ -1347,8 +1452,9 @@ function App() {
       if (action === 'attachArchive' || action === 'detachArchive') {
         if (!d) return;
         setArchive(action === 'attachArchive');
-        setOffset(0);
-        Q('');
+        if (action === 'detachArchive') setUsageArchive(false);
+        setArchivePage(1);
+        setArchiveQuery('');
         showToast(action === 'attachArchive' ? '已只读连接旧版作品库' : '已断开，旧版数据保持原样');
       }
       if (action === 'importProvider' && d?.id) {
@@ -1391,7 +1497,7 @@ function App() {
         action === 'removeProvider' ||
         action === 'importProvider'
       ) {
-        if (page === 1 && !details && !archive) refresh((x) => x + 1);
+        if (page === 1 && !details) refresh((x) => x + 1);
         else setPage(1);
       } else {
         refresh((x) => x + 1);
@@ -1436,7 +1542,7 @@ function App() {
           M('');
           showToast('本地代码插件已导入，请进入插件详情核对摘要并授权');
           if (x.id) setPage(1, x.id, true);
-          else if (page === 1 && !details && !archive) refresh((n) => n + 1);
+          else if (page === 1 && !details) refresh((n) => n + 1);
           else setPage(1);
           return;
         }
@@ -1557,7 +1663,7 @@ function App() {
     M('模型在线试运行');
   }
   const rows = Array.isArray(data) ? data : [];
-  const jobs = rows.slice(0, page === 0 ? 5 : 50).map((x) => (
+  const jobs = rows.slice(0, page === 0 ? 5 : pageSize).map((x) => (
     <Row key={x.id} onClick={() => openTaskDetail(x.id)}>
       <span className="logo-box text-soft">
         <Icon i={2} size={16} />
@@ -1643,6 +1749,8 @@ function App() {
     if (details && nonProviderExt && ext?.current) {
       return (
         <NonProviderPluginDetail
+          tab={extensionTab}
+          setTab={setExtensionTab}
           key={product}
           ext={ext}
           pack={pack}
@@ -1661,8 +1769,6 @@ function App() {
             setActivePanelId(panelId);
             D(false);
             Prod('');
-            setArchive(false);
-            Q('');
             M('');
             E('');
           }}
@@ -1701,6 +1807,8 @@ function App() {
         const enabledCommunityCount = enabledExtensions.filter((e: any) => !isOfficialExt(e)).length;
         return (
           <OverviewPage
+            expandedQuotas={expandedQuotas}
+            toggleQuota={(id) => setExpandedQuotas((prev) => ({ ...prev, [id]: !prev[id] }))}
             online={online}
             runningCount={runningCount}
             totalActivePlugins={totalActivePlugins}
@@ -1727,7 +1835,7 @@ function App() {
             quotasLoading={overviewQuotasLoading}
             onOpenPlayground={workbench.isPageEnabled('playground') ? () => setPage(7) : undefined}
             onOpenDiagnostics={() => {
-              setSettingsSectionReq((prev) => ({ section: 'diag', seq: (prev?.seq ?? 0) + 1 }));
+              settingsPageState.setSection('diag');
               setPage(6);
             }}
           />
@@ -1736,20 +1844,20 @@ function App() {
       case 'plugins':
         return (
           <PluginsPage
+            viewState={pluginsPageState}
             tab={Math.max(0, PLUGINS_TABS.indexOf(pluginsTab))}
             onTabChange={(n) => {
               const nextTab = PLUGINS_TABS[n] ?? 'installed';
               setPluginsTab(nextTab);
-              Q('');
               if (nextTab === 'official') ensureMarketSynced('official');
               if (nextTab === 'community') ensureMarketSynced('topic');
             }}
-            query={q}
-            onQueryChange={Q}
+            query={pluginQueries[pluginsTab] ?? ''}
+            onQueryChange={(value) => setPluginQueries((prev) => ({ ...prev, [pluginsTab]: value }))}
             filterAttention={filter}
             onToggleFilterAttention={() => F(!filter)}
-            capFilter={capFilter}
-            onCapFilterChange={setCapFilter}
+            capFilter={pluginCaps[pluginsTab] ?? ''}
+            onCapFilterChange={(value) => setPluginCaps((prev) => ({ ...prev, [pluginsTab]: value }))}
             products={products}
             installed={cat.installed || []}
             official={cat.official || []}
@@ -1884,6 +1992,7 @@ function App() {
       case 'models':
         return (
           <PluginModelsTab
+            viewState={pluginModelsTabState}
             target={target}
             pack={pack}
             ext={ext}
@@ -1891,9 +2000,9 @@ function App() {
             isHttpExt={isHttpExt}
             rows={rows}
             loaded={Boolean(data)}
-            query={q}
-            onQueryChange={Q}
-            match={match}
+            query={modelQuery}
+            onQueryChange={setModelQuery}
+            match={matches(modelQuery)}
             online={online}
             loading={loading}
             busyKey={busyKey}
@@ -2021,6 +2130,7 @@ function App() {
       case 'route':
         return (
           <RoutesPage
+            viewState={routesPageState}
             groups={cat.groups || []}
             options={options}
             model={model}
@@ -2037,12 +2147,13 @@ function App() {
       case 'tasks':
         return (
           <TasksPage
+            viewState={tasksPageState}
             q={q}
             archive={archive}
             hasArchive={Boolean(cat.hasArchive)}
             offset={offset}
-            rowsLength={rows.length}
-            loading={loading}
+            total={taskTotal}
+            loading={loading || taskPending}
             jobs={jobs}
             rawRows={rows}
             onSelectTask={(row) => {
@@ -2051,34 +2162,31 @@ function App() {
             fetchMediaPreview={(args) => api('fetchMediaPreview', args)}
             tr={tr}
             onQuery={(value) => {
-              Q(value);
-              setOffset(0);
+              (archive ? setArchiveQuery : setTaskQuery)(value);
+              setCurrentPage(1);
             }}
-            onToggleArchive={() => {
-              setArchive(!archive);
-              Q('');
-              setOffset(0);
-            }}
+            onToggleArchive={() => setArchive(!archive)}
             onAttachArchive={() => mutate('attachArchive')}
             onDetachArchive={() => mutate('detachArchive')}
-            onOffset={setOffset}
+            onPageChange={setCurrentPage}
           />
         );
       case 'usage':
         return (
           <StatsPage
             days={days}
-            archive={archive}
+            archive={usageArchive}
             hasArchive={Boolean(cat.hasArchive)}
             data={data}
             tr={tr}
             onDays={setDays}
-            onToggleArchive={() => setArchive(!archive)}
+            onToggleArchive={() => setUsageArchive(!usageArchive)}
           />
         );
       case 'keys':
         return (
           <AccessPage
+            viewState={accessPageState}
             endpointUrl={endpointUrl}
             loaded={Boolean(data)}
             rows={rows}
@@ -2093,6 +2201,7 @@ function App() {
       case 'playground':
         return (
           <PlaygroundPage
+            viewState={playgroundPageState}
             options={Array.isArray(options) ? options : []}
             products={products}
             installed={cat.installed || []}
@@ -2114,6 +2223,8 @@ function App() {
       case 'mcp':
         return (
           <McpPage
+            clientTab={clientTab}
+            setClientTab={setClientTab}
             mcpInfo={mcpInfo}
             loading={loading}
             onRefresh={() =>
@@ -2144,6 +2255,7 @@ function App() {
       case 'settings':
         return (
           <SettingsPage
+            viewState={settingsPageState}
             nav={nav}
             settings={cat.settings}
             themeMode={themeMode}
@@ -2161,7 +2273,6 @@ function App() {
             cacheBusy={cacheBusy}
             showStorageSection={workbench.isCoreEnabled('core.storage')}
             showBackupSection={workbench.isCoreEnabled('core.backup')}
-            sectionRequest={settingsSectionReq}
             appUpdate={appUpdate}
             appUpdateChecking={appUpdateChecking}
             onCheckAppUpdate={() => void checkAppUpdate(true)}
@@ -2286,6 +2397,17 @@ function App() {
     }
   }
   const effectsVisible = Boolean(activeThemeEffects?.enabled && activeThemeEffects.preset);
+  const subviews: Record<string, string | number> = {
+    plugins: pluginsTab,
+    tasks: [tasksPageState.view, archive, offset].join(':'),
+    usage: [usageArchive, days].join(':'),
+    settings: settingsPageState.section,
+    keys: accessPageState.tab,
+    mcp: clientTab,
+  };
+  const scrollView = activePanel ? 'panel:' + activePanel.id
+    : details ? 'detail:' + product + ':' + (nonProviderExt ? extensionTab : tab)
+    : 'page:' + mode + ':' + (subviews[mode] ?? '');
   const breadcrumbItems = activePanel
     ? [
         { label: panelGroupTitle(activePanel) },
@@ -2353,8 +2475,6 @@ function App() {
                     setActivePanelId(panelItem.id);
                     D(false);
                     Prod('');
-                    setArchive(false);
-                    Q('');
                     M('');
                     E('');
                   }}
@@ -2376,8 +2496,6 @@ function App() {
                         setActivePanelId(panelItem.id);
                         D(false);
                         Prod('');
-                        setArchive(false);
-                        Q('');
                         M('');
                         E('');
                       }}
@@ -2416,8 +2534,6 @@ function App() {
                     setActivePanelId(panelItem.id);
                     D(false);
                     Prod('');
-                    setArchive(false);
-                    Q('');
                     M('');
                     E('');
                   }}
@@ -2433,7 +2549,7 @@ function App() {
           <button
             type="button"
             onClick={() => {
-              setSettingsSectionReq((prev) => ({ section: 'diag', seq: (prev?.seq ?? 0) + 1 }));
+              settingsPageState.setSection('diag');
               setPage(6);
             }}
             title={
@@ -2530,7 +2646,7 @@ function App() {
           <button
             type="button"
             onClick={() => {
-              Q('');
+              setQuickQuery('');
               M('快速前往');
             }}
             className="inline-flex items-center justify-between gap-2 h-8 px-2.5 sm:px-3 rounded-full border border-edge-strong/75 bg-base/85 hover:bg-raised hover:border-edge-strong text-xs text-muted hover:text-ink transition-colors duration-150 shrink-0 whitespace-nowrap min-w-[96px] sm:min-w-[144px] lg:min-w-[188px] cursor-pointer"
@@ -2542,8 +2658,8 @@ function App() {
             <kbd className="kbd shrink-0">Ctrl K</kbd>
           </button>
         </header>
-        <div className="scroll" key={activePanel ? `panel:${activePanel.id}` : page + product + details}>
-          <div className={'scroll-inner' + (!activePanel && !details ? ' pt-3.5' : '')}>
+        <ViewScroll fixed={mode === 'tasks'} view={scrollView} detailId={details ? product : undefined}>
+          <div className={'scroll-inner' + (mode === 'tasks' ? ' h-full min-h-0 flex flex-col' : '') + (!activePanel && !details ? ' pt-3.5' : '')}>
           {!activePanel && details && (
           <PageHeader>
             {!activePanel && details && (
@@ -2555,7 +2671,8 @@ function App() {
             <div className="fill">
               <div className="r gap-2">
                 <h1>{!activePanel && mode === 'plugins' ? '产品插件' : title}</h1>
-                {!activePanel && details && target && <Tag>{target.family}</Tag>}
+                {!activePanel && details && target && <Tag>模型服务</Tag>}
+                {!activePanel && details && target && target.family && <Tag>{target.family}</Tag>}
                 {!activePanel && details && nonProviderExt && (
                   <Tag accent>{pluginKindLabel(pluginKindOf(ext))}</Tag>
                 )}
@@ -2642,7 +2759,6 @@ function App() {
               on={(i) => {
                 if (i === tab) return;
                 T(i);
-                Q('');
                 U(null);
               }}
             />
@@ -2670,7 +2786,7 @@ function App() {
             body()
           )}
           </div>
-        </div>
+        </ViewScroll>
         <footer>
           <span className="fill truncate">
             {(() => {
@@ -2709,8 +2825,8 @@ function App() {
         }}
         spec={spec}
         setSpec={V}
-        q={q}
-        setQ={Q}
+        q={quickQuery}
+        setQ={setQuickQuery}
         src={src}
         setSrc={A}
         info={info}
@@ -2730,7 +2846,7 @@ function App() {
         pageKeys={pageKeys}
         enabledPageKeys={workbench.enabledPageKeys}
         products={products}
-        match={match}
+        match={matches(quickQuery)}
         tr={tr}
         state={state}
         logo={logo}

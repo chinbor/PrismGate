@@ -716,6 +716,7 @@ async function dispatch(action: string, a: any): Promise<any> {
           db,
           Number.isSafeInteger(a.offset) && a.offset >= 0 ? a.offset : 0,
           String(a.query || '').slice(0, 256),
+          a,
         ),
       );
     case 'archiveDetail': {
@@ -800,6 +801,7 @@ async function dispatch(action: string, a: any): Promise<any> {
             name: cur.name || cur.id,
             label: panel.label,
             ...(cur.icon && { icon: cur.icon }),
+            ...(cur.panelNavIcon && { navIcon: cur.panelNavIcon }),
             ...(panel.icon && { panelIcon: panel.icon }),
             group: panel.group || 'extensions',
             order: typeof panel.order === 'number' && Number.isFinite(panel.order) ? panel.order : 100,

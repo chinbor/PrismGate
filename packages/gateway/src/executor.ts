@@ -1,5 +1,5 @@
 import { analytics } from './analytics.js';
-import { archiveDetail } from './archive.js';
+import { archiveDetail, taskPage } from './archive.js';
 import { DatabaseSync } from 'node:sqlite';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { basename, dirname, join, resolve } from 'node:path';
@@ -481,6 +481,19 @@ export function executor(home: string, host: PluginHost, read: (id: string) => a
       );
     if (process.env.NODE_ENV === 'test')
       entries.push("SELECT 'interrupted','video','offline','unknown',123,0,0,1");
+    const normalize = (r: Record<string, unknown>) => ({
+      ...r,
+      id: r.id,
+      created: r.created,
+      kind: r.kind,
+      status: r.status,
+      archived: !!r.archived,
+      uncertain: !!r.uncertain || r.status === 'unknown',
+    });
+    if (page?.withMeta === true) {
+      const result = taskPage(db, entries.join(' UNION ALL '), page, offset, query);
+      return { ...result, items: result.items.map(normalize) };
+    }
     const rows = db
       .prepare(
         'SELECT * FROM (' +
@@ -489,15 +502,7 @@ export function executor(home: string, host: PluginHost, read: (id: string) => a
           'ORDER BY created DESC,id DESC LIMIT ? OFFSET ?',
       )
       .all(query, query, page?.paged ? 51 : 50, offset);
-    return rows.map((r) => ({
-      ...r,
-      id: r.id,
-      created: r.created,
-      kind: r.kind,
-      status: r.status,
-      archived: !!r.archived,
-      uncertain: !!r.uncertain || r.status === 'unknown',
-    }));
+    return rows.map(normalize);
   }
   async function endpoint(id: string, accountId?: string) {
     if (host.has?.(id)) return host.callPlugin(id, 'endpoint', { accountId });
@@ -1017,7 +1022,7 @@ export function executor(home: string, host: PluginHost, read: (id: string) => a
       case 'logs':
         return {
           ok: true,
-          text: history()
+          text: (history() as Record<string, unknown>[])
             .map((t) => [t.created, t.kind, t.status, t.id].join(' '))
             .join('\n'),
         };

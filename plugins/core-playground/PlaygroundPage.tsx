@@ -1,9 +1,20 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Badge, Button, Panel, Select, Spinner, Tag } from '../../desktop/src/components.js';
+import { Badge, Button, Panel, Select, Spinner, Tag, Textarea } from '../../desktop/src/components.js';
 import { MarkdownView } from '../../desktop/src/pages/MarkdownView.js';
 import { type FetchMediaPreview, MediaPreview } from '../../desktop/src/pages/MediaPreview.js';
 
+export function usePlaygroundPageState() {
+  const [modalityFilter, setModalityFilter] = useState<ModalityKey>('all');
+  const [selectedId, setSelectedId] = useState<string>('');
+  const [prompt, setPrompt] = useState<string>('');
+  const [running, setRunning] = useState<boolean>(false);
+  const [history, setHistory] = useState<RunHistoryItem[]>([]);
+  const [activeRunId, setActiveRunId] = useState<string>('');
+  return { modalityFilter, setModalityFilter, selectedId, setSelectedId, prompt, setPrompt, running, setRunning, history, setHistory, activeRunId, setActiveRunId };
+}
+
 export type PlaygroundPageProps = {
+  viewState: ReturnType<typeof usePlaygroundPageState>;
   options: Array<{
     id: string;
     label?: string;
@@ -247,6 +258,7 @@ function formatClock(ts: number): string {
 }
 
 export function PlaygroundPage({
+  viewState,
   options,
   products,
   installed,
@@ -258,12 +270,7 @@ export function PlaygroundPage({
   onBrowsePlugins,
   fetchMediaPreview,
 }: PlaygroundPageProps) {
-  const [modalityFilter, setModalityFilter] = useState<ModalityKey>('all');
-  const [selectedId, setSelectedId] = useState<string>('');
-  const [prompt, setPrompt] = useState<string>('');
-  const [running, setRunning] = useState<boolean>(false);
-  const [history, setHistory] = useState<RunHistoryItem[]>([]);
-  const [activeRunId, setActiveRunId] = useState<string>('');
+  const { modalityFilter, setModalityFilter, selectedId, setSelectedId, prompt, setPrompt, running, setRunning, history, setHistory, activeRunId, setActiveRunId } = viewState;
 
   const productNameMap = useMemo(() => {
     const map = new Map<string, string>();
@@ -568,7 +575,8 @@ export function PlaygroundPage({
                 <kbd className="kbd">Ctrl</kbd>+<kbd className="kbd">Enter</kbd>
               </span>
             </div>
-            <textarea
+            <Textarea
+              compact
               id="playground-prompt-input"
               value={prompt}
               disabled={isBusy}
@@ -581,7 +589,7 @@ export function PlaygroundPage({
                 }
               }}
               placeholder={`输入${MODALITY_LABELS[activeModality]}提示词，按 Ctrl+Enter 快速运行…`}
-              className="field min-h-[128px] resize-y leading-relaxed"
+              className="min-h-[128px] resize-y leading-relaxed"
             />
 
             {/* 按模态智能切换的示例提示词胶囊 */}

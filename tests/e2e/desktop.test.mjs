@@ -30,7 +30,7 @@ const providers = {
 };
 useProviders(providers);
 
-test('协议插件登录后自动关窗、刷新账号，已登录打开网页时保留窗口', async t => {
+async function launchDesktop(t) {
   const home = mkdtempSync(join(tmpdir(), 'Gate login '));
   const app = await _electron.launch({
     args: ['.', '--user-data-dir=' + join(home, 'profile')],
@@ -47,6 +47,11 @@ test('协议插件登录后自动关窗、刷新账号，已登录打开网页�
   const page = await app.firstWindow();
   page.setDefaultTimeout(8000);
   await page.getByText('Demo Studio', { exact: true }).first().waitFor();
+  return { app, page };
+}
+
+test('协议插件登录后自动关窗、刷新账号，已登录打开网页时保留窗口', async t => {
+  const { app, page } = await launchDesktop(t);
   await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].webContents.send('navigate', 'studio'));
   const popup = app.waitForEvent('window', { timeout: 8000 });
   await page.getByText('一键网页登录', { exact: true }).click();
@@ -237,10 +242,26 @@ test('桌面隔离、交互、关窗重连与持久化', async () => {
     await page.locator('aside .menu').filter({ hasText: '任务与作品' }).click();
     await click('只读打开旧库');
     await page.getByText('old-51', { exact: true }).waitFor();
-    await click('下一页');
+    const pager=page.getByRole('navigation',{name:'旧版作品库 · 只读分页'});
+    const viewport = page.locator('.scroll-inner .overflow-y-auto').first();
+    for (const width of [1680, 1280, 820]) {
+      await app.evaluate(({ BrowserWindow }, w) => BrowserWindow.getAllWindows()[0].setContentSize(w, 600), width);
+      await page.waitForFunction(w => window.innerWidth === w, width);
+      assert.ok(await pager.evaluate(n => n.scrollWidth <= n.clientWidth + 1));
+      assert.ok(await page.locator('.scroll').evaluate(n => n.scrollHeight <= n.clientHeight + 1));
+    }
+    await viewport.evaluate(n => { n.scrollTop = 180; });
+    await page.waitForFunction(() => document.querySelector('.scroll-inner .overflow-y-auto').scrollTop === 180);
+    await page.locator('aside .menu').filter({ hasText: '概览' }).click();
+    await page.locator('aside .menu').filter({ hasText: '任务与作品' }).click();
+    await page.waitForFunction(() => document.querySelector('.scroll-inner .overflow-y-auto')?.scrollTop === 0);
+    await pager.getByRole('button',{name:'下一页'}).click();
+    await page.getByText('old-31',{exact:true}).waitFor();
+    assert.equal(await viewport.evaluate(n => n.scrollTop), 0);
+    await pager.getByRole('button',{name:'末页'}).click();
     await page.getByText('old-0', { exact: true }).waitFor();
     await page.getByPlaceholder('搜索旧版模型、任务 ID 或原始状态').fill('archive-0');
-    await page.getByText(/第 1 页/).waitFor();
+    await pager.getByText(/1 \/ 1 页/).waitFor();
     await click('old-0');
     await page.getByText('历史文本', { exact: true }).waitFor();
     assert.equal(await page.getByAltText('任务图片').getAttribute('src'), 'data:image/png;base64,' + pixel);
@@ -254,7 +275,8 @@ test('桌面隔离、交互、关窗重连与持久化', async () => {
     await page.getByText('近 7 天任务', { exact: true }).waitFor();
     await page.getByText('旧版作品库 · 只读', { exact: true }).waitFor();
     await page.locator('aside .menu').filter({ hasText: '任务与作品' }).click();
-    await click('旧版作品库');
+    assert.equal(await page.getByPlaceholder('搜索旧版模型、任务 ID 或原始状态').inputValue(), 'archive-0');
+    await page.getByText('old-0', { exact: true }).waitFor();
     await click('断开旧库');
     await page.getByText('只读打开旧库').waitFor();
     assert.equal((await rpc('catalog')).hasArchive, false);
@@ -501,5 +523,69 @@ test('桌面隔离、交互、关窗重连与持久化', async () => {
       } catch {}
     await wait(300);
     rmSync(home, { recursive: true, force: true, maxRetries: 5 });
+  }
+});
+
+test('插件详情返回和面包屑均恢复官方、社区各自的搜索、筛选、排序与滚动位置', async t => {
+  const { app, page } = await launchDesktop(t);
+  const catalog = await page.evaluate(async () => (await window.gate.call('catalog')).data);
+  // 使用离线长目录，官方条目进入 Provider，社区条目进入非 Provider。
+  await app.evaluate(({ ipcMain }, catalog) => {
+    const items = Array.from({ length: 40 }, (_, i) => ({
+      id: 'fixture-' + i, name: 'Fixture ' + String(i).padStart(2, '0'), kind: 'npm',
+      spec: 'fixture-' + i, capabilities: ['video'], version: '1.0.0',
+    }));
+    catalog.topic = items;
+    catalog.official = items.map((item, i) => i === 24 ? { ...item, id: 'flow' } : item);
+    catalog.installed = [{ enabled: true, current: { ...items[24], pluginKind: 'panel' } }];
+    ipcMain.removeHandler('gate');
+    ipcMain.handle('gate', (_, action) => ({ data: action === 'catalog' ? catalog : [] }));
+  }, catalog);
+  await page.reload();
+  const scroll = page.locator('.scroll');
+  const originalContainer = await scroll.elementHandle();
+  // 详情也可滚动，确保归零不是因为短内容自动截断。
+  await page.addStyleTag({ content: '.scroll-inner { min-height: 2200px }' });
+  const position = () => scroll.evaluate(async node => {
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    return node.scrollTop;
+  });
+  for (const tab of ['社区插件', '官方插件']) {
+    await scroll.getByRole('button', { name: tab, exact: true }).click();
+    const search = scroll.getByPlaceholder('搜索' + tab, { exact: false });
+    const cap = scroll.getByLabel(tab + '按能力筛选');
+    const sort = scroll.getByLabel('社区插件排序');
+    const query = tab === '社区插件' ? 'Fixture' : 'Fixt';
+    await search.fill(query);
+    await cap.click();
+    await page.getByRole('option', { name: '视频' }).click();
+    if (tab === '社区插件') {
+      await sort.click();
+      await page.getByRole('option', { name: '按名称' }).click();
+    }
+    for (const back of ['返回', '面包屑']) {
+      const row = scroll.getByText('Fixture 24', { exact: true });
+      await row.evaluate(node => node.scrollIntoView({ block: 'center' }));
+      const before = await position();
+      assert.ok(before > 100);
+      await row.click();
+      const button = scroll.getByText('← 返回', { exact: true });
+      await button.waitFor();
+      assert.equal(await originalContainer.evaluate(node => node.isConnected), true);
+      assert.equal(await position(), 0);
+      await scroll.evaluate(node => { node.scrollTop = 240; });
+      assert.equal(await position(), 240);
+      if (back === '返回') await button.click();
+      else await page.locator('header').getByText('插件', { exact: true }).click();
+      assert.equal(await search.inputValue(), query);
+      assert.match(await cap.innerText(), /视频/);
+      if (tab === '社区插件') assert.match(await sort.innerText(), /按名称/);
+      assert.equal(await position(), before);
+      await page.keyboard.press('Control+k');
+      await page.getByPlaceholder('搜索页面和产品').fill('other');
+      await page.keyboard.press('Escape');
+      assert.equal(await search.inputValue(), query);
+      assert.equal(await position(), before);
+    }
   }
 });

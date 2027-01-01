@@ -30,7 +30,7 @@ for (const name of ['preinstalled.json', 'plugin-market.json', 'market-submissio
 include('packages/gateway', 'package.json README.md');
 include(
   'packages/gateway/src',
-  'account-scheduler.ts analytics.ts app-updater.ts archive.ts changelog.ts code-bundle.ts code-install.ts core-plugins.ts dev-plugins.ts entitlements.ts executor.ts health.ts local-providers.ts media-preview.ts packages.ts plugin-host.ts plugin-registry.ts prerequisite-manager.ts registry-client.ts routes.ts service.ts storage-manager.ts',
+  'account-scheduler.ts analytics.ts app-updater.ts archive.ts task-filters.ts changelog.ts code-bundle.ts code-install.ts core-plugins.ts dev-plugins.ts entitlements.ts executor.ts health.ts local-providers.ts media-preview.ts packages.ts plugin-host.ts plugin-registry.ts prerequisite-manager.ts registry-client.ts routes.ts service.ts storage-manager.ts',
 );
 include(
   'desktop',
@@ -38,7 +38,7 @@ include(
 );
 include(
   'desktop/src',
-  'ThemeEffectsCanvas.tsx components.tsx icons.ts index.html index.tsx main.ts preload.ts profiles.ts theme.css tray.ts',
+  'ThemeEffectsCanvas.tsx ViewScroll.tsx components.tsx icons.ts index.html index.tsx main.ts preload.ts profiles.ts theme.css tray.ts',
 );
 include('desktop/src/workbench', 'kernel.ts');
 include(
@@ -50,14 +50,14 @@ include(
   'AccountModals.tsx AppModals.tsx AppUpdateModal.tsx CorePluginConfigModal.tsx InstallPluginModal.tsx ModelTestModal.tsx QuickNavModal.tsx TaskDetailModal.tsx VersionHistoryModal.tsx',
 );
 include('packages/ui', 'package.json README.md');
-include('packages/ui/src', 'forms.tsx icons.ts index.ts layout.tsx overlay.tsx primitives.tsx theme.css theme.ts');
+include('packages/ui/src', 'forms.tsx icons.ts index.ts layout.tsx pagination.tsx overlay.tsx primitives.tsx theme.css theme.ts');
 include(
   'packages/plugin-sdk',
   'package.json README.md check.mjs cli.mjs entitlement.mjs host.mjs index.d.ts index.mjs instantiate.mjs provider-test.mjs provider.mjs testing.mjs validation.mjs web-provider.mjs worker.mjs',
 );
 include(
   'tests/unit',
-  'account-benefits.test.mjs account-scheduler.test.mjs analytics-and-apikey.test.mjs app-updater.test.mjs atomic-rollback-and-trust.test.mjs changelog-updates.test.mjs community-web.test.mjs core-plugins.test.mjs dev-dx.test.mjs dev-plugins.test.mjs entitlement-and-failover.test.mjs extension-kinds.test.mjs flow-colab.test.mjs four-kinds-runtime.test.mjs health-backup-diag.test.mjs identity-and-multi-account.test.mjs media-preview.test.mjs migration-zero-loss.test.mjs non-provider-config-and-theme.test.mjs plugin-engine-v3.test.mjs plugin-install-modes.test.mjs plugin-platform-v2.test.mjs plugin-registry.test.mjs plugin-sdk.test.mjs plugins-protocol.test.mjs prerequisite-manager.test.mjs storage-manager.test.mjs storage-rpc.test.mjs ui-theme.test.mjs',
+  'account-benefits.test.mjs account-scheduler.test.mjs analytics-and-apikey.test.mjs app-updater.test.mjs atomic-rollback-and-trust.test.mjs changelog-updates.test.mjs community-web.test.mjs core-plugins.test.mjs dev-dx.test.mjs dev-plugins.test.mjs entitlement-and-failover.test.mjs extension-kinds.test.mjs flow-colab.test.mjs four-kinds-runtime.test.mjs health-backup-diag.test.mjs identity-and-multi-account.test.mjs media-preview.test.mjs migration-zero-loss.test.mjs non-provider-config-and-theme.test.mjs plugin-engine-v3.test.mjs plugin-install-modes.test.mjs plugin-platform-v2.test.mjs plugin-registry.test.mjs plugin-sdk.test.mjs plugins-protocol.test.mjs prerequisite-manager.test.mjs storage-manager.test.mjs storage-rpc.test.mjs pagination.test.mjs ui-theme.test.mjs',
 );
 include(
   'tests/integration',

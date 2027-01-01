@@ -9,7 +9,14 @@ export type ModelProbeResult = {
   reason?: string;
 };
 
+export function usePluginModelsTabState() {
+  const [modalityFilter, setModalityFilter] = useState('');
+  const [onlyAvailable, setOnlyAvailable] = useState(false);
+  return { modalityFilter, setModalityFilter, onlyAvailable, setOnlyAvailable };
+}
+
 export type PluginModelsTabProps = {
+  viewState: ReturnType<typeof usePluginModelsTabState>;
   target: any;
   pack: any;
   ext: any;
@@ -151,6 +158,7 @@ function offlineReasonMeta(model: any): { label: string; detail: string } {
 }
 
 export function PluginModelsTab({
+  viewState,
   target,
   pack,
   ext,
@@ -172,8 +180,7 @@ export function PluginModelsTab({
   onOpenRouteCheck,
   onProbeModels,
 }: PluginModelsTabProps) {
-  const [modalityFilter, setModalityFilter] = useState('');
-  const [onlyAvailable, setOnlyAvailable] = useState(false);
+  const { modalityFilter, setModalityFilter, onlyAvailable, setOnlyAvailable } = viewState;
   const [probing, setProbing] = useState(false);
   const [probeBusyId, setProbeBusyId] = useState('');
   const [probeDone, setProbeDone] = useState(0);

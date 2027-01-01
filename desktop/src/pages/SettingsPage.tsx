@@ -2,9 +2,11 @@ import React, { useEffect, useState } from 'react';
 import {
   Badge,
   Button,
+  Checkbox,
   Panel,
   Select,
   Spinner,
+  Switch,
   detectSystemPrefersDark,
   resolveTheme,
   type ThemeMode,
@@ -94,7 +96,13 @@ export type StorageManagerControls = {
   onMaintainDb: () => void;
 };
 
+export function useSettingsPageState() {
+  const [section, setSection] = useState<SectionId>('general');
+  return { section, setSection };
+}
+
 export type SettingsPageProps = {
+  viewState: ReturnType<typeof useSettingsPageState>;
   nav: readonly string[];
   settings: DesktopSettings;
   themeMode: ThemeMode;
@@ -112,7 +120,6 @@ export type SettingsPageProps = {
   cacheBusy: boolean;
   showStorageSection?: boolean;
   showBackupSection?: boolean;
-  sectionRequest?: { section: SectionId; seq: number } | null;
   storage?: StorageManagerControls;
   appUpdate?: AppUpdateInfo | null;
   appUpdateChecking?: boolean;
@@ -178,25 +185,7 @@ function SwitchRow({
         <div className="text-[13px] leading-5 font-medium text-ink">{title}</div>
         <small className="block mt-0.5 leading-5 text-muted">{hint}</small>
       </div>
-      <button
-        type="button"
-        role="switch"
-        aria-checked={checked}
-        aria-label={title}
-        disabled={disabled}
-        onClick={() => onToggle(!checked)}
-        className={
-          'relative h-6 w-11 shrink-0 rounded-full border transition-[background-color,border-color] duration-150 ' +
-          (checked ? 'bg-accent border-accent' : 'bg-base border-edge-strong')
-        }
-      >
-        <span
-          className={
-            'absolute top-1/2 -translate-y-1/2 left-0 h-[18px] w-[18px] rounded-full bg-white shadow-sm transition-transform duration-150 ' +
-            (checked ? 'translate-x-[22px]' : 'translate-x-0.5 border border-edge-strong/70')
-          }
-        />
-      </button>
+      <Switch size="md" checked={checked} aria-label={title} disabled={disabled} onChange={onToggle} />
     </div>
   );
 }
@@ -250,6 +239,7 @@ function themeHasCss(item: RegisteredThemeItem): boolean {
 }
 
 export function SettingsPage({
+  viewState,
   nav,
   settings,
   themeMode,
@@ -267,7 +257,6 @@ export function SettingsPage({
   cacheBusy,
   showStorageSection = true,
   showBackupSection = true,
-  sectionRequest,
   storage,
   appUpdate,
   appUpdateChecking,
@@ -283,7 +272,7 @@ export function SettingsPage({
   onRefreshCache,
   onClearCache,
 }: SettingsPageProps) {
-  const [section, setSection] = useState<SectionId>('general');
+  const { section, setSection } = viewState;
   const [includeLogs, setIncludeLogs] = useState(false);
   const visibleSections = SECTIONS.filter((item) => {
     if (item.id === 'cache' && !showStorageSection) return false;
@@ -296,18 +285,6 @@ export function SettingsPage({
       setSection('general');
     }
   }, [showStorageSection, showBackupSection, section]);
-
-  useEffect(() => {
-    if (!sectionRequest?.section) return;
-    if (
-      (!showStorageSection && sectionRequest.section === 'cache') ||
-      (!showBackupSection && sectionRequest.section === 'backup')
-    ) {
-      setSection('general');
-      return;
-    }
-    setSection(sectionRequest.section);
-  }, [sectionRequest?.seq, sectionRequest?.section, showStorageSection, showBackupSection]);
 
   const activeSection: SectionId =
     (!showStorageSection && section === 'cache') || (!showBackupSection && section === 'backup')
@@ -739,16 +716,12 @@ export function SettingsPage({
                     <span className="text-[11px] leading-4 text-muted mt-auto">缓存与日志合计</span>
                   </div>
                 </div>
-                <label className="inline-flex items-center gap-2 text-xs text-soft cursor-pointer select-none">
-                  <input
-                    type="checkbox"
-                    className="accent-accent"
-                    checked={includeLogs}
-                    disabled={loading || cacheBusy}
-                    onChange={(e) => setIncludeLogs(e.target.checked)}
-                  />
-                  同时清理日志文件
-                </label>
+                <Checkbox
+                  label="同时清理日志文件"
+                  checked={includeLogs}
+                  disabled={loading || cacheBusy}
+                  onChange={(e) => setIncludeLogs(e.target.checked)}
+                />
               </Panel>
             </>
           )}

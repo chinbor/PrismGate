@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Badge, Button, EmptyState, Input, Notice, Panel, Select, Tabs, Tag } from '../components.js';
+import { Badge, Button, ColorInput, EmptyState, Input, Notice, Panel, Range, Select, Switch, Tabs, Tag } from '../components.js';
 import { MarkdownView } from './MarkdownView.js';
 import type { RegisteredPanelItem } from './DeclarativePanelView.js';
 import { readThemeCss, themeDefaultPreset, themeHasCustomCss } from '../ThemeEffectsCanvas.js';
@@ -49,6 +49,8 @@ type ConfigField = {
 };
 
 export type NonProviderPluginDetailProps = {
+  tab: number;
+  setTab: (value: number) => void;
   ext: any;
   pack: any;
   logo: React.ReactNode;
@@ -191,25 +193,7 @@ function ConfigControl({
           </label>
           {field.description && <p className="m-0 mt-0.5 text-[11px] text-soft leading-relaxed">{field.description}</p>}
         </div>
-        <button
-          id={inputId}
-          type="button"
-          role="switch"
-          aria-checked={checked}
-          disabled={disabled}
-          onClick={() => onChange(!checked)}
-          className={
-            'relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition-colors duration-150 ' +
-            (checked ? 'bg-accent border-accent' : 'bg-hover border-edge-strong')
-          }
-        >
-          <span
-            className={
-              'inline-block size-3.5 rounded-full bg-on-accent shadow-sm transition-transform duration-150 ' +
-              (checked ? 'translate-x-[18px]' : 'translate-x-[2px]')
-            }
-          />
-        </button>
+        <Switch id={inputId} checked={checked} disabled={disabled} onChange={onChange} />
       </div>
     );
   }
@@ -239,15 +223,14 @@ function ConfigControl({
           {field.label}
         </label>
         <div className="flex items-center gap-2">
-          <input
-            id={inputId}
-            type="color"
+          <ColorInput id={inputId} disabled={disabled} value={hex} onChange={(e) => onChange(e.target.value)} />
+          <Input
+            compact
+            className="flex-1 bg-base"
+            value={String(value ?? '')}
             disabled={disabled}
-            value={hex}
             onChange={(e) => onChange(e.target.value)}
-            className="h-9 w-12 rounded-control border border-edge bg-base cursor-pointer"
           />
-          <Input value={String(value ?? '')} disabled={disabled} onChange={(e) => onChange(e.target.value)} />
         </div>
         {field.description && <p className="m-0 text-[11px] text-soft leading-relaxed">{field.description}</p>}
       </div>
@@ -271,8 +254,7 @@ function ConfigControl({
         </div>
         <div className="flex items-center gap-2">
           {hasRange && (
-            <input
-              type="range"
+            <Range
               min={field.min}
               max={field.max}
               step={typeof field.step === 'number' ? field.step : field.max! - field.min! <= 2 ? 0.01 : 1}
@@ -282,7 +264,8 @@ function ConfigControl({
               className="flex-1"
             />
           )}
-          <input
+          <Input
+            compact
             id={inputId}
             type="number"
             min={field.min}
@@ -291,7 +274,7 @@ function ConfigControl({
             disabled={disabled}
             value={Number.isFinite(num) ? num : ''}
             onChange={(e) => onChange(e.target.value === '' ? '' : Number(e.target.value))}
-            className="field w-24 tabular-nums"
+            className="w-24 bg-base tabular-nums"
           />
         </div>
         {field.description && <p className="m-0 text-[11px] text-soft leading-relaxed">{field.description}</p>}
@@ -304,13 +287,22 @@ function ConfigControl({
       <label htmlFor={inputId} className="text-xs font-medium text-ink">
         {field.label}
       </label>
-      <Input id={inputId} value={String(value ?? '')} disabled={disabled} onChange={(e) => onChange(e.target.value)} />
+      <Input
+        compact
+        id={inputId}
+        className="w-full bg-base"
+        value={String(value ?? '')}
+        disabled={disabled}
+        onChange={(e) => onChange(e.target.value)}
+      />
       {field.description && <p className="m-0 text-[11px] text-soft leading-relaxed">{field.description}</p>}
     </div>
   );
 }
 
 export function NonProviderPluginDetail({
+  tab,
+  setTab,
   ext,
   pack,
   logo,
@@ -330,7 +322,6 @@ export function NonProviderPluginDetail({
   onCopy,
   onOpenUrl,
 }: NonProviderPluginDetailProps) {
-  const [tab, setTab] = useState(0);
   const [configLoading, setConfigLoading] = useState(false);
   const [configSaving, setConfigSaving] = useState(false);
   const [configError, setConfigError] = useState('');
