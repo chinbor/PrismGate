@@ -13,14 +13,6 @@
       "label": "启用后台定时缓存维护",
       "type": "boolean",
       "default": true
-    },
-    {
-      "key": "assetMaxGb",
-      "label": "本地资产上限（GB）",
-      "type": "number",
-      "min": 1,
-      "max": 100,
-      "default": 5
     }
   ]
 }

@@ -1,5 +1,54 @@
 import React, { useEffect, useState } from 'react';
-import { Button, EmptyState, Panel, Select, Switch } from '../components.js';
+import { Button, ColorInput, EmptyState, Panel, Select, Switch } from '../components.js';
+
+export function buildPluginConfigPayload(
+  fields: any[],
+  draft: Record<string, any>,
+): Record<string, any> {
+  const payload: Record<string, any> = {};
+  for (const field of fields) {
+    if (!field?.key) continue;
+    const hasDraft = Object.prototype.hasOwnProperty.call(draft, field.key);
+    const raw = hasDraft ? draft[field.key] : field.default;
+    if (field.type === 'boolean') {
+      payload[field.key] = Boolean(raw);
+      continue;
+    }
+    if (field.type === 'number') {
+      if (raw === '' || raw === null || raw === undefined) {
+        if (typeof field.default === 'number' && Number.isFinite(field.default)) {
+          payload[field.key] = field.default;
+        }
+        continue;
+      }
+      const num = typeof raw === 'number' ? raw : Number(String(raw).trim());
+      if (!Number.isFinite(num)) {
+        throw Error(`请为「${field.label || field.key}」输入有效数字`);
+      }
+      if (typeof field.min === 'number' && num < field.min) {
+        throw Error(`「${field.label || field.key}」不能小于 ${field.min}`);
+      }
+      if (typeof field.max === 'number' && num > field.max) {
+        throw Error(`「${field.label || field.key}」不能大于 ${field.max}`);
+      }
+      payload[field.key] = num;
+      continue;
+    }
+    if (field.type === 'select') {
+      const value = raw === undefined || raw === null ? '' : String(raw);
+      if (value) payload[field.key] = value;
+      continue;
+    }
+    if (field.type === 'color') {
+      const value = raw === undefined || raw === null ? '' : String(raw).trim();
+      if (value) payload[field.key] = value;
+      else if (typeof field.default === 'string' && field.default.trim()) payload[field.key] = field.default.trim();
+      continue;
+    }
+    payload[field.key] = raw === undefined || raw === null ? '' : String(raw);
+  }
+  return payload;
+}
 
 export function PluginConfigPanel({
   pluginId,
@@ -90,8 +139,10 @@ export function PluginConfigPanel({
               setSaving(true);
               setMsg('');
               try {
-                const res = await onSaveConfig(draft, false);
+                const payload = buildPluginConfigPayload(fields, draft);
+                const res = await onSaveConfig(payload, false);
                 if (res?.config) setDraft(res.config);
+                else setDraft((prev) => ({ ...prev, ...payload }));
                 setMsg('配置已保存并生效');
               } catch (err: any) {
                 setMsg(err?.message || '保存失败');
@@ -107,7 +158,10 @@ export function PluginConfigPanel({
 
       <div className="mt-3 divide-y divide-edge/60">
         {fields.map((field: any) => {
-          const val = draft[field.key] ?? field.default ?? (field.type === 'boolean' ? false : '');
+          const hasDraft = Object.prototype.hasOwnProperty.call(draft, field.key);
+          const val = hasDraft
+            ? draft[field.key]
+            : (field.default ?? (field.type === 'boolean' ? false : ''));
           return (
             <div key={field.key} className="py-3 flex flex-wrap items-center justify-between gap-3">
               <div className="min-w-0 flex-1">
@@ -125,14 +179,36 @@ export function PluginConfigPanel({
                 ) : field.type === 'select' ? (
                   <Select
                     compact
+                    aria-label={field.label}
                     className="min-w-[190px]"
                     value={String(val ?? '')}
-                    options={(field.options || []).map((o: any) => ({ value: o.value, label: o.label }))}
-                    onChange={(next) => setDraft((prev) => ({ ...prev, [field.key]: next }))}
+                    options={(field.options || []).map((o: any) =>
+                      typeof o === 'string'
+                        ? { value: o, label: o }
+                        : { value: o.value, label: o.label ?? o.value },
+                    )}
+                    onChange={(e) => setDraft((prev) => ({ ...prev, [field.key]: e.target.value }))}
                   />
+                ) : field.type === 'color' ? (
+                  <div className="flex items-center gap-2">
+                    <ColorInput
+                      aria-label={field.label}
+                      value={/^#[0-9a-fA-F]{6}$/.test(String(val || '')) ? String(val) : '#f05110'}
+                      onChange={(e) => setDraft((prev) => ({ ...prev, [field.key]: e.target.value }))}
+                    />
+                    <input
+                      type="text"
+                      aria-label={`${field.label}色值`}
+                      className="field w-[150px] font-mono"
+                      placeholder={field.placeholder || '#f05110'}
+                      value={String(val ?? '')}
+                      onChange={(e) => setDraft((prev) => ({ ...prev, [field.key]: e.target.value }))}
+                    />
+                  </div>
                 ) : field.type === 'number' ? (
                   <input
                     type="number"
+                    aria-label={field.label}
                     className="field w-[140px] tabular-nums text-right"
                     min={field.min}
                     max={field.max}
@@ -147,6 +223,7 @@ export function PluginConfigPanel({
                 ) : (
                   <input
                     type="text"
+                    aria-label={field.label}
                     className="field w-[240px]"
                     placeholder={field.placeholder || ''}
                     value={String(val ?? '')}

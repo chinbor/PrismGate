@@ -34,13 +34,17 @@ async function loadTsModule(relPath) {
 }
 
 const coreMod = await loadTsModule('packages/gateway/src/core-plugins.ts');
+const workbenchMod = await loadTsModule('desktop/src/workbench/kernel.ts');
 const {
   CORE_PLUGINS,
   CORE_PLUGIN_IDS,
   WORKSPACE_PROFILES,
   createPluginKernel,
   resolveCorePluginStates,
+  resolveCorePluginConfig,
+  validateCorePluginConfig,
 } = coreMod;
+const { DEFAULT_WORKSPACE_PROFILES } = workbenchMod;
 
 async function startService(home, pluginsDir = join(root, 'plugins')) {
   const proc = spawn(process.execPath, [join(desktopDir, 'dist/service.cjs')], {
@@ -298,6 +302,37 @@ test('CORE_PLUGINS 清单与 resolveCorePluginStates：9 项默认全开，不�
     WORKSPACE_PROFILES.map((p) => p.id),
     ['full', 'gateway-minimal', 'creator-studio', 'mcp-developer'],
   );
+  // 前后端工作区预设 ID 与启用集合完全统一
+  assert.deepEqual(
+    DEFAULT_WORKSPACE_PROFILES.map((p) => ({ id: p.id, enabledIds: [...p.enabledIds].sort() })),
+    WORKSPACE_PROFILES.map((p) => ({ id: p.id, enabledIds: [...p.enabledIds].sort() })),
+  );
+
+  // 已隐藏的 5 项无效配置不再暴露于 configSchema，但旧已保存值平滑兼容不报错
+  const retiredByPlugin = {
+    'core.playground': { defaultTimeoutSec: 180 },
+    'core.routes': { cooldownSeconds: 90 },
+    'core.tasks': { autoArchiveDays: 45 },
+    'core.analytics': { defaultDays: 14 },
+    'core.storage': { autoCleanEnabled: false, assetMaxGb: 20 },
+  };
+  for (const [pluginId, legacySaved] of Object.entries(retiredByPlugin)) {
+    const def = CORE_PLUGINS.find((p) => p.id === pluginId);
+    assert.ok(def);
+    for (const retiredKey of Object.keys(legacySaved)) {
+      if (retiredKey === 'autoCleanEnabled') continue;
+      assert.equal(def.configSchema.some((f) => f.key === retiredKey), false, `${pluginId} 不应暴露 ${retiredKey}`);
+    }
+    const resolved = resolveCorePluginConfig(def, legacySaved);
+    const validated = validateCorePluginConfig(def, legacySaved);
+    if (pluginId === 'core.storage') {
+      assert.deepEqual(resolved, { autoCleanEnabled: false });
+      assert.deepEqual(validated, { autoCleanEnabled: false });
+    } else {
+      assert.deepEqual(resolved, {});
+      assert.deepEqual(validated, {});
+    }
+  }
 });
 
 test('service.cjs 端到端：catalog 默认值、toggleCorePlugin、跨重启持久化、applyWorkspaceProfile 与零数据破坏', { timeout: 30000 }, async (t) => {
@@ -352,6 +387,8 @@ test('service.cjs 端到端：catalog 默认值、toggleCorePlugin、跨重启�
     const stmt = seedDb.prepare('INSERT OR REPLACE INTO config VALUES(?,?)');
     stmt.run('groups', JSON.stringify([{ name: 'demo', targets: ['demo-http/demo'], policy: 'manual' }]));
     stmt.run('core-plugins', JSON.stringify({ 'core.themes': false }));
+    stmt.run('core-plugin-config/core.storage', JSON.stringify({ autoCleanEnabled: true, assetMaxGb: 12 }));
+    stmt.run('core-plugin-config/core.routes', JSON.stringify({ cooldownSeconds: 90 }));
     stmt.run('plugins', JSON.stringify(seedPlugins));
     stmt.run('overrides', JSON.stringify(seedOverrides));
     stmt.run('ext-accounts/demo-http', JSON.stringify(seedExtAccounts));
@@ -388,12 +425,12 @@ test('service.cjs 端到端：catalog 默认值、toggleCorePlugin、跨重启�
   assert.ok(mcp.tools.some(t => t.name === 'generate_video'));
   const id = 'core.storage';
   const storage = await activeService.rpc('corePluginConfig', { id });
-  assert.deepEqual(storage.config, { autoCleanEnabled: true, assetMaxGb: 5 });
-  const config = { autoCleanEnabled: false, assetMaxGb: 15 };
-  const saved = await activeService.rpc('saveCorePluginConfig', { id, config });
+  assert.deepEqual(storage.config, { autoCleanEnabled: true });
+  const config = { autoCleanEnabled: false };
+  const saved = await activeService.rpc('saveCorePluginConfig', { id, config: { ...config, assetMaxGb: 15 } });
   assert.deepEqual(saved.config, config);
   assert.deepEqual(saved.corePlugins.find(p => p.id === id).config, config);
-  for (const invalid of [null, [], { other: true }, { autoCleanEnabled: 'false' }, { assetMaxGb: 0 }, { assetMaxGb: 101 }, { assetMaxGb: 1.5 }]) {
+  for (const invalid of [null, [], { other: true }, { autoCleanEnabled: 'false' }]) {
     await assert.rejects(activeService.rpc('saveCorePluginConfig', { id, config: invalid }), /配置|必须/);
   }
   await activeService.rpc('saveCorePluginConfig', { id: 'core.mcp', config: { exposeVideo: false } });

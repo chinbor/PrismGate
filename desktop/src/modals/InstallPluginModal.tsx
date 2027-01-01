@@ -1,6 +1,7 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import { Button, Field, Notice, Spinner, Tabs, Tag } from '../components.js';
 import { MarkdownView } from '../pages/MarkdownView.js';
+import { PermissionValueTags, hasDeclaredPermissions, isUndeclaredCodePlugin, normalizePermissionValues } from '../pages/PermissionTags.js';
 import { compareSemver } from '../pages/PluginsPage.js';
 
 export function isSamePluginVersion(info: any): boolean {
@@ -378,6 +379,8 @@ export function ConfirmInstallModal({
           ? `https://www.npmjs.com/package/${item.packageName}`
           : ''));
   const perms = item.permissions;
+  const hasPerms = hasDeclaredPermissions(perms);
+  const undeclaredCodePermissions = isUndeclaredCodePlugin(item);
   const permDiff = item.permissionDiff;
   const prereqs: any[] = Array.isArray(item.prerequisites) ? item.prerequisites : [];
   const formatFsScope = (scope?: string) =>
@@ -389,6 +392,25 @@ export function ConfirmInstallModal({
           ? '宿主文件读写'
           : scope || '';
   const fsLabel = formatFsScope(perms?.filesystem);
+  const fullPermissionSummary = (() => {
+    if (!hasPerms) return '';
+    const lines: string[] = [];
+    const net = normalizePermissionValues(perms?.network);
+    const cli = normalizePermissionValues(perms?.cli);
+    if (net.length > 0) lines.push(`外网域名: ${net.join(', ')}`);
+    if (cli.length > 0) lines.push(`外部 CLI: ${cli.join(', ')}`);
+    if (typeof perms?.browser === 'boolean') lines.push(`浏览器控制: ${perms.browser ? '需要' : '不需要'}`);
+    if (fsLabel) lines.push(`文件范围: ${fsLabel}`);
+    return lines.join('\n');
+  })();
+  const undeclaredPermissionsWarning = undeclaredCodePermissions && (
+    <div className="my-2.5 rounded-panel border border-warning/50 bg-warning/10 p-3 space-y-1 text-xs">
+      <div className="font-semibold text-warning">未声明权限，将以完整本机权限运行</div>
+      <p className="m-0 text-ink/90 leading-relaxed">
+        该代码插件未提供 permissions 声明，无法启用受限权限沙箱。请务必先核对来源与源码后再决定是否安装。
+      </p>
+    </div>
+  );
   const changelogContent =
     (typeof item.changelogRange === 'string' && item.changelogRange.trim()) ||
     (typeof item.changelog === 'string' && item.changelog.trim()) ||
@@ -408,9 +430,14 @@ export function ConfirmInstallModal({
             </small>
           </div>
           <div className="r wrap gap-1 shrink-0">
-            {securityLevel === 'pass' && (
+            {securityLevel === 'pass' && !undeclaredCodePermissions && (
               <span className="inline-flex items-center h-5 px-1.5 rounded-md border border-positive/30 bg-positive/10 text-[10.5px] font-medium text-positive whitespace-nowrap">
                 安全扫描通过
+              </span>
+            )}
+            {undeclaredCodePermissions && (
+              <span className="inline-flex items-center h-5 px-1.5 rounded-md border border-warning/40 bg-warning/10 text-[10.5px] font-medium text-warning whitespace-nowrap">
+                未声明权限
               </span>
             )}
             {(item.capabilities || []).map((c: string) => (
@@ -471,6 +498,7 @@ export function ConfirmInstallModal({
         {transferredNotice}
         {hostCompatCard}
         {securityReportCard}
+        {undeclaredPermissionsWarning}
         <Notice>
           <strong className="text-ink">当前已是最新版本 v{item.version}，无需升级。</strong>
           {item.commit && (
@@ -525,6 +553,7 @@ export function ConfirmInstallModal({
         {transferredNotice}
         {hostCompatCard}
         {securityReportCard}
+        {undeclaredPermissionsWarning}
         {unverifiedGitWarning}
         <div
           className={
@@ -695,6 +724,7 @@ export function ConfirmInstallModal({
       {transferredNotice}
       {hostCompatCard}
       {securityReportCard}
+      {undeclaredPermissionsWarning}
       {unverifiedGitWarning}
       {item.codePlugin && (
         <Notice>
@@ -704,18 +734,39 @@ export function ConfirmInstallModal({
             <strong className="text-warning">此社区插件含可执行代码，仅在信任来源时确认安装。</strong>
           )}
           <p className="mt-0.5">
-            插件在独立进程中运行，仍可访问本机文件和网络 · 安装文件（{item.fileList.length} 个）：
-            <span className="font-mono text-[11px]">{item.fileList.join(', ')}</span>
+            插件在独立进程中运行，仍可访问本机文件和网络 · 安装文件（{(item.fileList || []).length} 个）：
+            <span className="font-mono text-[11px]">{(item.fileList || []).join(', ')}</span>
           </p>
         </Notice>
       )}
-      {perms && (
+      {hasPerms && (
         <div className="my-2.5 rounded-panel border border-edge bg-base/45 p-3 space-y-1.5">
-          <div className="text-xs font-medium text-ink">声明权限清单</div>
-          <div className="flex flex-wrap gap-1.5 text-[11px]">
-            {perms.network?.length > 0 && <Tag>外网域名：{perms.network.join(', ')}</Tag>}
-            {perms.cli?.length > 0 && <Tag>外部 CLI：{perms.cli.join(', ')}</Tag>}
-            {typeof perms.browser === 'boolean' && (
+          <div className="flex items-center justify-between gap-2">
+            <div className="text-xs font-medium text-ink">声明权限清单</div>
+            {fullPermissionSummary && (
+              <Button
+                size="sm"
+                variant="ghost"
+                onClick={() => copyText(fullPermissionSummary, '权限清单已复制')}
+              >
+                复制完整清单
+              </Button>
+            )}
+          </div>
+          <div className="flex flex-wrap gap-1.5 text-[11px] min-w-0">
+            {normalizePermissionValues(perms?.network).length > 0 && (
+              <>
+                <small className="text-[11px] text-muted self-center">外网域名</small>
+                <PermissionValueTags values={perms.network} className="" wrap />
+              </>
+            )}
+            {normalizePermissionValues(perms?.cli).length > 0 && (
+              <>
+                <small className="text-[11px] text-muted self-center">外部 CLI</small>
+                <PermissionValueTags values={perms.cli} className="" wrap />
+              </>
+            )}
+            {typeof perms?.browser === 'boolean' && (
               <Tag>浏览器控制：{perms.browser ? '需要' : '不需要'}</Tag>
             )}
             {fsLabel && <Tag>文件范围：{fsLabel}</Tag>}

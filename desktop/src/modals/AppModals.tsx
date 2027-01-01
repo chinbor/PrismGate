@@ -5,7 +5,7 @@ import { compareSemver } from '../pages/PluginsPage.js';
 import { ACCOUNT_MODAL_NAMES, AccountModals } from './AccountModals.js';
 import { ConfirmInstallModal, InstallPluginModal, isSamePluginVersion } from './InstallPluginModal.js';
 import { ModelTestModal } from './ModelTestModal.js';
-import { ConfirmActionModal, QuickNavModal } from './QuickNavModal.js';
+import { ConfirmActionModal } from './QuickNavModal.js';
 import { TaskDetailModal } from './TaskDetailModal.js';
 import { VersionHistoryModal } from './VersionHistoryModal.js';
 
@@ -14,8 +14,6 @@ export type AppModalsProps = {
   close: () => void;
   spec: string;
   setSpec: (v: string) => void;
-  q: string;
-  setQ: (v: string) => void;
   src: number;
   setSrc: (v: number) => void;
   info: any;
@@ -30,19 +28,13 @@ export type AppModalsProps = {
   loading: boolean;
   err: string;
   setErr: (v: string) => void;
-  nav: readonly string[];
-  glyph: readonly number[];
-  pageKeys?: readonly string[];
-  enabledPageKeys?: Set<string>;
   products: any[];
-  match: (value: string) => boolean;
   tr: (value: string) => string;
   state: (p: any) => any;
   logo: (p: any) => ReactNode;
   fetchMediaPreview?: FetchMediaPreview;
   onOpenUrl?: (url: string) => void;
   mediaPreview?: (url: string, kind: 'image' | 'video' | 'audio', alt?: string) => ReactNode;
-  setPage: (p: number, prod?: string, detail?: boolean) => void;
   mutate: (action: string, args?: any) => void;
   preview: (source: string, spec: string) => void;
   openVersionHistory?: (id: string) => void;
@@ -96,7 +88,6 @@ export function AppModals(props: AppModalsProps) {
       : 'default';
 
   const renderContent = () => {
-    if (modal === '快速前往') return <QuickNavModal {...props} />;
     if (modal === '安装插件') return <InstallPluginModal {...props} />;
     if (modal === '确认安装') return <ConfirmInstallModal {...props} />;
     if (modal === '版本回滚') {

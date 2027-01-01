@@ -7,14 +7,5 @@
   "pageKey": "route",
   "defaultEnabled": true,
   "disableImpact": "隐藏路由策略页，且停用 group/* 路由组转发（仅保留直连模型）",
-  "configSchema": [
-    {
-      "key": "cooldownSeconds",
-      "label": "故障熔断冷却（秒）",
-      "type": "number",
-      "min": 10,
-      "max": 600,
-      "default": 60
-    }
-  ]
+  "configSchema": []
 }

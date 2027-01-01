@@ -1,7 +1,14 @@
 import React, { useState } from 'react';
 import { Button, EmptyState, Field, Panel, Row, Select, Tag } from '../components.js';
 
-const AUTO_ALIASES = ['auto/text-best', 'auto/image-best', 'auto/video-best', 'auto/tts-best', 'auto/music-best'];
+const AUTO_ALIASES = [
+  'auto/text-best',
+  'auto/image-best',
+  'auto/video-best',
+  'auto/tts-best',
+  'auto/music-best',
+  'auto/transcribe-best',
+];
 
 async function callGate(action: string, args: any = {}) {
   const r = await (window as any).gate.call(action, args);

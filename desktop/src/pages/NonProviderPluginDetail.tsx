@@ -3,6 +3,12 @@ import { Badge, Button, ColorInput, EmptyState, Input, Notice, Panel, Range, Sel
 import { MarkdownView } from './MarkdownView.js';
 import { PluginLogsPanel } from './PluginLogsPanel.js';
 import type { RegisteredPanelItem } from './DeclarativePanelView.js';
+import {
+  PermissionValueTags,
+  hasDeclaredPermissions,
+  isUndeclaredCodePlugin,
+  normalizePermissionValues,
+} from './PermissionTags.js';
 import { readThemeCss, themeDefaultPreset, themeHasCustomCss } from '../ThemeEffectsCanvas.js';
 
 const MIDDLEWARE_STAGES = [
@@ -396,11 +402,24 @@ export function NonProviderPluginDetail({
     setConfigError('');
     try {
       const payload: Record<string, unknown> = {};
-      for (const field of allFields) {
-        const raw = draft[field.key];
-        if (field.type === 'boolean') payload[field.key] = Boolean(raw);
-        else if (field.type === 'number') payload[field.key] = Number(raw);
-        else payload[field.key] = raw == null ? '' : String(raw);
+      if (!reset) {
+        for (const field of allFields) {
+          const raw = draft[field.key];
+          if (field.type === 'boolean') payload[field.key] = Boolean(raw);
+          else if (field.type === 'number') {
+            if (raw === '' || raw === null || raw === undefined) {
+              if (typeof field.default === 'number' && Number.isFinite(field.default)) {
+                payload[field.key] = field.default;
+              }
+              continue;
+            }
+            const num = Number(raw);
+            if (!Number.isFinite(num)) throw Error(`请为「${field.label}」输入有效数字`);
+            payload[field.key] = num;
+          } else {
+            payload[field.key] = raw == null ? '' : String(raw);
+          }
+        }
       }
       await onSaveConfig(payload, reset);
       await onCatalogRefresh();
@@ -547,42 +566,71 @@ export function NonProviderPluginDetail({
 
           <Panel className="mb-0">
             <div className="panel-title mb-3">权限与安全体检</div>
-            <div className="flex items-center flex-wrap gap-1.5">
-              <small className="text-[11px] text-muted mr-1">声明权限</small>
-              {permissions?.network?.length > 0 && <Tag className="h-6 leading-none">外网：{permissions.network.join(', ')}</Tag>}
-              {permissions?.cli?.length > 0 && <Tag className="h-6 leading-none">CLI：{permissions.cli.join(', ')}</Tag>}
-              {typeof permissions?.browser === 'boolean' && (
-                <Tag className="h-6 leading-none">浏览器：{permissions.browser ? '需要' : '不需要'}</Tag>
-              )}
-              {permissions?.filesystem && (
-                <Tag className="h-6 leading-none">
-                  文件：
-                  {permissions.filesystem === 'none'
-                    ? '无'
-                    : permissions.filesystem === 'plugin-data'
-                      ? '插件数据目录'
-                      : '宿主目录'}
-                </Tag>
-              )}
-              {!permissions && <span className="text-[12px] text-muted">未声明额外权限</span>}
-            </div>
-            <div className="mt-3 pt-3 border-t border-edge/70 flex items-center flex-wrap gap-2">
-              <Badge
-                good={!security || security.level === 'pass'}
-                value={
-                  security?.level === 'block'
-                    ? '体检未通过'
-                    : security?.level === 'warn'
-                      ? '体检有警告'
+            {(() => {
+              const hasPerms = hasDeclaredPermissions(permissions);
+              const undeclaredCode = isUndeclaredCodePlugin(pack, ext);
+              const badgeTone =
+                security?.level === 'block'
+                  ? 'danger'
+                  : security?.level === 'warn' || undeclaredCode
+                    ? 'warn'
+                    : 'success';
+              const badgeLabel =
+                security?.level === 'block'
+                  ? '体检未通过'
+                  : security?.level === 'warn'
+                    ? '体检有警告'
+                    : undeclaredCode
+                      ? '未声明权限 · 完整本机权限'
                       : security
                         ? '体检通过'
-                        : '沿用安装时安全校验'
-                }
-              />
-              {Array.isArray(security?.findings) && security.findings.length > 0 && (
-                <span className="text-[11px] text-muted">{security.findings.length} 条发现</span>
-              )}
-            </div>
+                        : '沿用安装时安全校验';
+              return (
+                <>
+                  {undeclaredCode ? (
+                    <div className="rounded-control border border-warning/45 bg-warning/10 px-3 py-2 text-xs text-warning font-medium">
+                      未声明权限，将以完整本机权限运行
+                    </div>
+                  ) : (
+                    <div className="flex items-center flex-wrap gap-1.5 min-w-0">
+                      <small className="text-[11px] text-muted mr-1">声明权限</small>
+                      {normalizePermissionValues(permissions?.network).length > 0 && (
+                        <>
+                          <small className="text-[11px] text-muted">外网</small>
+                          <PermissionValueTags values={permissions.network} />
+                        </>
+                      )}
+                      {normalizePermissionValues(permissions?.cli).length > 0 && (
+                        <>
+                          <small className="text-[11px] text-muted">CLI</small>
+                          <PermissionValueTags values={permissions.cli} />
+                        </>
+                      )}
+                      {typeof permissions?.browser === 'boolean' && (
+                        <Tag className="h-6 leading-none">浏览器：{permissions.browser ? '需要' : '不需要'}</Tag>
+                      )}
+                      {permissions?.filesystem && (
+                        <Tag className="h-6 leading-none">
+                          文件：
+                          {permissions.filesystem === 'none'
+                            ? '无'
+                            : permissions.filesystem === 'plugin-data'
+                              ? '插件数据目录'
+                              : '宿主目录'}
+                        </Tag>
+                      )}
+                      {!hasPerms && <span className="text-[12px] text-muted">未声明额外权限</span>}
+                    </div>
+                  )}
+                  <div className="mt-3 pt-3 border-t border-edge/70 flex items-center flex-wrap gap-2">
+                    <Badge tone={badgeTone} value={badgeLabel} />
+                    {Array.isArray(security?.findings) && security.findings.length > 0 && (
+                      <span className="text-[11px] text-muted">{security.findings.length} 条发现</span>
+                    )}
+                  </div>
+                </>
+              );
+            })()}
           </Panel>
         </>
       )}

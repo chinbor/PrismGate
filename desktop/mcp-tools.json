@@ -13,7 +13,8 @@
             "image",
             "video",
             "music",
-            "audio"
+            "audio",
+            "transcribe"
           ],
           "default": "all"
         },
@@ -245,7 +246,8 @@
           "enum": [
             "image",
             "video",
-            "audio"
+            "audio",
+            "transcribe"
           ],
           "default": "image"
         }
