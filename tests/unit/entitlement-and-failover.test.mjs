@@ -343,3 +343,59 @@ test('异步轮询未传 model 时自动从历史任务恢复纯模型 ID 传给
   assert.equal(polled.status, 200);
   assert.equal(calls[1].model, 'm');
 });
+
+test('语音和转写优先按分类选模，名称仅匹配缺少分类的旧目录', async t => {
+  const ctx = context([account]);
+  const list = [{ id: 'whisper-tts', category: 'audio' }, { id: 'legacy-tts' }, { id: 'legacy-asr' },
+    { id: 'voice', category: 'speech' }, { id: 'listen', category: 'transcribe' }];
+  const app = router(async (action, args) => {
+    if (action === 'verify') return { principal: 'test' };
+    if (action === 'status') return [{ id: 'demo2api', running: true }];
+    if (action === 'models') return list.map(m => ({ ...m, accountId: 'a' }));
+    if (action === 'execute') return { status: 200, body: { selected: args.model } };
+    assert.fail(action);
+  }, ctx.store.read, () => assert.fail()).createApp();
+  t.after(() => app.close());
+  const post = async (url, model) => (await app.inject({ method: 'POST', url: '/v1/audio/' + url,
+    headers: { authorization: 'Bearer fixture' }, payload: { model } })).json().selected;
+  assert.equal(await post('speech', 'auto/tts-best'), 'voice');
+  assert.equal(await post('transcriptions', 'auto/transcribe-best'), 'listen');
+  assert.equal(await post('transcriptions', 'whisper-tts'), 'listen');
+  list.splice(3);
+  assert.equal(await post('speech', 'auto/tts-best'), 'legacy-tts');
+  assert.equal(await post('transcriptions', 'unknown'), 'legacy-asr');
+});
+
+test('execution 独立于认证方式，无地址原生任务可轮询，显式 HTTP 优先于旧 mode', async t => {
+  const home = mkdtempSync(join(tmpdir(), 'pg-execution-'));
+  const ctx = context([{ ...account, mode: 'api-key', apiKey: 'fixture' }]);
+  let endpoint = { execution: 'plugin', accountId: 'a' };
+  const native = [];
+  const run = executor(home, {
+    has: () => true,
+    callPlugin(_, action, args) {
+      if (action === 'endpoint') return endpoint;
+      assert.equal(action, 'execute');
+      native.push(args);
+      return args.task ? { state: 'succeeded', body: { text: 'finished' } }
+        : { state: 'processing', remote: 'job-1' };
+    },
+  }, ctx.store.read);
+  t.after(() => { run.close(); rmSync(home, { recursive: true, force: true, maxRetries: 5 }); });
+  const request = { principal: 'desktop', external: true, product: 'demo', accountId: 'a',
+    model: 'm', kind: 'video', body: { model: 'demo/m' } };
+  const pending = await run('execute', request);
+  assert.equal(pending.body.status, 'processing');
+  const done = await run('execute', { principal: 'desktop', task: pending.body.id, kind: 'video' });
+  assert.equal(done.body.status, 'succeeded');
+  assert.equal(native[1].remote, 'job-1');
+  assert.equal(native[1].webRevision, undefined);
+  endpoint = { execution: 'openai-http', mode: 'web', accountId: 'a', baseUrl, apiKey: 'fixture' };
+  t.mock.method(globalThis, 'fetch', async (url, init) => {
+    assert.equal(url, baseUrl + '/chat/completions');
+    assert.equal(init.headers.Authorization, 'Bearer fixture');
+    return Response.json({ text: 'http' });
+  });
+  assert.equal((await run('execute', { ...request, kind: 'chat' })).body.text, 'http');
+  assert.equal(native.length, 2);
+});

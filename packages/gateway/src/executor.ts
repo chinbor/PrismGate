@@ -324,7 +324,8 @@ export function executor(home: string, host: PluginHost, read: (id: string) => a
       cookies: target => sessionCookies(target, account()?.session?.cookies),
       bridge() {
         const profileId = account()?.profileId;
-        if (profileId) return { home, product: job.product, profileId, origin: job.origin };
+        if (profileId) return { home, product: job.product, profileId, origin: job.origin,
+          manifest: host.manifestFor?.(job.product) };
       },
     };
   }
@@ -514,7 +515,13 @@ export function executor(home: string, host: PluginHost, read: (id: string) => a
     return rows.map(normalize);
   }
   async function endpoint(id: string, accountId?: string) {
-    if (host.has?.(id)) return host.callPlugin(id, 'endpoint', { accountId });
+    if (host.has?.(id)) {
+      const ep = await host.callPlugin(id, 'endpoint', { accountId });
+      const execution = ep.execution ?? (ep.mode === 'web' || ep.mode === 'stdio' ? 'plugin' : 'openai-http');
+      if (execution === 'plugin') return { ...ep, execution, baseUrl: ep.baseUrl || 'plugin:' + id };
+      if (execution !== 'openai-http' || !ep.baseUrl || !ep.apiKey) throw Error('插件执行端点无效');
+      return { ...ep, execution };
+    }
     const item = read('plugins')?.[id];
     const account = (read('ext-accounts/' + id) || []).find(
       (a: any) => a.enabled && (!accountId || a.id === accountId),
@@ -526,7 +533,7 @@ export function executor(home: string, host: PluginHost, read: (id: string) => a
       (account.baseUrl && account.baseUrl !== item.current.runtime.baseUrl)
     )
       throw Error('插件地址或账号已变更');
-    return { baseUrl: item.current.runtime.baseUrl, apiKey: account.apiKey, accountId: account.id, revision: account.revision };
+    return { execution: 'openai-http', baseUrl: item.current.runtime.baseUrl, apiKey: account.apiKey, accountId: account.id, revision: account.revision };
   }
   function finish(id: string, status: string, result: any, failure?: number) {
     db.prepare(
@@ -535,7 +542,7 @@ export function executor(home: string, host: PluginHost, read: (id: string) => a
   }
   const claim = db.prepare('SELECT kind,task FROM request_claims WHERE owner=? AND request=?');
   async function notifyCancel(job: any, id: string) {
-    if (String(job?.origin).startsWith('stdio:')) {
+    if (/^(stdio|plugin):/.test(String(job?.origin))) {
       const result = await host.callPlugin(String(job.product), 'cancel', { runId: id }).catch(() => null);
       if (result?.cancelled) return 'plugin';
     }
@@ -663,6 +670,7 @@ export function executor(home: string, host: PluginHost, read: (id: string) => a
     const request = asynchronous && a.requestId ? String(a.requestId) : null;
     const digest = request ? requestDigest(kind, a.originalBody ?? body) : null;
     const ep = await endpoint(product, selected);
+    const stdio = ep.execution === 'plugin' && ep.mode === 'stdio';
     // endpoint 可能经过异步 RPC。复查后到获取租约、建单之间不能再等待。
     const concurrent = request && !attempt.inserted && replay(a);
     if (concurrent) return concurrent;
@@ -670,7 +678,7 @@ export function executor(home: string, host: PluginHost, read: (id: string) => a
         ep.accountId !== a.quote.accountId || ep.revision !== a.quote.revision ||
         !ep.apiKey || hash(ep.apiKey) !== a.quote.keyHash))
       return { status: 409, body: { code: 'QUOTE_STALE', error: '报价或账号已变化' } };
-    if (selected ? ep.accountId !== selected : ep.mode !== 'stdio' || ep.accountId !== 'local')
+    if (selected ? ep.accountId !== selected : !stdio || ep.accountId !== 'local')
       return { status: 403, body: { code: 'ACCOUNT_MISMATCH', error: '实际执行账号与已选账号不一致' } };
     if (prior && (prior.origin !== ep.baseUrl || !prior.remote)) return missing;
     const rawModel = a.model || prior?.model;
@@ -712,7 +720,7 @@ export function executor(home: string, host: PluginHost, read: (id: string) => a
     if (!task && accountId) {
       const state = scheduler.snapshot(product, accountId);
       const reason = state.state === 'verification' || state.state === 'expired' ? state.state
-        : ep.mode === 'stdio' ? null
+        : stdio ? null
         : executionDenial(product, a.model, accountId, read('ext-accounts/' + product), a.accountOptions);
       if (reason) {
         const exhausted = reason === 'exhausted';
@@ -787,7 +795,7 @@ export function executor(home: string, host: PluginHost, read: (id: string) => a
         if (!changes) return (request && replay(a)) || { status: 409, body: { error: '任务已提交' } };
         attempt.inserted = true;
       }
-      if (ep.mode === 'web' || ep.mode === 'stdio') {
+      if (ep.execution === 'plugin') {
         // 保持 status='submitting' 直到插件明确受理或返回结果，避免 stdio 插件拒单换号时 409 或遗留 running 僵尸任务。
         const nativeRes = await host.callPlugin(product, 'execute', {
           kind,
@@ -796,6 +804,7 @@ export function executor(home: string, host: PluginHost, read: (id: string) => a
           body: task ? undefined : { ...body, model: a.model || providerModel },
           accountId: ep.accountId,
           profileId: ep.profileId,
+          revision: ep.revision,
           webRevision: ep.mode === 'web' ? ep.revision : undefined,
           task,
           remote: prior?.remote,

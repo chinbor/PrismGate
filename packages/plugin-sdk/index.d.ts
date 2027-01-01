@@ -1,4 +1,4 @@
-export type PluginCapability = 'text' | 'image' | 'video' | 'music' | 'speech' | 'audio' | 'web' | 'build';
+export type PluginCapability = 'text' | 'image' | 'video' | 'music' | 'speech' | 'audio' | 'transcribe' | 'web' | 'build';
 
 export type PluginKind = 'provider' | 'theme' | 'panel' | 'middleware';
 
@@ -160,6 +160,7 @@ export interface PluginManifest {
   riskNote?: string;
   usage?: PluginUsage;
   permissions?: PluginPermissions;
+  mediaHosts?: string[];
   prerequisites?: PluginPrerequisite[];
   [key: string]: unknown;
 }
@@ -201,7 +202,7 @@ export interface AccountRecord {
   id: string;
   label: string;
   identity?: string;
-  mode?: 'web' | 'api-key';
+  mode?: 'web' | 'api-key' | 'device-oauth';
   profileId?: string;
   baseUrl?: string;
   enabled: boolean;
@@ -213,6 +214,7 @@ export interface AccountRecord {
 }
 
 export interface StoredAccount extends AccountRecord {
+  revision?: string;
   apiKey?: string;
   session?: Record<string, unknown>;
   sessionRevision?: string;
@@ -278,11 +280,21 @@ export interface PluginContext {
   pluginDir: string;
   manifest: PluginManifest;
   store: PluginStore;
+  config: { get(): Record<string, unknown> };
+  accounts: {
+    list(): Array<StoredAccount & { revision: string }>;
+    /** 成功后生成新 revision，账号不存在或版本已变化则返回 false。 */
+    update(accountId: string, expectedRevision: string,
+      patch: Partial<Omit<StoredAccount, 'id' | 'revision'>> & Record<string, unknown>): boolean;
+  };
+  lifecycle: { isRunning(): boolean };
   webFetch?: (profileId: string, url: string, init?: WebFetchInit) => Promise<WebFetchResponse>;
   webEval?: (profileId: string, url: string, script: string, opts?: WebEvalOptions) => Promise<any>;
 }
 
-export type ExtensionContext = Pick<PluginContext, 'manifest' | 'store'>;
+export type ExtensionContext = Pick<PluginContext, 'manifest' | 'store' | 'accounts' | 'lifecycle'> & {
+  config: PluginContext['config'] & Record<string, unknown>;
+};
 export interface MiddlewarePayload {
   action: 'execute';
   request: { body?: Record<string, unknown>; [key: string]: unknown };
@@ -384,7 +396,15 @@ export interface ExternalKeepaliveResult {
   error?: string;
 }
 
+export type PluginEndpoint =
+  | { execution: 'plugin'; accountId: string; baseUrl?: string; revision?: string; profileId?: string; mode?: string }
+  | { execution: 'openai-http'; accountId: string; baseUrl: string; apiKey: string; revision?: string; mode?: string }
+  | { mode: 'web'; accountId: string; profileId: string; baseUrl: string; revision: string }
+  | { mode: 'stdio'; accountId: string; baseUrl: string }
+  | { mode?: 'api-key'; apiKey: string; accountId: string; baseUrl: string; revision?: string };
+
 export interface PluginExecuteRequest {
+  revision?: string;
   model: string;
   accountId?: string;
   profileId?: string;
@@ -464,10 +484,7 @@ export interface PrismGatePlugin {
   endpoint?: (
     ctx: PluginContext,
     args?: { accountId?: string },
-  ) =>
-    | { mode: 'web'; accountId: string; profileId: string; baseUrl: string; revision: string }
-    | { mode: 'api-key'; apiKey: string; accountId: string; baseUrl: string }
-    | { apiKey: string; accountId: string; baseUrl: string };
+  ) => PluginEndpoint | Promise<PluginEndpoint>;
   models: (
     ctx: PluginContext,
     args?: { accountId?: string; pausedAccountIds?: string[]; force?: boolean },
@@ -487,6 +504,15 @@ export interface PrismGatePlugin {
   cancel?: (ctx: PluginContext, args?: { id?: string; [key: string]: unknown }) => Promise<boolean | void>;
   testModel?: (ctx: PluginContext, args: { model: string; prompt: string; kind?: string }) => Promise<any>;
   accounts: (ctx: PluginContext, op: string, args?: Record<string, unknown>) => Promise<any>;
+}
+
+export interface PluginFactoryTools {
+  provider: typeof provider;
+  webProvider: typeof webProvider;
+  buildCookieHeader: typeof buildCookieHeader;
+  cookieMap: typeof cookieMap;
+  buildSapisidAuth: typeof buildSapisidAuth;
+  failoverError: typeof failoverError;
 }
 
 export function summarizeAccounts(items?: Array<{ enabled?: boolean; status?: string }>): AccountSummary;

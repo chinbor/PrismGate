@@ -4,11 +4,17 @@
  * 统一封装：
  * 1. 网页登录态（mode: 'web'）与可选 API Key（mode: 'api-key'）双轨多账号存储；
  * 2. 脱离明文凭据外泄的账号列表与健康状态汇总；
- * 3. Google SAPISIDHASH 签名、Cookie 序列化、本机代理与 Electron 真浏览器栈桥接调用。
+ * 3. Cookie 序列化、本机代理与 Electron 真浏览器栈桥接调用。
  */
 import { evaluateEntitlement, formatUnavailableReason, mergeAccountModels } from './entitlement.mjs';
 import { createHash, randomUUID } from 'node:crypto';
-import { createOpenAIHttpPlugin, summarizeAccounts } from './index.mjs';
+import { createOpenAIHttpPlugin, summarizeAccounts, cookieMap } from './index.mjs';
+import { currentGoogleIdentity } from './google-web.mjs';
+export { buildSapisidAuth, currentGoogleIdentity } from './google-web.mjs';
+export { cookieMap };
+
+const displayLabel = value => typeof value === 'string' && value.length <= 64 &&
+  value.trim().length > 0 && !/[<>\p{Cc}]/u.test(value);
 
 export function buildCookieHeader(cookies = []) {
   const seen = new Map();
@@ -17,30 +23,6 @@ export function buildCookieHeader(cookies = []) {
     seen.set(c.name, String(c.value));
   }
   return [...seen.entries()].map(([k, v]) => `${k}=${v}`).join('; ');
-}
-
-export function cookieMap(cookies = []) {
-  const map = new Map();
-  for (const c of cookies) {
-    if (c?.name && c.value !== undefined) map.set(c.name, String(c.value));
-  }
-  return map;
-}
-
-export function buildSapisidAuth(cookies, origin) {
-  const map = cookieMap(cookies);
-  const ts = Math.floor(Date.now() / 1000);
-  const parts = [];
-  const sign = (label, val) => {
-    if (!val) return;
-    const digest = createHash('sha1').update(`${ts} ${val} ${origin}`).digest('hex');
-    parts.push(`${label} ${ts}_${digest}`);
-  };
-  const sapisid = map.get('SAPISID') || map.get('__Secure-3PAPISID');
-  sign('SAPISIDHASH', sapisid);
-  sign('SAPISID1PHASH', map.get('__Secure-1PAPISID'));
-  sign('SAPISID3PHASH', map.get('__Secure-3PAPISID'));
-  return parts.join(' ');
 }
 
 export function normalizeBaseUrl(value) {
@@ -65,31 +47,6 @@ export function normalizeBaseUrl(value) {
   return url.origin + url.pathname.replace(/\/+$/, '');
 }
 
-/**
- * 创建原生网页协议插件（同时兼容可选的 API Key 账号）。
- */
-// 仅从当前产品页面的账号控件取身份。禁止扫描对话、文档、账号切换列表。
-function currentGoogleIdentity(origin, reveal) {
-  if (location.origin !== origin) return null;
-  const values = new Set();
-  const add = value => {
-    if (typeof value !== 'string') return;
-    for (const match of value.matchAll(/[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}/gi))
-      values.add(match[0].toLowerCase());
-  };
-  add(window.WIZ_global_data?.oPEP7c);
-  for (const el of document.querySelectorAll(
-    'a[href^="https://accounts.google.com/SignOutOptions"], [aria-label^="Google Account:"], [aria-label^="Google 账号"], [aria-label^="Google 帐号"], ms-account-menu button, ms-user-menu button, [data-test-id="account-menu-button"]'
-  )) {
-    if (!el.getClientRects().length || el.closest('[role="menu"],[role="listbox"],[contenteditable="true"]')) continue;
-    for (const attr of ['aria-label', 'title', 'data-email']) add(el.getAttribute(attr));
-  }
-  if (values.size !== 1) return null;
-  if (reveal) return [...values][0];
-  const [user, domain] = [...values][0].split('@');
-  return user.slice(0, user.length > 4 ? 2 : 1) + '•••' + (user.length > 3 ? user.slice(-2) : '') + '@' + domain;
-}
-
 function maskedEmail(value) {
   if (typeof value !== 'string' || value.length > 254 ||
       !/^[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}$/i.test(value)) return null;
@@ -97,6 +54,7 @@ function maskedEmail(value) {
   return user.slice(0, user.length > 4 ? 2 : 1) + '•••' + (user.length > 3 ? user.slice(-2) : '') + '@' + domain;
 }
 
+/** 创建原生网页协议插件（同时兼容可选的 API Key 账号）。 */
 export function webProvider(spec) {
   const {
     id,
@@ -160,13 +118,12 @@ export function webProvider(spec) {
       ...Object.fromEntries(['computeUnits', 'unitsPerHour', 'tokens'].flatMap(key =>
         Number.isFinite(info?.[key]) && info[key] >= 0 ? [[key, info[key]]] : [])),
       ...(Array.isArray(info?.quotas) ? { quotas: info.quotas.slice(0, 6).flatMap(q =>
-        typeof q?.label === 'string' && /^[\p{L}\d _-]{1,16}$/u.test(q.label) &&
+        displayLabel(q?.label) &&
           Number.isSafeInteger(q.total) && q.total > 0 && Number.isSafeInteger(q.remaining) &&
           q.remaining >= 0 && q.remaining <= q.total
           ? [{ label: q.label, remaining: q.remaining, total: q.total }] : []) } : {}),
       ...(Number.isSafeInteger(info?.runtimeCount) && info.runtimeCount >= 0 ? { runtimeCount: info.runtimeCount } : {}),
-      ...(Array.isArray(info?.eligibleGpus) ? { eligibleGpus: [...new Set(info.eligibleGpus.filter(
-        gpu => typeof gpu === 'string' && /^[A-Z]\d{1,3}[A-Z]?$/.test(gpu)))].slice(0, 10) } : {}),
+      ...(Array.isArray(info?.eligibleGpus) ? { eligibleGpus: [...new Set(info.eligibleGpus.filter(displayLabel))].slice(0, 10) } : {}),
       modelCount: Number.isSafeInteger(info?.modelCount) && info.modelCount > 0 ? info.modelCount : null,
       note: spec.accountInfoNote || '产品未提供可核实的订阅与额度信息',
     };

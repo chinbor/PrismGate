@@ -49,3 +49,14 @@ import entry from '@prismgate/plugin-flow';
 const plugin = instantiate(entry);
 console.log(plugin.id);
 ```
+
+## 宿主内的代码插件
+
+认证由清单的 `accountDriver` 声明。`endpoint(ctx, { accountId })` 可以返回 `{ execution: 'plugin', accountId }`，让宿主调用插件的 `execute`。使用 API Key 或设备 OAuth 的插件也能走这条路径。返回 `{ execution: 'openai-http', accountId, baseUrl, apiKey }` 时，宿主负责转发。旧版 `mode: 'web'` 和 `mode: 'stdio'` 继续走插件执行。
+
+- `ctx.config.get()` 返回当前插件的配置和 `configSchema` 默认值。面板和中间件也可继续读取 `ctx.config` 上的旧字段。
+- `ctx.accounts.list()` 返回当前提供方的账号快照，可能包含凭据，禁止直接返回给前端或写入日志。`ctx.accounts.update(id, revision, patch)` 同步合并单条记录，成功返回 `true` 并生成新版本。返回 `false` 时请重新读取账号并核对状态。补丁不能包含 `id` 或 `revision`。面板和中间件没有提供方账号权限。
+- `ctx.lifecycle.isRunning()` 反映插件的启停开关。旧的 `ctx.store` 仍可使用。
+- 工厂可解构 `failoverError`，仅在明确拒单、允许切换账号重试时返回它。Google 网页辅助函数也可从 `@prismgate/plugin-sdk/google-web` 导入。
+
+语音合成和转写模型请分别声明 `category: 'speech'` 和 `category: 'transcribe'`。需要借用隔离会话预览媒体时，清单可声明 `mediaHosts` 域名列表，支持 `*.example.com`。未声明时使用 `permissions.network`。声明式包可在 `package.json` 的 `files` 中逐项列出 JSON、Markdown 和 SVG 静态文件。

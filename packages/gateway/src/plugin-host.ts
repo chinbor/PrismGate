@@ -1,5 +1,5 @@
-// @ts-expect-error SDK 校验模块没有独立的 .d.mts 声明
-import { resolvePluginConfig } from '../../plugin-sdk/validation.mjs';
+// @ts-expect-error SDK 上下文模块没有独立的 .d.mts 声明
+import { readConfig, updateAccount } from '../../plugin-sdk/context.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
@@ -262,9 +262,14 @@ class PluginProcess {
         if (msg.jsonrpc !== '2.0') throw Error();
         if (!this.shared && msg.method === 'storage') {
           const { key, op, value } = msg.params;
+          if (op === 'account-update') {
+            const ok = !extension && key === 'ext-accounts/' + id && updateAccount(opts, key, value);
+            this.send({ id: msg.id, result: ok });
+            return;
+          }
           if (typeof key !== 'string' || !['read', 'save'].includes(op)) throw Error();
           if (op === 'read' && (key === 'plugin-config/' + id || key === 'ext-config/' + id)) {
-            const resolved = resolvePluginConfig(manifest, opts.read('ext-config/' + id)).config;
+            const resolved = readConfig(manifest, opts);
             this.send({ id: msg.id, result: resolved ?? null });
             return;
           }
@@ -595,6 +600,9 @@ export class PluginHost {
     }
     return false;
   }
+  manifestFor(id: string) {
+    return this.external.get(id)?.manifest ?? products.find(p => p.id === id);
+  }
   registerExternal(manifest: any, dir: string) {
     const { id } = manifest || {};
     const isDev = Boolean(manifest?.devMount && manifest?.kind === 'dev');
@@ -755,12 +763,11 @@ export class PluginHost {
     if (external && !external.override) {
       if (!isCodeManifest(manifest) || (manifest.pluginKind || 'provider') !== (product.pluginKind || 'provider') ||
           (manifest.pluginKind !== 'panel' && manifest.pluginKind !== 'middleware' &&
-            manifest.accountDriver !== product.accountDriver))
+            (manifest.accountDriver ?? 'web') !== product.accountDriver))
         throw Error('社区插件清单无效');
-      manifest.service = product.service;
-    } else if (external?.override && product.service) {
-      manifest.service = product.service;
     }
+    manifest.service = product.service;
+    manifest.accountDriver ??= product.accountDriver;
     const thread = new PluginProcess(
       id,
       product.service,
@@ -880,7 +887,7 @@ export class PluginHost {
         }, timeoutMs);
       });
       const invoke = this.loadOne(id).then(proc => proc.invoke('middleware/invoke', {
-        hook, payload, config: resolvePluginConfig(extension.manifest, this.opts.read('ext-config/' + id)).config,
+        hook, payload, config: readConfig(extension.manifest, this.opts),
       }));
       return await Promise.race([invoke, deadline]);
     } finally {
@@ -891,7 +898,7 @@ export class PluginHost {
     const manifest = this.external.get(id)?.manifest;
     if (manifest?.pluginKind !== 'panel') throw Error('动态面板未启用');
     return (await this.loadOne(id)).invoke(method, {
-      args, config: resolvePluginConfig(manifest, this.opts.read('ext-config/' + id)).config,
+      args, config: readConfig(manifest, this.opts),
     });
   }
   async callPlugin(id: string, action: string, args: Record<string, unknown> = {}) {

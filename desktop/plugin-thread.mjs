@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 const { entryPath, manifest, dir, home } = workerData;
-import { instantiate } from '../packages/plugin-sdk/instantiate.mjs';
+import { contextCapabilities, instantiate } from '../packages/plugin-sdk/instantiate.mjs';
 
 const extension = manifest.pluginKind === 'middleware' || manifest.pluginKind === 'panel';
 const mod = await import(pathToFileURL(entryPath).href);
@@ -56,11 +56,14 @@ async function callWebBridge(endpoint, payload) {
 }
 
 const dataDir = process.env.PRISMGATE_PLUGIN_DATA_DIR || undefined;
+const scopedStore = { read: key => store('read', key), save: (key, value) => store('save', key, value) };
+const capabilitiesForPlugin = contextCapabilities(manifest, scopedStore, (key, value) => store('account-update', key, value));
 const ctx = {
   pluginDir: dir,
   ...(dataDir ? { dataDir } : {}),
   manifest,
-  store: { read: (key) => store('read', key), save: (key, value) => store('save', key, value) },
+  store: scopedStore,
+  ...capabilitiesForPlugin,
   async webFetch(profileId, url, init = {}) {
     const bodyBase64 =
       init.body instanceof Uint8Array || Buffer.isBuffer(init.body)
@@ -114,7 +117,7 @@ const capabilities = {
 
 async function invoke(action, args = {}) {
   if (extension) {
-    const privateCtx = { manifest, store: ctx.store };
+    const privateCtx = { manifest, store: ctx.store, ...capabilitiesForPlugin };
     if (action === 'status') return { id: manifest.id, running: true };
     if (action === 'middleware/invoke' && manifest.middleware?.hooks.includes(args.hook))
       return plugin.middleware(privateCtx, args.hook, args.payload);

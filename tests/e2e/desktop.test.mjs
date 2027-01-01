@@ -351,6 +351,7 @@ test('桌面隔离、交互、关窗重连与持久化', async () => {
     const localPkg = JSON.stringify({
       name: '@local/demo-video',
       version: '1.0.0',
+      files: ['prism-plugin.json', 'palette.json'],
       prismGate: { manifest: './prism-plugin.json' },
     });
     const localManifest = JSON.stringify({
@@ -363,6 +364,7 @@ test('桌面隔离、交互、关窗重连与持久化', async () => {
       capabilities: ['video'],
     });
     writeFileSync(join(localPluginDir, 'package.json'), localPkg);
+    writeFileSync(join(localPluginDir, 'palette.json'), '{}');
     writeFileSync(join(localPluginDir, 'prism-plugin.json'), localManifest);
     await app.evaluate(({ dialog }, dir) => {
       const original = dialog.showOpenDialog;
@@ -379,6 +381,8 @@ test('桌面隔离、交互、关窗重连与持久化', async () => {
     await page.locator('button').filter({ hasText: '立即安装' }).click();
     await page.locator('dialog[open]').waitFor({ state: 'hidden' });
     await page.getByRole('button', { name: /本地演示插件/ }).waitFor();
+    const installedDir = join(home, 'installed-plugins', 'local-demo-video');
+    assert.equal(readFileSync(join(installedDir, 'palette.json'), 'utf8'), '{}');
     assert.ok((await call('preview', { kind: 'example' })).error);
     const localManifestV2 = JSON.stringify({
       id: 'local-demo-video',

@@ -77,7 +77,7 @@ function localEvidence(plugin: any, account: any, model: any) {
 }
 
 type Evidence = ReturnType<typeof localEvidence>;
-type Model = CatalogModel<Evidence>;
+type Model = CatalogModel<Evidence> & { inferredCategory?: boolean };
 function summary(m: Model) {
   return {
     requiredTier: tierName(m.requiredTier ?? m.tier),
@@ -123,6 +123,7 @@ export async function fetchHttpModels(plugin: any, accountsList: any[], internal
       rows.push({
         id: m.id, requiredTier, quotaState, unavailableReason,
         category: typeof m.category === 'string' ? m.category : plugin.capabilities?.[0] || 'text',
+        ...(internal && !m.category && { inferredCategory: true }),
         ...(internal ? { evidence: localEvidence(plugin, account, m) } : {}),
       });
     }
@@ -171,6 +172,14 @@ function publicModel(model: Partial<Model> & { id: string }) {
     quota: evidence?.quota ?? { remaining: null, unit: null, source: null, asOf: null },
   };
 }
+// 显式分类优先。只有缺失分类的旧目录才允许按模型名推断，不能误用插件名。
+function categoryCandidates<T extends Model>(list: T[], kind: string) {
+  const exact = list.filter(m => m.category === kind && !m.inferredCategory);
+  const pattern = kind === 'speech' ? /tts|speech/i : kind === 'transcribe' ? /transcribe|whisper|asr|stt/i : null;
+  return [...exact, ...list.filter(m => (!m.category || m.inferredCategory) &&
+    (m.category === kind || pattern?.test(m.id.slice(m.id.indexOf('/') + 1))))];
+}
+
 const asyncKinds = new Set(['audio', 'video', 'image', 'transcribe']);
 const taskContract = {
   version: 1,
@@ -293,14 +302,12 @@ export function router(run: Run, read: (id: string) => any, save: (id: string, v
       'auto/video-best': 'video',
       'auto/music-best': 'music',
       'auto/tts-best': 'speech',
+      'auto/transcribe-best': 'transcribe',
       'auto/text-best': 'text',
     };
     if (Object.hasOwn(aliases, ref)) {
       const kind = aliases[ref];
-      const candidates = (await models()).filter(
-        (m) =>
-          m.category === kind || (kind === 'speech' && m.category === 'audio' && /tts|speech/i.test(m.id)),
-      );
+      const candidates = categoryCandidates(await models(), kind);
       if (!candidates.length) {
         const plugins = [...providers(), ...httpPlugins().map(x => x.current)];
         rejectBlockedProducts(plugins.filter(p => p.capabilities?.includes(kind)).map(p => p.id));
@@ -565,13 +572,9 @@ export function router(run: Run, read: (id: string) => any, save: (id: string, v
         let ref = body.model;
         if (kind === 'transcribe' && !ref.includes('/')) {
           const available = await models();
-          const exact = available.find((m) => m.id.endsWith('/' + ref));
-          const fallback =
-            exact ??
-            available.find(
-              (m) => m.category === 'transcribe' || (m.category === 'audio' && /transcribe|whisper|asr|stt/i.test(m.id)),
-            );
-          ref = fallback?.id ?? ref;
+          const candidates = categoryCandidates(available, kind);
+          const exact = candidates.find(m => m.id.endsWith('/' + ref));
+          ref = (exact ?? candidates.find(m => !m.unavailableReason) ?? candidates[0])?.id ?? ref;
         }
         let selectionError: unknown;
         const choice = await select(ref, req.headers['x-session-id'] || 'default').catch(error => {

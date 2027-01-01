@@ -5,6 +5,7 @@
   "main": "./index.mjs",
   "types": "./index.d.ts",
   "exports": {
+    "./google-web": "./google-web.mjs",
     "./instantiate": "./instantiate.mjs",
     "./entitlement": "./entitlement.mjs",
     "./validation": "./validation.mjs",
@@ -17,6 +18,8 @@
   "files": [
     "index.mjs",
     "instantiate.mjs",
+    "google-web.mjs",
+    "context.mjs",
     "entitlement.mjs",
     "index.d.ts",
     "validation.mjs",

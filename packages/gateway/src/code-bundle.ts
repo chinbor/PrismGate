@@ -51,6 +51,19 @@ export function bundleDigest(names: string[], files: Record<string, string>): st
   return sdkValidation.bundleDigest(names, files);
 }
 
+// 声明式包仅携带安全的文本和静态资源，不读取脚本或递归遍历目录。
+export function staticFiles(pkg: any): string[] {
+  const files = pkg.files ?? [];
+  if (!Array.isArray(files) || files.length > 40) throw Error('声明式插件文件列表无效');
+  const names = new Set(['package.json', 'prism-plugin.json']);
+  for (const file of files) {
+    const name = typeof file === 'string' ? file.replace(/^\.\//, '') : file;
+    if (!safeFile(name)) throw Error('声明式插件文件路径无效');
+    if (/\.(json|md|svg)$/i.test(name)) names.add(name);
+  }
+  return [...names];
+}
+
 export async function readBundle(pkg: any, m: any, input: any, load: (name: string) => Promise<string | undefined>) {
   const fileList = codeFiles(pkg, m);
   const bundleFiles: Record<string, string> = {};

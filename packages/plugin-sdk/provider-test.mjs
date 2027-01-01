@@ -22,6 +22,9 @@ test('仓库外打包、离线安装、独立线程和 HTTP 路由', async (t) =
   npm(dir, 'pack', import.meta.dirname, '--silent');
   npm(dir, 'install', '--ignore-scripts', './prismgate-plugin-sdk-1.0.0.tgz');
   const sdk = join(dir, 'node_modules/@prismgate/plugin-sdk');
+  const { instantiate } = await import(pathToFileURL(join(sdk, 'instantiate.mjs')));
+  const google = await import(pathToFileURL(join(sdk, 'google-web.mjs')));
+  assert.equal(instantiate(tools => tools.buildSapisidAuth), google.buildSapisidAuth);
   const seen = [];
   const upstream = createServer(async (req, res) => {
     const parts = [];
@@ -159,4 +162,44 @@ test('SDK 协议包在仓库外离线加载并隔离账号', async (t) => {
   `,
   );
   execFileSync(process.execPath, ['verify.mjs', ...ids], { cwd: dir, windowsHide: true, stdio: 'pipe' });
+});
+
+test('SDK 上下文隔离、默认配置、条件更新与工厂工具', async () => {
+  const { createMockPluginContext, createMockStore } = await import('./testing.mjs');
+  const { instantiate } = await import('./instantiate.mjs');
+  const store = createMockStore({ 'plugin-config/demo': { count: 4 }, 'ext-accounts/other': [{ id: 'z' }] });
+  const ctx = createMockPluginContext({ id: 'demo', store, manifest: { configSchema: [
+    { key: 'count', label: '次数', type: 'number', default: 1 },
+    { key: 'name', label: '名称', type: 'string', default: 'Demo' },
+  ] }, accounts: [{ id: 'a', revision: 'v1' }, { id: 'b' }] });
+  assert.deepEqual(ctx.config.get(), { count: 4, name: 'Demo' });
+  const [a, b] = ctx.accounts.list();
+  assert.equal(ctx.accounts.update('a', 'v1', { label: 'new' }), true);
+  assert.equal(ctx.accounts.update('a', 'v1', { label: 'old' }), false);
+  assert.equal(ctx.accounts.update('z', 'v1', {}), false);
+  assert.equal(ctx.accounts.list()[0].label, 'new');
+  assert.deepEqual(ctx.accounts.list()[1], b);
+  assert.deepEqual(store.read('ext-accounts/other'), [{ id: 'z' }]);
+  assert.equal(a.label, 'Mock Account 1');
+  assert.equal(ctx.lifecycle.isRunning(), true);
+  store.save('stopped', true);
+  assert.equal(ctx.lifecycle.isRunning(), false);
+  assert.equal(instantiate(({ failoverError }) => failoverError({ scope: 'account' })).cooldownScope, 'account');
+});
+
+test('通用 GPU 名称与配额标点保留，控制字符、HTML 和过长字段被过滤', async () => {
+  const { createMockPluginContext } = await import('./testing.mjs');
+  const { webProvider, buildSapisidAuth } = await import('./web-provider.mjs');
+  assert.equal(buildSapisidAuth, (await import('./google-web.mjs')).buildSapisidAuth);
+  const ctx = createMockPluginContext({ id: 'demo', accounts: [{ id: 'a' }] });
+  const valid = ['RTX 4090D', 'H100', 'MI300X', 'GPU / 80 GB'];
+  const labels = ['推理 · 图像/天 (Pro)', '配额（每小时）'];
+  const bad = ['<tag>', 'bad\nname', 'x'.repeat(65)];
+  const sdk = webProvider({ id: 'demo', webUrl: 'https://demo.invalid/', readAccountInfo: () => ({
+    eligibleGpus: [...valid, ...bad, ...valid],
+    quotas: [...labels, ...bad].map(label => ({ label, remaining: 1, total: 2 })),
+  }) });
+  const [row] = await sdk.accounts(ctx, 'accounts', { includeBenefits: true });
+  assert.deepEqual(row.accountInfo.eligibleGpus, valid);
+  assert.deepEqual(row.accountInfo.quotas.map(q => q.label), labels);
 });
