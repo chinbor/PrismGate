@@ -3,7 +3,9 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { bundleDigest, safeFile } from './code-bundle.js';
 import { isOfficialOverridePackage } from './plugin-registry.js';
-import { listActiveCheckpoints } from './task-checkpoint.js';
+import { getAppVersion } from './app-updater.js';
+// @ts-expect-error SDK 校验模块没有独立的 .d.mts 声明
+import { checkHostCompatibility, validateMinHostVersion } from '../../plugin-sdk/validation.mjs';
 import type { PluginHost } from './plugin-host.js';
 
 const RENAME_WAIT_BUF = new Int32Array(new SharedArrayBuffer(4));
@@ -28,12 +30,6 @@ type CodeInstallDependencies = {
   pluginHost: Pick<PluginHost, 'registerExternal' | 'unregisterExternal' | 'has'> & {
     registerOverride?: PluginHost['registerOverride'];
     loadOne?: (id: string, reload?: boolean) => Promise<unknown>;
-    callPlugin?: (id: string, action: string, args?: Record<string, unknown>) => Promise<unknown>;
-    list?: () => Array<{
-      id?: string;
-      invoke?: (action: string, args?: Record<string, unknown>) => Promise<unknown>;
-      drain?: () => void;
-    }>;
   };
   products: readonly { id?: string; service: string; version?: string }[];
   saveCodeVersion: (id: string, installed: Record<string, any>) => void;
@@ -322,6 +318,41 @@ export function samePluginSource(
   return { ok: true };
 }
 
+export function assertHostVersion(item: any, manifestText?: string) {
+  const versions = [item?.minHostVersion];
+  if (manifestText) versions.push(JSON.parse(manifestText).minHostVersion);
+  for (const value of versions) {
+    if (value == null) continue;
+    const check = checkHostCompatibility(validateMinHostVersion(value), getAppVersion());
+    if (!check.compatible) throw Error(check.reason || '宿主版本不兼容');
+  }
+}
+
+// 启动和自动回滚逐个隔离不兼容的版本，避免阻断其他插件的恢复。
+export function recheckInstalled(record: any, dir?: string) {
+  if (!record?.current) return;
+  const item = record.current;
+  try {
+    const file = dir && path.join(dir, 'prism-plugin.json');
+    let manifest: string | undefined;
+    if (file && fs.existsSync(file)) {
+      const stat = fs.lstatSync(file);
+      if (!stat.isFile() || stat.size > 262144) throw Error('插件清单无效');
+      manifest = fs.readFileSync(file, 'utf8');
+    }
+    assertHostVersion(item, manifest);
+    if (item.hostCompatible === false) {
+      item.hostCompatible = true;
+      delete item.hostCompatReason;
+    }
+  } catch (error) {
+    record.enabled = false;
+    item.hostCompatible = false;
+    item.hostCompatReason = error instanceof Error && /^(插件|当前|宿主)/.test(error.message)
+      ? error.message : '插件清单不可用';
+  }
+}
+
 export function createCodeInstaller({
   home,
   pluginHost,
@@ -331,46 +362,8 @@ export function createCodeInstaller({
 }: CodeInstallDependencies) {
   const installedRoot = path.resolve(home, 'installed-plugins');
   fs.mkdirSync(installedRoot, { recursive: true, mode: 0o700 });
-  const DRAIN_TIMEOUT_MS = 2000;
-  async function drainBeforeReplace(id: string) {
-    let active: ReturnType<typeof listActiveCheckpoints> = [];
-    try {
-      active = listActiveCheckpoints(id, home);
-    } catch {
-      active = [];
-    }
-    const notify = async () => {
-      if (typeof pluginHost.list === 'function') {
-        const proc = pluginHost.list().find((item) => item?.id === id);
-        if (proc && typeof proc.invoke === 'function') {
-          await proc.invoke('drain', { product: id, checkpoints: active });
-        }
-      }
-      if (typeof pluginHost.callPlugin === 'function' && pluginHost.has(id)) {
-        await pluginHost.callPlugin(id, 'drain', { product: id, checkpoints: active });
-      }
-    };
-    const canNotify =
-      typeof pluginHost.list === 'function' ||
-      (typeof pluginHost.callPlugin === 'function' && pluginHost.has(id));
-    if (!canNotify && !active.length) return;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    try {
-      await Promise.race([
-        notify().catch(() => {}),
-        new Promise<void>((resolve) => {
-          timer = setTimeout(resolve, DRAIN_TIMEOUT_MS);
-        }),
-      ]);
-    } catch {
-      // 排空失败或超时都不得阻塞热升级。
-    } finally {
-      if (timer) clearTimeout(timer);
-    }
-  }
   async function retirePlugin(id: string) {
-    await drainBeforeReplace(id);
-    await pluginHost.unregisterExternal(id);
+    await pluginHost.unregisterExternal(id, { drain: true });
   }
   function codeDir(id: string) {
     if (!/^[a-z][a-z0-9-]{1,62}$/.test(id) || !fs.lstatSync(installedRoot).isDirectory())
@@ -495,6 +488,7 @@ export function createCodeInstaller({
     }
     if (bundleDigest(item.fileList, files) !== item.bundleSha256)
       throw Error('上一版本快照 SHA-256 完整性校验失败');
+    assertHostVersion(item, files['prism-plugin.json']);
   }
 
   type CanaryOptions = {
@@ -520,6 +514,7 @@ export function createCodeInstaller({
     }
     if (!files || Object.keys(files).length !== fileList.length || bundleDigest(fileList, files) !== item.bundleSha256)
       throw Error('安装文件与预览不一致');
+    assertHostVersion(item, files['prism-plugin.json']);
     if (item.service && (products.some(p => p.service === item.service) ||
         Object.values(installed).some((x: any) => x.current.id !== id && x.current.service === item.service)))
       throw Error('插件服务标识冲突');
@@ -575,9 +570,10 @@ export function createCodeInstaller({
       }
       if (moved) renameDirSync(snapshotSaved ? prevDir : backup, dir);
       if (retiredPrev) renameDirSync(retired, prevDir);
+      recheckInstalled(old, dir);
       if (old) installed[id] = old;
       else delete installed[id];
-      if (persisted) saveCodeVersion(id, installed);
+      if (persisted || old?.current?.hostCompatible === false) saveCodeVersion(id, installed);
       if (executable && old?.enabled && !pluginHost.has(id) && fs.existsSync(dir)) {
         pluginHost.registerExternal(old.current, dir);
         if (pluginHost.loadOne) {
@@ -610,6 +606,7 @@ export function createCodeInstaller({
         Object.values(installed).some((x: any) => x.current.id !== id && x.current.service === old.previous.service))))
       throw Error('旧版本插件标识或服务冲突');
     if (!legacy) verifyCodeSnapshot(prevDir, old.previous);
+    else assertHostVersion(old.previous);
     const historyList: PluginVersionSnapshot[] = Array.isArray(old.history) ? [...old.history] : [];
     const temp = path.join(installedRoot, '.rollback-' + randomUUID().slice(0, 8));
     let movedCur = false, restoredPrev = false;
@@ -641,6 +638,8 @@ export function createCodeInstaller({
         renameDirSync(dir, prevDir);
       }
       if (movedCur) renameDirSync(temp, dir);
+      recheckInstalled(old, dir);
+      if (old.current.hostCompatible === false) saveCodeVersion(id, installed);
       if (executable && old.enabled && !pluginHost.has(id) && fs.existsSync(dir)) pluginHost.registerExternal(old.current, dir);
       throw error;
     }
@@ -649,6 +648,7 @@ export function createCodeInstaller({
   }
 
   async function tryRegisterOfficialOverride(item: any, dir: string): Promise<boolean> {
+    assertHostVersion(item);
     if (typeof pluginHost.registerOverride === 'function') {
       await pluginHost.registerOverride(item, dir);
       return true;
@@ -680,6 +680,7 @@ export function createCodeInstaller({
         bundleDigest(fileList, files) !== item.bundleSha256) {
       throw Error('安装文件与预览不一致');
     }
+    assertHostVersion(item, files['prism-plugin.json']);
     if (item.service !== builtinTarget.service) {
       throw Error('官方热覆盖服务标识与内置插件不一致');
     }
@@ -741,12 +742,13 @@ export function createCodeInstaller({
       }
       if (moved) renameDirSync(snapshotSaved ? prevDir : backup, dir);
       if (retiredPrev) renameDirSync(retired, prevDir);
-      if (persisted) {
+      recheckInstalled(old, dir);
+      if (persisted || old?.current?.hostCompatible === false) {
         if (old) overrides[id] = old;
         else delete overrides[id];
         persist(id, overrides);
       }
-      if (old?.current && fs.existsSync(dir)) {
+      if (old?.current && old.enabled !== false && fs.existsSync(dir)) {
         await tryRegisterOfficialOverride(old.current, dir);
       }
       if (pluginHost.loadOne) {
@@ -766,6 +768,7 @@ export function createCodeInstaller({
     if (!builtinTarget || !overrides[id]?.current) {
       throw Error('该插件未安装官方热覆盖版本');
     }
+    assertHostVersion(builtinTarget);
     const old = overrides[id];
     const dir = codeDir(id);
     const prevDir = prevCodeDir(id);
@@ -789,7 +792,7 @@ export function createCodeInstaller({
       overrides[id] = old;
       if (movedCur && fs.existsSync(tempDir)) renameDirSync(tempDir, dir);
       if (movedPrev && fs.existsSync(tempPrev)) renameDirSync(tempPrev, prevDir);
-      if (old?.current && fs.existsSync(dir)) {
+      if (old?.current && old.enabled !== false && fs.existsSync(dir)) {
         await tryRegisterOfficialOverride(old.current, dir);
       }
       throw error;
@@ -818,6 +821,7 @@ export function createCodeInstaller({
     if (isOfficial && target?.toBuiltin) {
       const builtinTarget = products.find((p) => p.id === id);
       if (!builtinTarget) throw Error('未找到指定官方插件');
+      assertHostVersion(builtinTarget);
       if (!old?.current) {
         return { ok: true, id, version: builtinTarget.version, isBuiltin: true };
       }
@@ -854,7 +858,7 @@ export function createCodeInstaller({
         storeMap[id] = old;
         if (movedCur && fs.existsSync(tempDir)) renameDirSync(tempDir, dir);
         if (movedPrev && fs.existsSync(tempPrev)) renameDirSync(tempPrev, prevDir);
-        if (old?.current && fs.existsSync(dir)) {
+        if (old?.current && old.enabled !== false && fs.existsSync(dir)) {
           await tryRegisterOfficialOverride(old.current, dir);
         }
         throw error;
@@ -990,10 +994,11 @@ export function createCodeInstaller({
       if (movedCur) renameDirSync(savedPrev ? prevDir : backup, dir);
       if (retiredPrev) renameDirSync(retiredPrevDir, prevDir);
       if (isOfficial) {
-        if (old?.current && fs.existsSync(dir)) {
+        if (old?.current && old.enabled !== false && fs.existsSync(dir)) {
           await tryRegisterOfficialOverride(old.current, dir);
         }
       } else if (old?.enabled && !pluginHost.has(id) && fs.existsSync(dir)) {
+        assertHostVersion(old.current);
         pluginHost.registerExternal(old.current, dir);
       }
       throw error;

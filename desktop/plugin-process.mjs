@@ -60,8 +60,10 @@ const stop = () => process.exit(1);
 if (isMainThread) process.stdin.on('end', stop);
 if (isMainThread) process.stdout.on('error', stop);
 if (isMainThread) createInterface({ input: process.stdin }).on('line', (line) => {
-  const frame = JSON.parse(line);
-  if (frame.jsonrpc !== '2.0') return stop();
+  let frame;
+  try { frame = JSON.parse(line); }
+  catch { return send({ id: null, error: { code: -32700, message: 'JSON 解析失败' } }); }
+  if (frame?.jsonrpc !== '2.0') return send({ id: null, error: { code: -32600, message: '无效请求' } });
   const { id, method, params } = frame;
   if (method === 'initialize' && !worker) {
     if (params.manifest.protocolVersion !== 1 && params.manifest.protocolVersion !== 2) return stop();
@@ -135,5 +137,5 @@ if (isMainThread) createInterface({ input: process.stdin }).on('line', (line) =>
     Atomics.store(msg.signal, 0, 1);
     Atomics.notify(msg.signal, 0);
     msg.reply.close();
-  } else stop();
+  } else if (id !== undefined) send({ id, error: { code: -32601, message: '插件不支持该操作' } });
 });
