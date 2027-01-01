@@ -845,6 +845,44 @@ test('更新脚本替换失败时回滚并写日志', { timeout: 60000 }, async 
     assert.equal(fs.readFileSync(path.join(installDir, 'runtime', 'node.exe'), 'utf8'), 'old-node');
     assert.equal(fs.readFileSync(path.join(installDir, 'desktop', 'dist', 'service.cjs'), 'utf8'), 'old-service');
     assert.match(fs.readFileSync(path.join(rootDir, 'apply-update.log'), 'utf8'), /失败/);
+    const result = JSON.parse(fs.readFileSync(path.join(rootDir, 'apply-update-result.json'), 'utf8'));
+    assert.equal(result.ok, false);
+    assert.match(String(result.message || ''), /失败|缺少关键文件|runtime/);
+    assert.equal(result.logPath, path.join(rootDir, 'apply-update.log'));
+  } finally {
+    await cleanupDir(rootDir);
+  }
+});
+
+test('更新脚本解压失败时写结果文件并清理 WorkRoot', { timeout: 60000 }, async () => {
+  if (process.platform !== 'win32') return;
+  const rootDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pg-apply-unzip-'));
+  const installDir = path.join(rootDir, 'install');
+  writeFakeInstall(installDir, 'old');
+  const zipPath = path.join(rootDir, 'broken.zip');
+  fs.writeFileSync(zipPath, 'not-a-zip');
+  try {
+    await withDummyPid(async (pid) => {
+      const script = buildWindowsApplyScript({
+        pid,
+        zipPath,
+        installDir,
+        exePath: path.join(installDir, 'PrismGate.exe'),
+        logPath: path.join(rootDir, 'apply-update.log'),
+      });
+      const running = runApplyScript(script, rootDir);
+      await wait(400);
+      try {
+        process.kill(pid);
+      } catch {}
+      const ran = await running;
+      assert.notEqual(ran.code, 0);
+    });
+    assert.equal(fs.readFileSync(path.join(installDir, 'runtime', 'node.exe'), 'utf8'), 'old-node');
+    const leftovers = fs.readdirSync(installDir).filter((name) => name.startsWith('.prismgate-update-'));
+    assert.deepEqual(leftovers, []);
+    const result = JSON.parse(fs.readFileSync(path.join(rootDir, 'apply-update-result.json'), 'utf8'));
+    assert.equal(result.ok, false);
   } finally {
     await cleanupDir(rootDir);
   }

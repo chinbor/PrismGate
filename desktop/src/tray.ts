@@ -1,4 +1,4 @@
-import { app, BrowserWindow, clipboard, Menu, nativeImage, Tray } from 'electron';
+import { app, BrowserWindow, clipboard, dialog, Menu, nativeImage, Tray } from 'electron';
 import path from 'node:path';
 
 export type TraySettings = {
@@ -8,7 +8,7 @@ export type TraySettings = {
 
 export function installTray(
   main: BrowserWindow,
-  call: (action: string) => Promise<any>,
+  call: (action: string, args?: unknown) => Promise<any>,
   initialOptions?: Partial<TraySettings>,
 ) {
   const icon = nativeImage.createFromPath(path.resolve(__dirname, '../../assets/logo.png'));
@@ -87,9 +87,26 @@ export function installTray(
             {
               label: '完全退出（停止网关）',
               click: () => {
-                void call('shutdown')
-                  .catch(() => {})
-                  .finally(() => app.quit());
+                void (async () => {
+                  try {
+                    const idle = await call('shutdown', { ifIdle: true });
+                    const busy = Number(idle?.data?.busy);
+                    if (idle?.data?.ok === false && Number.isInteger(busy) && busy > 0) {
+                      const choice = await dialog.showMessageBox(main, {
+                        type: 'warning',
+                        buttons: ['取消', '仍要完全退出'],
+                        defaultId: 0,
+                        cancelId: 0,
+                        message: `还有 ${busy} 个请求正在执行，确定完全退出并停止网关？`,
+                      });
+                      if (choice.response !== 1) return;
+                      await call('shutdown').catch(() => {});
+                    } else if (idle?.error) {
+                      await call('shutdown').catch(() => {});
+                    }
+                  } catch {}
+                  app.quit();
+                })();
               },
             },
           ]),

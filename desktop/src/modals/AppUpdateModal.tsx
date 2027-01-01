@@ -29,6 +29,8 @@ export type AppUpdateInfo = {
   totalBytes: number;
   downloadPath: string;
   error: string;
+  lastApplyError?: string;
+  lastApplyLogPath?: string;
 };
 
 export type AppUpdateModalProps = {
@@ -271,6 +273,13 @@ export function AppUpdateModal({
         )}
 
         {update.error && <Notice>{update.error}</Notice>}
+
+        {update.lastApplyError && (
+          <Notice>
+            上次更新失败：{update.lastApplyError}
+            {update.lastApplyLogPath ? ` 日志：${update.lastApplyLogPath}` : ''}
+          </Notice>
+        )}
 
         <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-edge">
           <div>

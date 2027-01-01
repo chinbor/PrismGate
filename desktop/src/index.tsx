@@ -2460,6 +2460,8 @@ function App() {
             showBackupSection={workbench.isCoreEnabled('core.backup')}
             appUpdate={appUpdate}
             appUpdateChecking={appUpdateChecking}
+            apiAvailable={cat.apiAvailable}
+            apiListenError={cat.apiListenError}
             onCheckAppUpdate={() => void checkAppUpdate(true)}
             onOpenAppUpdate={() => setAppUpdateOpen(true)}
             storage={{

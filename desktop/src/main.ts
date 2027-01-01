@@ -5,10 +5,16 @@ import {
   computeFileSha256,
   downloadAppUpdate,
   getAppVersion,
+  listMcpClientsUsingRuntimeNode,
 } from '../../packages/gateway/src/app-updater.js';
 import { codeFiles, staticFiles } from '../../packages/gateway/src/code-bundle.js';
 import { webProfiles } from './profiles.js';
 import { installTray } from './tray.js';
+import {
+  isPidAlive,
+  pingRuntime as pingRuntimeAt,
+  stopVerifiedBackend,
+} from './backend-control.js';
 import { app, BrowserWindow, clipboard, dialog, ipcMain, session, shell } from 'electron';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -91,64 +97,37 @@ function getCurrentDesktopVersion(): string {
   return getAppVersion({ baseDir: portableRoot });
 }
 
-function readRuntimeInfo(): { port: number; token: string; pid: number } {
-  const parsed = JSON.parse(fs.readFileSync(path.join(home, 'runtime.json'), 'utf8'));
-  return {
-    port: Number(parsed?.port),
-    token: String(parsed?.token || ''),
-    pid: Number(parsed?.pid),
-  };
+async function pingRuntime(): Promise<{ ok: boolean; version: string; pid: number }> {
+  return pingRuntimeAt(home);
 }
 
-function isPidAlive(pid: number): boolean {
-  if (!Number.isInteger(pid) || pid <= 0) return false;
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (error: any) {
-    return error?.code === 'EPERM';
+async function stopBackendService(opts?: { ifIdle?: boolean }): Promise<{ pid: number; busy: number }> {
+  return stopVerifiedBackend(home, opts);
+}
+
+function updateResultPath(): string {
+  return path.join(portableRoot, 'data', 'apply-update-result.json');
+}
+
+function consumeUpdateResult() {
+  const candidates = [
+    updateResultPath(),
+    path.join(app.getPath('userData'), 'updates', 'apply-update-result.json'),
+  ];
+  for (const file of candidates) {
+    try {
+      if (!fs.existsSync(file)) continue;
+      const parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
+      fs.unlinkSync(file);
+      if (parsed?.ok === false) {
+        appUpdateState.lastApplyError = typeof parsed.message === 'string' ? parsed.message : '上次更新失败';
+        appUpdateState.lastApplyLogPath = typeof parsed.logPath === 'string' ? parsed.logPath : '';
+        appUpdateState.error = appUpdateState.lastApplyError;
+        appUpdateState.status = 'error';
+      }
+      return;
+    } catch {}
   }
-}
-
-function readPingPayload(data: unknown): { ok: boolean; version: string; pid: number } {
-  if (data === 'prismgate-service-ipc-v4') return { ok: true, version: '', pid: 0 };
-  if (data && typeof data === 'object') {
-    const payload = data as { protocol?: unknown; version?: unknown; pid?: unknown };
-    if (payload.protocol === 'prismgate-service-ipc-v4') {
-      return {
-        ok: true,
-        version: typeof payload.version === 'string' ? payload.version.trim() : '',
-        pid: Number.isInteger(payload.pid) ? Number(payload.pid) : 0,
-      };
-    }
-  }
-  return { ok: false, version: '', pid: 0 };
-}
-
-async function waitForPidExit(pid: number, timeoutMs: number): Promise<boolean> {
-  const deadline = Date.now() + timeoutMs;
-  while (isPidAlive(pid) && Date.now() < deadline) await sleep(200);
-  return !isPidAlive(pid);
-}
-
-async function stopBackendService(): Promise<number> {
-  let pid = 0;
-  try {
-    pid = readRuntimeInfo().pid;
-  } catch {}
-  try {
-    await call('shutdown');
-  } catch {}
-  if (pid > 0) {
-    const exited = await waitForPidExit(pid, 15000);
-    if (!exited) {
-      try {
-        process.kill(pid);
-      } catch {}
-      await waitForPidExit(pid, 5000);
-    }
-  }
-  return pid;
 }
 
 type DesktopAppUpdateState = {
@@ -174,6 +153,8 @@ type DesktopAppUpdateState = {
   downloadedSha256: string;
   checkedAt: number;
   error: string;
+  lastApplyError: string;
+  lastApplyLogPath: string;
 };
 
 const appUpdateState: DesktopAppUpdateState = {
@@ -199,6 +180,8 @@ const appUpdateState: DesktopAppUpdateState = {
   downloadedSha256: '',
   checkedAt: 0,
   error: '',
+  lastApplyError: '',
+  lastApplyLogPath: '',
 };
 
 let appUpdateDownloadPromise: Promise<void> | null = null;
@@ -223,6 +206,8 @@ function getPublicAppUpdateState() {
     totalBytes: appUpdateState.totalBytes,
     downloadPath: appUpdateState.downloadPath,
     error: appUpdateState.error,
+    lastApplyError: appUpdateState.lastApplyError,
+    lastApplyLogPath: appUpdateState.lastApplyLogPath,
   };
 }
 
@@ -383,8 +368,18 @@ async function handleAppUpdateApply() {
     return { error: '更新包 SHA-256 校验不匹配，已中止更新，请重新下载' };
   }
 
-  const backendPid = await stopBackendService();
+  const mcpClients = listMcpClientsUsingRuntimeNode(portableRoot);
+  if (mcpClients.length) {
+    return { error: '检测到 MCP 客户端正在使用安装目录中的 runtime\\node.exe，请先关闭对应的 MCP 客户端后再更新' };
+  }
+
+  const stopped = await stopBackendService({ ifIdle: true });
+  if (stopped.busy > 0) {
+    return { error: `还有 ${stopped.busy} 个请求正在执行，请完成后再更新` };
+  }
+  const backendPid = stopped.pid;
   if (backendPid > 0 && isPidAlive(backendPid)) {
+    await ready().catch(() => {});
     return { error: '后台服务未能退出，已中止更新' };
   }
 
@@ -519,11 +514,7 @@ async function call(action: string, args: unknown = {}) {
   return (await r.json()) as any;
 }
 async function pingBackend(): Promise<{ ok: boolean; version: string; pid: number }> {
-  try {
-    return readPingPayload((await call('ping')).data);
-  } catch {
-    return { ok: false, version: '', pid: 0 };
-  }
+  return pingRuntime();
 }
 
 async function ready() {
@@ -550,7 +541,7 @@ async function ready() {
   );
   child.on('error', () => {});
   child.unref();
-  for (let i = 0; i < 80; i++) {
+  for (let i = 0; i < 96; i++) {
     await sleep(125);
     const ping = await pingBackend();
     if (ping.ok && ping.version === expectedVersion) return;
@@ -568,6 +559,7 @@ else {
     .whenReady()
     .then(async () => {
       await ready();
+      consumeUpdateResult();
       if (process.argv.includes('--no-window')) return;
       session.defaultSession.setPermissionRequestHandler((_w, _p, cb) => cb(false));
       win = new BrowserWindow({

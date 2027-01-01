@@ -72,42 +72,46 @@ function isPidAlive(pid: unknown): boolean {
   }
 }
 
-const serviceLockPath = path.join(home, 'service.lock');
+const serviceLockPath = path.join(home, 'service.lock.sqlite');
+let serviceLockDb: DatabaseSync | null = null;
 
-function readServiceLock(): { pid?: number } | null {
-  try {
-    return JSON.parse(fs.readFileSync(serviceLockPath, 'utf8'));
-  } catch {
-    return null;
-  }
+function sleepSync(ms: number) {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 }
 
 function releaseServiceLock() {
+  if (!serviceLockDb) return;
   try {
-    const current = readServiceLock();
-    if (!current || current.pid === process.pid) fs.unlinkSync(serviceLockPath);
+    serviceLockDb.exec('ROLLBACK');
   } catch {}
+  try {
+    serviceLockDb.close();
+  } catch {}
+  serviceLockDb = null;
 }
 
 function acquireServiceLock() {
-  for (let attempt = 0; attempt < 5; attempt++) {
+  const waitMs = Number(process.env.PRISMGATE_LOCK_WAIT_MS);
+  const deadline = Date.now() + (Number.isFinite(waitMs) && waitMs > 0 ? waitMs : 8000);
+  let lastError: unknown;
+  while (Date.now() <= deadline) {
+    let db: DatabaseSync | null = null;
     try {
-      const fd = fs.openSync(serviceLockPath, 'wx');
-      fs.writeFileSync(fd, JSON.stringify({ pid: process.pid, startedAt: Date.now() }));
-      fs.closeSync(fd);
+      db = new DatabaseSync(serviceLockPath);
+      db.exec('PRAGMA busy_timeout=0');
+      db.exec('BEGIN EXCLUSIVE');
+      serviceLockDb = db;
       return;
-    } catch (error: any) {
-      if (error?.code !== 'EEXIST') throw error;
-      const existing = readServiceLock();
-      if (existing?.pid && isPidAlive(existing.pid) && existing.pid !== process.pid) {
-        throw new Error(`后台服务已在运行（PID=${existing.pid}）`);
-      }
+    } catch (error) {
+      lastError = error;
       try {
-        fs.unlinkSync(serviceLockPath);
+        db?.close();
       } catch {}
+      sleepSync(200);
     }
   }
-  throw new Error('无法获取后台服务单例锁');
+  const detail = lastError instanceof Error ? lastError.message : String(lastError || '');
+  throw new Error(`后台服务已在运行或单例锁暂不可用${detail ? `：${detail}` : ''}`);
 }
 
 try {
@@ -565,6 +569,8 @@ function activeAssetIds() {
 const routes = router(gateway, read, save, health, id => pluginHost.has(id), () => kernel.isMounted('core.routes'));
 let apiPort = 0;
 let previewPort = 0;
+let apiAvailable = false;
+let apiListenError = '';
 let requestShutdown: (() => Promise<void>) | null = null;
 const streams = new Map<string, { file: string; mime: string; until: number }>();
 async function previewMedia(a: any) {
@@ -889,12 +895,16 @@ async function dispatch(action: string, a: any): Promise<any> {
       return pluginHost.authorize(a.id, null);
     case 'ping':
       return { protocol: 'prismgate-service-ipc-v4', version: getAppVersion(), pid: process.pid };
-    case 'shutdown':
+    case 'shutdown': {
       if (!requestShutdown) throw Error('服务尚未就绪');
+      if (a?.ifIdle === true && executing.size > 0) {
+        return { ok: false, busy: executing.size, pid: process.pid };
+      }
       setTimeout(() => {
         void requestShutdown?.();
       }, 20);
-      return { ok: true, pid: process.pid };
+      return { ok: true, busy: 0, pid: process.pid };
+    }
     case 'contributions':
       return currentContributions();
     case 'catalog': {
@@ -981,6 +991,8 @@ async function dispatch(action: string, a: any): Promise<any> {
         hasArchive: !!read('archivePath'),
         groups: routes.groups(),
         apiPort,
+        apiAvailable,
+        apiListenError,
         installed: view.installed.map((rec) => rec?.current
           ? { ...rec, current: { ...rec.current, ...validateDeclarativeManifestFields(rec.current) } }
           : rec),
@@ -1812,7 +1824,7 @@ async function dispatch(action: string, a: any): Promise<any> {
           label: 'API 网关',
           status: (gatewayOnline ? 'ok' : 'err') as 'ok' | 'err',
           summary: gatewayOnline ? `在线 · 端口 ${apiPort}` : '未监听',
-          detail: gatewayOnline ? `127.0.0.1:${apiPort}` : '网关端口未就绪',
+          detail: gatewayOnline ? `127.0.0.1:${apiPort}` : apiListenError || '网关端口未就绪',
         },
         {
           id: 'proxy',
@@ -1958,18 +1970,25 @@ async function start() {
   }
   if (process.env.PRISMGATE_DEV === '1') pluginHost.watch();
   const api = routes.createApp();
+  const requestedApiPort =
+    process.env.NODE_ENV === 'test' ? 0 : Number(process.env.PRISMGATE_API_PORT ?? 18998);
   try {
     const apiUrl = await api.listen({
       host: '127.0.0.1',
-      port: process.env.NODE_ENV === 'test' ? 0 : Number(process.env.PRISMGATE_API_PORT ?? 18998),
+      port: requestedApiPort,
     });
     apiPort = Number(new URL(apiUrl).port);
     if (!Number.isInteger(apiPort) || apiPort <= 0) {
-      throw new Error('API 端口监听失败：未获得有效端口');
+      throw new Error('未获得有效端口');
     }
+    apiAvailable = true;
+    apiListenError = '';
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    throw new Error(`API 端口监听失败：${message}`);
+    apiPort = 0;
+    apiAvailable = false;
+    apiListenError = `API 端口 ${requestedApiPort} 监听失败：${message}`;
+    console.error(apiListenError);
   }
   const app = Fastify({ logger: false, bodyLimit: 13 * 1024 * 1024 });
   const token = randomBytes(32).toString('hex');
@@ -2042,7 +2061,7 @@ async function start() {
     devWatcher?.close();
     devWatcher = null;
     timers.forEach(clearTimeout);
-    const closed = await Promise.allSettled([app.close(), api.close()]);
+    const closed = await Promise.allSettled([app.close(), apiAvailable ? api.close() : Promise.resolve()]);
     let failed = closed.some(result => result.status === 'rejected');
     for (const close of [() => kernel.disposeAll(), () => pluginHost.close(), () => gateway.close(), () => db.close()]) {
       try { await close(); } catch { failed = true; }

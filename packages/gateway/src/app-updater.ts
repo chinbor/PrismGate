@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -910,6 +911,7 @@ export function buildWindowsApplyScript(opts: WindowsApplyScriptOptions): string
     `$InstallDir = '${psInstall}'`,
     `$ExePath = '${psExe}'`,
     `$LogPath = '${psLog}'`,
+    "$ResultPath = Join-Path (Split-Path -Parent $LogPath) 'apply-update-result.json'",
     "$Stamp = Get-Date -Format 'yyyyMMddHHmmss'",
     "$WorkRoot = Join-Path $InstallDir ('.prismgate-update-' + $Stamp + '-' + $PID)",
     "$StagingDir = Join-Path $WorkRoot 'staging'",
@@ -927,6 +929,22 @@ export function buildWindowsApplyScript(opts: WindowsApplyScriptOptions): string
     '    if ($dir -and -not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }',
     '    Add-Content -LiteralPath $LogPath -Value $line -Encoding UTF8',
     '  } catch {}',
+    '}',
+    '',
+    'function Write-UpdateResult([bool]$Ok, [string]$Message) {',
+    '  try {',
+    '    $dir = Split-Path -Parent $ResultPath',
+    '    if ($dir -and -not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }',
+    "    $payload = @{ ok = $Ok; message = $Message; logPath = $LogPath; finishedAt = (Get-Date).ToString('o') } | ConvertTo-Json -Compress",
+    '    [System.IO.File]::WriteAllText($ResultPath, $payload, [System.Text.UTF8Encoding]::new($false))',
+    '  } catch {}',
+    '}',
+    '',
+    'function Clear-WorkRootIfSafe {',
+    '  if ($RestoreFailed) { return }',
+    '  if ($WorkRoot -and (Test-Path -LiteralPath $WorkRoot)) {',
+    '    Remove-Item -LiteralPath $WorkRoot -Recurse -Force -ErrorAction SilentlyContinue',
+    '  }',
     '}',
     '',
     'function Test-PidAlive([int]$ProcessId) {',
@@ -1026,7 +1044,8 @@ export function buildWindowsApplyScript(opts: WindowsApplyScriptOptions): string
     "    $NestedRuntime = Join-Path $InstallDir 'runtime\\runtime'",
     '    if (Test-Path -LiteralPath $NestedRuntime) { throw "检测到错误的嵌套目录 runtime\\runtime" }',
     '  } catch {',
-    '    Write-UpdateLog ("替换失败: " + $_.Exception.Message)',
+    '    $failMessage = $_.Exception.Message',
+    '    Write-UpdateLog ("替换失败: " + $failMessage)',
     '    foreach ($Name in $Placed) {',
     '      $DestPath = Join-Path $InstallDir $Name',
     '      if ((Test-Path -LiteralPath $DestPath) -and -not ($BackedUp -contains $Name)) {',
@@ -1039,18 +1058,59 @@ export function buildWindowsApplyScript(opts: WindowsApplyScriptOptions): string
     '    } else {',
     '      Remove-Item -LiteralPath $WorkRoot -Recurse -Force -ErrorAction SilentlyContinue',
     '    }',
+    '    Write-UpdateResult $false $failMessage',
     '    Start-InstalledApp',
     '    exit 1',
     '  }',
     '',
-    '  Remove-Item -LiteralPath $WorkRoot -Recurse -Force -ErrorAction SilentlyContinue',
+    '  Clear-WorkRootIfSafe',
     '  Write-UpdateLog "更新完成"',
+    '  Write-UpdateResult $true "更新完成"',
     '  Start-InstalledApp',
     '} catch {',
     '  Write-UpdateLog ("更新失败: " + $_.Exception.Message)',
+    '  Write-UpdateResult $false $_.Exception.Message',
+    '  Clear-WorkRootIfSafe',
     '  try { Start-InstalledApp } catch { Write-UpdateLog ("重新拉起旧版失败: " + $_.Exception.Message) }',
     '  exit 1',
     '}',
     '',
   ].join('\r\n');
+}
+
+export function listMcpClientsUsingRuntimeNode(installDir: string): Array<{ pid: number; command: string }> {
+  if (process.platform !== 'win32') return [];
+  const nodePath = path.resolve(installDir, 'runtime', 'node.exe');
+  if (!fs.existsSync(nodePath)) return [];
+  const psNode = nodePath.replace(/'/g, "''");
+  const script = [
+    `$target = [System.IO.Path]::GetFullPath('${psNode}')`,
+    'Get-CimInstance Win32_Process | ForEach-Object {',
+    '  if (-not $_.ExecutablePath -or -not $_.CommandLine) { return }',
+    '  try { $exe = [System.IO.Path]::GetFullPath($_.ExecutablePath) } catch { return }',
+    '  if ($exe -ne $target) { return }',
+    '  if ($_.CommandLine -notmatch "mcp\\.mjs") { return }',
+    '  Write-Output ("{0}`t{1}" -f $_.ProcessId, $_.CommandLine)',
+    '}',
+  ].join('; ');
+  try {
+    const output = execFileSync('powershell.exe', ['-NoProfile', '-Command', script], {
+      encoding: 'utf8',
+      windowsHide: true,
+      timeout: 8000,
+    });
+    return output
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter(Boolean)
+      .map((line) => {
+        const tab = line.indexOf('\t');
+        const pid = Number(tab >= 0 ? line.slice(0, tab) : line);
+        const command = tab >= 0 ? line.slice(tab + 1) : '';
+        return { pid, command };
+      })
+      .filter((item) => Number.isInteger(item.pid) && item.pid > 0);
+  } catch {
+    return [];
+  }
 }
