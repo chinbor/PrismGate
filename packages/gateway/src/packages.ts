@@ -1,6 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite';
 import fs from 'node:fs';
-import { capabilities as allowedCapabilities, codeFiles, isCodeManifest, safeFile, readBundle, safeSvgDataUrl, safeIconDataUrl, validatePermissions, validatePrerequisites } from './code-bundle.js';
+import { capabilities as allowedCapabilities, codeFiles, staticFiles, bundleDigest, isCodeManifest, safeFile, readBundle, safeSvgDataUrl, safeIconDataUrl, validatePermissions, validatePrerequisites } from './code-bundle.js';
 // @ts-expect-error ESM single-source validation module without a sibling .d.mts declaration
 import * as sdkValidation from '../../plugin-sdk/validation.mjs';
 import { diffPermissions, extractChangelogRange, fetchGitHubCompareSummary } from './changelog.js';
@@ -268,6 +268,7 @@ export function parsePluginPackage(p: any, builtin = false) {
     'family',
     'service',
     'accountDriver',
+    'mediaHosts',
     'summary',
     'notices',
     'riskNote',
@@ -289,6 +290,7 @@ export function parsePluginPackage(p: any, builtin = false) {
   const minHostVersion = sdkValidation.validateMinHostVersion(m.minHostVersion);
   const permissions = validatePermissions(m.permissions);
   const prerequisites = validatePrerequisites(m.prerequisites);
+  if (m.mediaHosts !== undefined) m.mediaHosts = validatePermissions({ network: m.mediaHosts })!.network;
   const isHttpRuntime = !builtin && m.adapter === 'openai-http';
   // 本地目录自行声明入口，外部声明式别名仍只允许引用已登记的适配器。
   check(isCodePlugin || isHttpRuntime || (ids.includes(m.adapter) && (builtin || preinstalled.includes(m.adapter))), '不支持的产品适配器');
@@ -328,13 +330,14 @@ export function parsePluginPackage(p: any, builtin = false) {
     family:
       typeof m.family === 'string' && m.family.trim()
         ? m.family.trim()
-        : builtinTarget?.family || (isHttpRuntime || isCodePlugin ? '扩展平台' : 'Google'),
+        : builtinTarget?.family || '扩展平台',
     service:
       typeof m.service === 'string' && m.service.trim()
         ? m.service.trim()
-        : builtinTarget?.service || m.id + '2api',
+        : builtinTarget?.service || m.id,
     accountDriver:
-      typeof m.accountDriver === 'string' ? m.accountDriver : isHttpRuntime ? 'api-key' : 'google',
+      typeof m.accountDriver === 'string' ? m.accountDriver : isHttpRuntime ? 'api-key' :
+        builtinTarget?.accountDriver || (m.entry ? 'web' : 'none'),
     packageName: meta.name,
     sha256: createHash('sha256').update(p.manifest).digest('hex'),
   };
@@ -1144,7 +1147,29 @@ export async function discover(kind: string) {
 }
 async function bundled(input: any, load: (name: string) => Promise<string | undefined>) {
   const parsed = parsePluginPackage(input);
-  if (!parsed.codePlugin) return parsed;
+  if (!parsed.codePlugin) {
+    const files: Record<string, string> = { 'package.json': input.package, 'prism-plugin.json': input.manifest };
+    for (const [name, value] of Object.entries({
+      'README.md': input.readme, 'CHANGELOG.md': input.changelog,
+      'icon.svg': input.icon, 'panel-icon.svg': input.panelNavIcon,
+    })) {
+      if (typeof value === 'string') files[name] = value;
+    }
+    for (const name of staticFiles(JSON.parse(input.package))) {
+      if (Object.hasOwn(files, name)) continue;
+      // 旧版 folder RPC 只传两份清单和可选文档，无法再向原目录取文件。
+      if (input.kind === 'folder' && input.bundleFiles === undefined) continue;
+      const data = await load(name);
+      check(typeof data === 'string', '缺少声明式插件文件 ' + name);
+      files[name] = data;
+    }
+    for (const [name, data] of Object.entries(files)) {
+      if (/\.svg$/i.test(name)) check(safeSvgDataUrl(data), '声明式插件 SVG 文件无效或不安全 ' + name);
+    }
+    const fileList = Object.keys(files).sort();
+    check(new Set(fileList.map(name => name.toLowerCase())).size === fileList.length, '声明式插件文件名重复');
+    return { ...parsed, codePlugin: false, fileList, bundleFiles: files, bundleSha256: bundleDigest(fileList, files) };
+  }
   return { ...parsed, ...await readBundle(JSON.parse(input.package), JSON.parse(input.manifest), input, load) };
 }
 

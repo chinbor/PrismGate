@@ -64,7 +64,7 @@ if (existsSync(preinstallPath)) {
 const pluginsDir = resolve(desktop, '../plugins');
 const sdk = 'packages/plugin-sdk';
 mkdirSync(join(dest, sdk), { recursive: true });
-for (const f of ['index.mjs', 'instantiate.mjs', 'entitlement.mjs', 'web-provider.mjs', 'provider.mjs', 'validation.mjs'])
+for (const f of ['index.mjs', 'instantiate.mjs', 'context.mjs', 'google-web.mjs', 'entitlement.mjs', 'web-provider.mjs', 'provider.mjs', 'validation.mjs'])
   copyFileSync(resolve(desktop, '..', sdk, f), join(dest, sdk, f));
 const CORE_PLUGIN_DIRS = [
   'core-overview',

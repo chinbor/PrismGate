@@ -106,7 +106,7 @@ function readManifestId(dir: string): string | null {
 
 function snapshotDigestMatches(dir: string, item: any): boolean {
   try {
-    if (!item?.codePlugin || !Array.isArray(item.fileList) || typeof item.bundleSha256 !== 'string') return false;
+    if (!Array.isArray(item?.fileList) || typeof item.bundleSha256 !== 'string') return false;
     if (!isPlainDirectory(dir)) return false;
     const realRoot = fs.realpathSync(dir);
     const files: Record<string, string> = {};
@@ -431,7 +431,7 @@ export function createCodeInstaller({
     return kept;
   }
   function verifyCodeSnapshot(dir: string, item: any) {
-    if (!item?.codePlugin || !Array.isArray(item.fileList) || !fs.existsSync(dir) || !fs.lstatSync(dir).isDirectory())
+    if (!Array.isArray(item?.fileList) || !fs.existsSync(dir) || !fs.lstatSync(dir).isDirectory())
       throw Error('上一版本快照目录不可用');
     if (fs.lstatSync(dir).isSymbolicLink()) throw Error('上一版本快照目录不可用');
     const realDir = fs.realpathSync(dir);
@@ -460,17 +460,20 @@ export function createCodeInstaller({
     options?: CanaryOptions,
   ) {
     const { id, fileList } = item;
+    const executable = Boolean(item.codePlugin);
+    if (executable !== Boolean(item.entry)) throw Error('插件入口与类型不匹配');
     const dir = codeDir(id);
     const prevDir = prevCodeDir(id);
     const old = installed[id];
     if (old?.current) {
+      if (Boolean(old.current.codePlugin) !== executable) throw Error('插件类型冲突');
       const sourceCheck = samePluginSource(old.current, item);
       if (!sourceCheck.ok) throw Error(sourceCheck.reason || SOURCE_CONFLICT_REPO_ERROR);
     }
     if (!files || Object.keys(files).length !== fileList.length || bundleDigest(fileList, files) !== item.bundleSha256)
       throw Error('安装文件与预览不一致');
-    if (products.some(p => p.service === item.service) ||
-        Object.values(installed).some((x: any) => x.current.id !== id && x.current.service === item.service))
+    if (item.service && (products.some(p => p.service === item.service) ||
+        Object.values(installed).some((x: any) => x.current.id !== id && x.current.service === item.service)))
       throw Error('插件服务标识冲突');
     const stage = fs.mkdtempSync(path.join(installedRoot, '.stage-'));
     const backup = stage + '-old';
@@ -482,20 +485,21 @@ export function createCodeInstaller({
         fs.mkdirSync(path.dirname(dest), { recursive: true, mode: 0o700 });
         fs.writeFileSync(dest, files[name], { flag: 'wx', mode: 0o600 });
       }
-      await pluginHost.unregisterExternal(id);
+      if (executable) await pluginHost.unregisterExternal(id);
       if (fs.existsSync(dir)) {
         const isDir = fs.lstatSync(dir).isDirectory();
-        if (!isDir || (old && !old.current?.codePlugin)) throw Error('插件目录冲突');
+        if (!isDir || (!executable && !old?.current?.bundleSha256)) throw Error('插件目录冲突');
         renameDirSync(dir, backup);
         moved = true;
       }
       renameDirSync(stage, dir);
       replaced = true;
       const enabled = old?.enabled ?? true;
-      if (enabled) pluginHost.registerExternal(item, dir);
-      let previous = null;
+      if (executable && enabled) pluginHost.registerExternal(item, dir);
+      // 兼容仅保存在 gate.sqlite、尚无文件快照的声明式旧版本。
+      let previous = !executable && !old?.current?.bundleSha256 ? old?.current ?? null : null;
       let history: PluginVersionSnapshot[] = Array.isArray(old?.history) ? [...old.history] : [];
-      if (moved && old?.current?.codePlugin) {
+      if (moved && old?.current) {
         if (fs.existsSync(prevDir)) {
           renameDirSync(prevDir, retired);
           retiredPrev = true;
@@ -503,12 +507,12 @@ export function createCodeInstaller({
         renameDirSync(backup, prevDir);
         previous = old.current;
         snapshotSaved = true;
-        history = archiveDirToHistory(id, prevDir, old.current, history);
+        if (executable) history = archiveDirToHistory(id, prevDir, old.current, history);
       }
       installed[id] = { current: item, previous, history, enabled };
       saveCodeVersion(id, installed);
       persisted = true;
-      if (moved && old?.current && enabled && options?.canaryVerify) {
+      if (executable && moved && old?.current && enabled && options?.canaryVerify) {
         try {
           await options.canaryVerify(id, item, dir);
         } catch (canaryErr: any) {
@@ -518,17 +522,15 @@ export function createCodeInstaller({
       }
     } catch (error) {
       if (replaced) {
-        await pluginHost.unregisterExternal(id);
+        if (executable) await pluginHost.unregisterExternal(id);
         renameDirSync(dir, stage);
       }
       if (moved) renameDirSync(snapshotSaved ? prevDir : backup, dir);
       if (retiredPrev) renameDirSync(retired, prevDir);
-      if (persisted) {
-        if (old) installed[id] = old;
-        else delete installed[id];
-        saveCodeVersion(id, installed);
-      }
-      if (old?.enabled && !pluginHost.has(id) && fs.existsSync(dir)) {
+      if (old) installed[id] = old;
+      else delete installed[id];
+      if (persisted) saveCodeVersion(id, installed);
+      if (executable && old?.enabled && !pluginHost.has(id) && fs.existsSync(dir)) {
         pluginHost.registerExternal(old.current, dir);
         if (pluginHost.loadOne) {
           await pluginHost.loadOne(id, true).catch(() => {});
@@ -550,25 +552,30 @@ export function createCodeInstaller({
 
   async function rollbackCode(id: string, installed: any) {
     const old = installed[id];
-    if (!old?.current?.codePlugin || !old?.previous?.codePlugin) throw Error('没有可回滚的代码插件旧版本');
+    if (!old?.previous || Boolean(old.current.codePlugin) !== Boolean(old.previous.codePlugin))
+      throw Error('没有可回滚的插件旧版本');
+    const executable = Boolean(old.current.codePlugin);
+    const legacy = !executable && !old.previous.bundleSha256;
     const dir = codeDir(id);
     const prevDir = prevCodeDir(id);
-    if (old.previous.id !== id || products.some(p => p.service === old.previous.service) ||
-        Object.values(installed).some((x: any) => x.current.id !== id && x.current.service === old.previous.service))
+    if (old.previous.id !== id || (old.previous.service && (products.some(p => p.service === old.previous.service) ||
+        Object.values(installed).some((x: any) => x.current.id !== id && x.current.service === old.previous.service))))
       throw Error('旧版本插件标识或服务冲突');
-    verifyCodeSnapshot(prevDir, old.previous);
+    if (!legacy) verifyCodeSnapshot(prevDir, old.previous);
     const historyList: PluginVersionSnapshot[] = Array.isArray(old.history) ? [...old.history] : [];
     const temp = path.join(installedRoot, '.rollback-' + randomUUID().slice(0, 8));
     let movedCur = false, restoredPrev = false;
     try {
-      await pluginHost.unregisterExternal(id);
-      if (fs.existsSync(dir)) {
+      if (executable) await pluginHost.unregisterExternal(id);
+      if ((executable || old.current.bundleSha256) && fs.existsSync(dir)) {
         renameDirSync(dir, temp);
         movedCur = true;
       }
-      renameDirSync(prevDir, dir);
-      restoredPrev = true;
-      if (old.enabled) pluginHost.registerExternal(old.previous, dir);
+      if (!legacy) {
+        renameDirSync(prevDir, dir);
+        restoredPrev = true;
+      }
+      if (executable && old.enabled) pluginHost.registerExternal(old.previous, dir);
       const archived =
         movedCur && old.current?.codePlugin
           ? archiveDirToHistory(id, temp, old.current, historyList, { prune: false })
@@ -580,12 +587,13 @@ export function createCodeInstaller({
       installed[id] = { current: old.previous, previous: null, history, enabled: old.enabled };
       saveCodeVersion(id, installed);
     } catch (error) {
+      installed[id] = old;
       if (restoredPrev) {
-        await pluginHost.unregisterExternal(id);
+        if (executable) await pluginHost.unregisterExternal(id);
         renameDirSync(dir, prevDir);
       }
       if (movedCur) renameDirSync(temp, dir);
-      if (old.enabled && !pluginHost.has(id) && fs.existsSync(dir)) pluginHost.registerExternal(old.current, dir);
+      if (executable && old.enabled && !pluginHost.has(id) && fs.existsSync(dir)) pluginHost.registerExternal(old.current, dir);
       throw error;
     }
     if (movedCur) cleanupSnapshot(temp);
@@ -853,6 +861,7 @@ export function createCodeInstaller({
       }
     }
 
+    if (!targetItem?.codePlugin) throw Error('代码插件快照无效');
     verifyCodeSnapshot(snapDir, targetItem);
 
     // 先把目标快照复制到临时 staging 固定下来，避免后续归档裁剪误删最旧目标。

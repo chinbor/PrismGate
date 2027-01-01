@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 
-export const capabilities = ['text', 'image', 'video', 'music', 'speech', 'audio', 'web', 'build'];
+export const capabilities = ['text', 'image', 'video', 'music', 'speech', 'audio', 'transcribe', 'web', 'build'];
 
 export const PLUGIN_KINDS = ['provider', 'theme', 'panel', 'middleware'];
 
@@ -719,7 +719,7 @@ export function isCodeManifest(m) {
     typeof m?.entry === 'string' &&
     /^[a-zA-Z0-9_-]+\.m?js$/.test(m.entry) &&
     m.adapter === m.id &&
-    ['web', 'web+api-key', 'api-key', 'device-oauth'].includes(m.accountDriver)
+    (m.accountDriver === undefined || ['web', 'web+api-key', 'api-key', 'device-oauth'].includes(m.accountDriver))
   );
 }
 
@@ -934,6 +934,7 @@ export function codeFiles(pkg, m) {
     ))
   )
     throw Error('代码插件声明或文件列表无效');
+  if (m.mediaHosts !== undefined) validatePermissions({ network: m.mediaHosts });
   validatePermissions(m.permissions);
   validatePrerequisites(m.prerequisites);
   validateMinHostVersion(m.minHostVersion);

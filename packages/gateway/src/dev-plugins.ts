@@ -251,7 +251,7 @@ export function readDevPluginDir(
   const extension = validatePluginKind(m.pluginKind) !== 'provider';
   const parsed = extension ? parsePluginPackage(raw) : null;
   if (!extension && !isCodeManifest(m)) {
-    throw Error('本地开发挂载仅支持代码插件（需声明 entry、adapter 与 web/web+api-key accountDriver）');
+    throw Error('本地开发挂载仅支持代码插件（请检查 entry、adapter 和 accountDriver）');
   }
 
   const permissions = validatePermissions(m.permissions);
@@ -287,10 +287,10 @@ export function readDevPluginDir(
   }
 
   const service = isOfficialMatch
-    ? String(builtinMatch!.service || m.service || m.id + '2api')
+    ? String(builtinMatch!.service || m.service || m.id)
     : typeof m.service === 'string' && m.service.trim()
       ? m.service.trim()
-      : m.id + '2api';
+      : m.id;
 
   const family =
     typeof m.family === 'string' && m.family.trim()
@@ -325,7 +325,8 @@ export function readDevPluginDir(
     service,
     adapter: m.adapter,
     entry: m.entry,
-    accountDriver: m.accountDriver,
+    accountDriver: m.accountDriver ?? 'web',
+    ...(m.mediaHosts !== undefined && { mediaHosts: validatePermissions({ network: m.mediaHosts })!.network }),
     capabilities: m.capabilities,
     ...(summary ? { summary } : {}),
     ...(riskNote ? { riskNote } : {}),

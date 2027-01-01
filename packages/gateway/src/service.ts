@@ -205,14 +205,23 @@ const {
   codeDir,
   prevCodeDir,
   historyDir,
-  installCode,
-  rollbackCode,
+  installCode: installPackage,
+  rollbackCode: rollbackPackage,
   installOfficialOverride,
   restoreBuiltin,
   rollbackToVersion,
 } = createCodeInstaller({
   home, pluginHost, products, saveCodeVersion, saveOverrideVersion,
 });
+async function rollbackDeclarative(id: string, installed: Record<string, any>) {
+  const { current, previous } = installed[id];
+  if (current.runtime?.baseUrl !== previous.runtime?.baseUrl && httpAccounts(id).length)
+    throw Error('请先移除旧地址的账号');
+  ensureThemeAvailable(previous, installed);
+  await rollbackPackage(id, installed);
+  if (previous.theme?.id !== current.theme?.id) resetTheme(current);
+  return true;
+}
 const builtinIds = products.map((p) => p.id);
 function getRemovedBuiltins(): string[] {
   const raw = read('removed-builtins');
@@ -840,7 +849,7 @@ async function dispatch(action: string, a: any): Promise<any> {
           ...('css' in cur.theme && { css: cur.theme.css }),
           ...(cur.theme.effects && { effects: cur.theme.effects }),
           configSchema: cur.configSchema ?? [],
-          config: resolvePluginConfig(cur, read('ext-config/' + cur.id)).config,
+          config: resolvePluginConfig(cur, read('plugin-config/' + cur.id) ?? read('ext-config/' + cur.id)).config,
           builtin: false,
           pluginId: cur.id,
           ...(cur.theme.variants ? { variants: cur.theme.variants } : {}),
@@ -1025,7 +1034,7 @@ async function dispatch(action: string, a: any): Promise<any> {
       const { id } = a;
       const item = devMounts.get(id)?.item ?? (Object.hasOwn(installed, id) && installed[id]?.current);
       if (typeof id !== 'string' || !item) throw Error('插件不存在');
-      const key = 'ext-config/' + id;
+      const key = read('plugin-config/' + id) != null ? 'plugin-config/' + id : 'ext-config/' + id;
       const writing = action === 'savePluginConfig';
       if (writing && a.reset !== undefined && typeof a.reset !== 'boolean') throw Error('reset 必须为布尔值');
       const reset = writing && a.reset === true;
@@ -1033,7 +1042,7 @@ async function dispatch(action: string, a: any): Promise<any> {
         item, reset ? undefined : read(key), writing && !reset ? a.config : undefined,
       );
       if (!writing) return { id, configSchema, defaults, config };
-      if (reset) db.prepare('DELETE FROM config WHERE id=?').run(key);
+      if (reset) db.prepare('DELETE FROM config WHERE id IN (?,?)').run('plugin-config/' + id, 'ext-config/' + id);
       else save(key, overrides);
       return { id, config };
     }
@@ -1340,13 +1349,9 @@ async function dispatch(action: string, a: any): Promise<any> {
         }
         return true;
       }
-      if (item.pluginKind === 'theme') {
-        ensureThemeAvailable(item, installed);
-        if (before?.theme?.id !== item.theme.id) resetTheme(before);
-      }
-      if (item.codePlugin) return installCode(item, bundleFiles, installed, { canaryVerify });
-      installed[item.id] = { current: item, previous: before, enabled: old?.enabled ?? true };
-      saveCodeVersion(item.id, installed);
+      if (item.pluginKind === 'theme') ensureThemeAvailable(item, installed);
+      await installPackage(item, bundleFiles, installed, { canaryVerify });
+      if (item.pluginKind === 'theme' && before?.theme?.id !== item.theme.id) resetTheme(before);
       return true;
     }
     case 'restoreBuiltin': {
@@ -1488,15 +1493,7 @@ async function dispatch(action: string, a: any): Promise<any> {
         return true;
       }
       if (!old.previous) throw Error('没有可回滚的历史版本');
-      if (old.current.runtime?.baseUrl !== old.previous.runtime?.baseUrl && httpAccounts(id).length)
-        throw Error('请先移除旧地址的账号');
-      ensureThemeAvailable(old.previous, installed);
-      if (old.previous.theme?.id !== old.current.theme?.id) resetTheme(old.current);
-      old.current = old.previous;
-      old.previous = null;
-      if (isProvider(old.current)) clearAccountModelCache(id);
-      save('plugins', installed);
-      return true;
+      return rollbackDeclarative(id, installed);
     }
     case 'toggle':
     case 'uninstall':
@@ -1527,11 +1524,11 @@ async function dispatch(action: string, a: any): Promise<any> {
           if (!fs.lstatSync(dir).isDirectory()) throw Error('插件目录无效');
           pluginHost.registerExternal(old.current, dir);
         } else await pluginHost.unregisterExternal(a.id);
-        if (action === 'uninstall') {
-          fs.rmSync(dir, { recursive: true, force: true });
-          fs.rmSync(prevCodeDir(a.id), { recursive: true, force: true });
-          fs.rmSync(historyDir(a.id), { recursive: true, force: true });
-        }
+      }
+      if (action === 'uninstall' && (old.current.codePlugin || old.current.bundleSha256)) {
+        fs.rmSync(codeDir(a.id), { recursive: true, force: true });
+        fs.rmSync(prevCodeDir(a.id), { recursive: true, force: true });
+        fs.rmSync(historyDir(a.id), { recursive: true, force: true });
       }
       if (action === 'uninstall' || (action === 'toggle' && old.enabled)) resetTheme(old.current);
       if (action === 'toggle') {
@@ -1540,20 +1537,14 @@ async function dispatch(action: string, a: any): Promise<any> {
       }
       if (action === 'uninstall') {
         delete installed[a.id];
-        db.prepare('DELETE FROM config WHERE id=?').run('ext-config/' + a.id);
+        db.prepare('DELETE FROM config WHERE id IN (?,?)').run('plugin-config/' + a.id, 'ext-config/' + a.id);
         if (isProvider(old.current)) saveHttpAccounts(a.id, []);
         db.prepare('DELETE FROM config WHERE id GLOB ? OR id GLOB ?').run('plugin/' + a.id + '/*', 'alias/' + a.id + '/*');
       }
       if (action === 'rollback') {
         if (!old.previous) throw Error('没有旧版本');
-        if (old.current.codePlugin) return rollbackCode(a.id, installed);
-        if (old.current.runtime?.baseUrl !== old.previous.runtime?.baseUrl && httpAccounts(a.id).length)
-          throw Error('请先移除旧地址的账号');
-        ensureThemeAvailable(old.previous, installed);
-        if (old.previous.theme?.id !== old.current.theme?.id) resetTheme(old.current);
-        old.current = old.previous;
-        old.previous = null;
-        if (isProvider(old.current)) clearAccountModelCache(a.id);
+        if (old.current.codePlugin) return rollbackPackage(a.id, installed);
+        return rollbackDeclarative(a.id, installed);
       }
       save('plugins', installed);
       return true;

@@ -2,7 +2,7 @@
 import { isMainThread, MessageChannel, parentPort, receiveMessageOnPort, Worker, workerData } from 'node:worker_threads';
 import { createInterface } from 'node:readline';
 import { pathToFileURL } from 'node:url';
-import { instantiate } from '../packages/plugin-sdk/instantiate.mjs';
+import { contextCapabilities, instantiate } from '../packages/plugin-sdk/instantiate.mjs';
 
 // 扩展仅暴露私有存储和本次请求的配置快照，避免并发请求共享可变上下文。
 async function runExtension() {
@@ -29,7 +29,7 @@ async function runExtension() {
   }
   const store = { read: key => storage('read', key), save: (key, value) => storage('save', key, value) };
   function invoke(action, { config = {}, args = {}, hook, payload } = {}) {
-    const ctx = { manifest, store, config };
+    const ctx = { manifest, store, ...contextCapabilities(manifest, store, undefined, config) };
     if (action === 'status') return { id: manifest.id, running: true };
     if (action === 'middleware/invoke' && manifest.middleware?.hooks.includes(hook))
       return plugin.middleware(ctx, hook, payload);

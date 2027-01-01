@@ -13,7 +13,8 @@ type MediaRequest = { url: string; kind: MediaKind; taskId?: string };
 export type PreviewDependencies = {
   proxyUrl?: string;
   cookies?: (target: URL) => string | undefined;
-  bridge?: () => { home: string; product: string; profileId: string; origin: string } | undefined;
+  bridge?: () => { home: string; product: string; profileId: string; origin: string;
+    manifest?: { mediaHosts?: string[]; permissions?: { network?: string[] } } } | undefined;
   lookup?: typeof dnsLookup;
   get?: typeof httpsGet;
 };
@@ -212,21 +213,30 @@ async function requestPreview(url: URL, signal: AbortSignal, deps: PreviewDepend
 
 class MediaError extends Error {}
 
-function isTrustedGoogleMediaHost(hostname: string) {
-  return (
-    hostname === 'flow-content.google' ||
-    hostname === 'storage.googleapis.com' ||
-    hostname === 'contribution-rt.usercontent.google.com' ||
-    hostname.endsWith('.googleusercontent.com')
-  );
+// 仅兼容早期没有声明媒体域的 Google / Flow 插件。
+const LEGACY_MEDIA_HOSTS = {
+  origin: /^https:\/\/(?:(?:[\w-]+\.)*google\.com|(?:[\w-]+\.)*labs\.google)(?:\/|$)/i,
+  hosts: ['flow-content.google', 'storage.googleapis.com', 'contribution-rt.usercontent.google.com', '*.googleusercontent.com'],
+};
+
+function matchesHost(host: string, patterns: string[]) {
+  return patterns.some(pattern => pattern.startsWith('*.') ? host.endsWith(pattern.slice(1)) : host === pattern);
 }
 
-// 旧桥仅提供 JSON 响应。对已知的 Google 媒体端点分段读取，不向桥转交任意域名或重定向。
+// 桥只接收与任务账号绑定且已声明的媒体域，不转交重定向。
 async function isolatedMedia(target: URL, deps: PreviewDependencies, signal: AbortSignal, limit: number) {
-  if (target.port || !isTrustedGoogleMediaHost(target.hostname))
-    return;
+  if (target.protocol !== 'https:' || target.username || target.password || target.port ||
+      isIP(target.hostname) || /(^|\.)(localhost|local|internal|invalid)\.?$/i.test(target.hostname)) return;
   const session = deps.bridge?.();
-  if (!session || !/^https:\/\/(?:(?:[\w-]+\.)*google\.com|(?:[\w-]+\.)*labs\.google)(?:\/|$)/i.test(session.origin)) return;
+  if (!session) return;
+  const network = session.manifest?.permissions?.network;
+  const declared = session.manifest?.mediaHosts ?? (network?.length ? network : undefined);
+  if (declared !== undefined) {
+    if (!matchesHost(target.hostname, declared)) return;
+    await resolvePublic(target.hostname, deps.lookup ?? dnsLookup);
+  } else if (!LEGACY_MEDIA_HOSTS.origin.test(session.origin) || !matchesHost(target.hostname, LEGACY_MEDIA_HOSTS.hosts)) {
+    return;
+  }
   const { port, token } = JSON.parse(await readFile(path.join(session.home, 'web-bridge.json'), 'utf8'));
   if (!Number.isInteger(port) || port < 1 || port > 65535 || !token) return;
   const page = async (start: number) => {
@@ -277,7 +287,6 @@ function isAuthRedirect(status: number | undefined, location: string | undefined
   try {
     const next = new URL(location, base);
     return (
-      next.hostname === 'accounts.google.com' ||
       /(?:^|\.)(?:accounts|login|signin)\./i.test(next.hostname) ||
       /\/(?:ServiceLogin|v3\/signin|signin|login)(?:\/|$|\?)/i.test(next.pathname)
     );

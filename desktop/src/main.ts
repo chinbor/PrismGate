@@ -6,7 +6,7 @@ import {
   downloadAppUpdate,
   getAppVersion,
 } from '../../packages/gateway/src/app-updater.js';
-import { codeFiles } from '../../packages/gateway/src/code-bundle.js';
+import { codeFiles, staticFiles } from '../../packages/gateway/src/code-bundle.js';
 import { webProfiles } from './profiles.js';
 import { installTray } from './tray.js';
 import { app, BrowserWindow, clipboard, dialog, ipcMain, session, shell } from 'electron';
@@ -730,13 +730,15 @@ else {
             };
             const pkg = read('package.json'), manifest = read('prism-plugin.json');
             const m = JSON.parse(manifest);
-            const bundleFiles = m.entry ? Object.fromEntries(codeFiles(JSON.parse(pkg), m)
+            const names = m.entry ? codeFiles(JSON.parse(pkg), m) : staticFiles(JSON.parse(pkg));
+            const bundleFiles = Object.fromEntries(names
               .filter(name => !['package.json', 'prism-plugin.json'].includes(name))
-              .map(name => [name, read(name)])) : undefined;
+              .map(name => [name, read(name)]));
             const readme = bundleFiles?.['README.md'] ?? readOptional(['README.md', 'readme.md']);
             const changelog = readOptional(['CHANGELOG.md', 'changelog.md']);
             const icon = bundleFiles?.['icon.svg'] ?? readOptional(['icon.svg'], 16384);
-            return await call('preview', { kind: 'folder', package: pkg, manifest, readme, changelog, icon, bundleFiles });
+            return await call('preview', { kind: 'folder', package: pkg, manifest, readme, changelog, icon,
+              panelNavIcon: bundleFiles['panel-icon.svg'] ?? readOptional(['panel-icon.svg'], 16384), bundleFiles });
           }
           const result = await call(action, args);
           if (!result?.error && (action === 'settings' || action === 'restoreBackup')) {

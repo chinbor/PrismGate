@@ -5,6 +5,8 @@
  * `models()`、`accounts()`、`benefits`（`readAccountInfo`）与 `execute()`。
  */
 
+import { contextCapabilities } from './context.mjs';
+
 function cloneValue(value) {
   if (value === null || value === undefined || typeof value !== 'object') return value;
   if (typeof structuredClone === 'function') {
@@ -265,7 +267,7 @@ export function createMockWebFetch(routes = {}) {
  * @param {object} [options]
  */
 export function createMockPluginContext(options = {}) {
-  const id = typeof options.id === 'string' && options.id.trim() ? options.id.trim() : 'mock-plugin';
+  const id = options.id?.trim() || options.manifest?.id || 'mock-plugin';
   const store = options.store || createMockStore();
 
   if (Array.isArray(options.accounts)) {
@@ -315,6 +317,7 @@ export function createMockPluginContext(options = {}) {
     dataDir,
     manifest,
     store,
+    ...contextCapabilities(manifest, store),
     webFetch,
     webEval,
   };

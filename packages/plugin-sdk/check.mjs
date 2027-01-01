@@ -60,6 +60,7 @@ function validateCommonDocs(manifest) {
     )
       throw Error('插件使用说明格式无效');
   }
+  if (manifest.mediaHosts !== undefined) validatePermissions({ network: manifest.mediaHosts });
   validatePermissions(manifest.permissions);
   validatePrerequisites(manifest.prerequisites);
   validateMinHostVersion(manifest.minHostVersion);
@@ -212,6 +213,7 @@ export function validateCodePlugin(pkg, manifest) {
     'capabilities',
     'service',
     'accountDriver',
+    'mediaHosts',
     'summary',
     'notices',
     'riskNote',
@@ -278,6 +280,7 @@ export function validate(pkg, manifest) {
     'runtime',
     'service',
     'accountDriver',
+    'mediaHosts',
     'summary',
     'notices',
     'riskNote',

@@ -2,6 +2,14 @@ import { randomUUID } from 'node:crypto';
 import { evaluateEntitlement, formatUnavailableReason } from './entitlement.mjs';
 export { evaluateEntitlement, formatUnavailableReason } from './entitlement.mjs';
 
+export function cookieMap(cookies = []) {
+  const map = new Map();
+  for (const c of cookies) {
+    if (c?.name && c.value !== undefined) map.set(c.name, String(c.value));
+  }
+  return map;
+}
+
 export function summarizeAccounts(items = []) {
   const total = items.length;
   if (total === 0) {

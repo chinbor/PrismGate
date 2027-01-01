@@ -215,6 +215,21 @@ test('隔离会话桥仅请求受信媒体域，逐段核对偏移，对其他�
   const redirected = await client.preview('https://contribution-rt.usercontent.google.com/track', 'audio');
   assert.deepEqual(seen, [0, 3]);
   assert.equal(redirected.dataUrl, 'data:audio/mpeg;base64,SUQzYWJj');
+
+  for (const manifest of [{ mediaHosts: ['*.example.com'] }, { permissions: { network: ['cdn.example.com'] } }]) {
+    seen.length = 0;
+    const scoped = offline([{ status: 403 }, { status: 403 }]);
+    scoped.dependencies.bridge = () => ({ home, product: 'demo-vendor', profileId: 'isolated',
+      origin: 'plugin:demo-vendor', manifest });
+    assert.ok((await scoped.preview('https://cdn.example.com.attacker.com/track', 'audio')).error);
+    assert.deepEqual(seen, []);
+    assert.equal((await scoped.preview('https://cdn.example.com/track', 'audio')).dataUrl, result.dataUrl);
+    assert.deepEqual(seen, [0, 3]);
+    const local = offline([], () => [{ address: '127.0.0.1', family: 4 }]);
+    local.dependencies.bridge = scoped.dependencies.bridge;
+    assert.deepEqual(await local.preview('https://cdn.example.com/track', 'audio'), denied);
+    assert.deepEqual(seen, [0, 3]);
+  }
 });
 
 test('真实网关与预览 RPC 均按 Range 读取大文件，隔离任务、子密钥与预览令牌', { timeout: 20000 }, async t => {
