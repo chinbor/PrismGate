@@ -52,13 +52,30 @@ import {
 } from './ThemeEffectsCanvas.js';
 import { usePluginsPageState, PluginsPage, findCommunityUpdate, findOfficialUpdate } from './pages/PluginsPage.js';
 import { AppModals } from './modals/AppModals.js';
+import { CommandPaletteModal } from './modals/CommandPaletteModal.js';
 import { AppUpdateModal, type AppUpdateInfo } from './modals/AppUpdateModal.js';
 import { CorePluginConfigModal } from './modals/CorePluginConfigModal.js';
 import { DeviceOAuthModal } from './modals/DeviceOAuthModal.js';
 import { usePlaygroundPageState, PlaygroundPage } from '../../plugins/core-playground/PlaygroundPage.js';
 import { type ClientTabKey, McpPage } from '../../plugins/core-mcp/McpPage.js';
 import { defaultPromptForModel, type ModelTestInfo } from './modals/ModelTestModal.js';
-import { type CorePluginItem, resolveCorePlugins, resolveWorkbenchState, resolveWorkspaceProfiles } from './workbench/kernel.js';
+import {
+  CORE_VIEW_REGISTRY,
+  type CorePluginItem,
+  listCoreViewsByGroup,
+  resolveCorePlugins,
+  resolveCoreView,
+  resolveIndexByPageKey,
+  resolvePageKeyByIndex,
+  resolveWorkbenchState,
+  resolveWorkspaceProfiles,
+} from './workbench/kernel.js';
+import {
+  buildCommandRegistry,
+  detectShortcutLabel,
+  type CommandContribution,
+  type RegisteredCommand,
+} from './workbench/commandRegistry.js';
 import { creditsDisplayFor, normalizeMetrics } from './format.js';
 declare global {
   interface Window {
@@ -74,17 +91,7 @@ async function api(action: string, args: any = {}) {
   if (r.error) throw Error(r.error);
   return r.data;
 }
-const pages = [
-  ['overview', '概览', 16],
-  ['plugins', '插件', 0],
-  ['route', '路由策略', 21],
-  ['tasks', '任务与作品', 2],
-  ['usage', '用量统计', 14],
-  ['keys', 'API 接入', 15],
-  ['settings', '设置', 3],
-  ['playground', '演练场', 20],
-  ['mcp', 'MCP 服务', 22],
-] as const;
+const pages = CORE_VIEW_REGISTRY.map((view) => [view.pageKey, view.title, view.glyph] as const);
 const pageKeys = pages.map((x) => x[0]);
 const nav = pages.map((x) => x[1]);
 const glyph = pages.map((x) => x[2]);
@@ -507,7 +514,7 @@ function Breadcrumb({
 }
 
 function pageGroupLabel(pageIndex: number): '工作区' | '管理' {
-  return [4, 5, 8, 6].includes(pageIndex) ? '管理' : '工作区';
+  return resolveCoreView(resolvePageKeyByIndex(pageIndex) || '')?.group === 'manage' ? '管理' : '工作区';
 }
 
 function panelGroupTitle(panel: RegisteredPanelItem): string {
@@ -573,6 +580,7 @@ function App() {
     [taskQuery, setTaskQuery] = useState(''),
     [archiveQuery, setArchiveQuery] = useState(''),
     [quickQuery, setQuickQuery] = useState(''),
+    [commandPaletteOpen, setCommandPaletteOpen] = useState(false),
     [modelQuery, setModelQuery] = useState(''),
     [pluginQueries, setPluginQueries] = useState<Partial<Record<PluginsTab, string>>>({}),
     [pluginCaps, setPluginCaps] = useState<Partial<Record<PluginsTab, string>>>({}),
@@ -881,6 +889,7 @@ function App() {
   const setPage = (n: number, id = '', detail = false) => {
     if (!activePanelId && n === page && id === product && detail === details) {
       M('');
+      setCommandPaletteOpen(false);
       return;
     }
     setActivePanelId('');
@@ -895,20 +904,92 @@ function App() {
     U(null);
     M('');
     E('');
+    setCommandPaletteOpen(false);
     refresh((x) => x + 1);
+  };
+  const navigateToPageKey = (pageKey: string, id = '', detail = false) => {
+    const idx = resolveIndexByPageKey(pageKey);
+    if (idx >= 0) setPage(idx, id, detail);
+  };
+  const pluginsPageIndex = resolveIndexByPageKey('plugins');
+  const openPluginSurface = (pluginId: string) => {
+    const panel = registeredPanels.find((item) => item.pluginId === pluginId || item.id === pluginId);
+    if (panel) {
+      setActivePanelId(panel.id);
+      D(false);
+      Prod('');
+      M('');
+      E('');
+      setCommandPaletteOpen(false);
+      return;
+    }
+    navigateToPageKey('plugins', pluginId, true);
+  };
+  const dispatchPluginCommand = async (pluginId: string, command: CommandContribution) => {
+    if (command.pageKey) {
+      navigateToPageKey(command.pageKey);
+      return;
+    }
+    if (command.panelId) {
+      setActivePanelId(command.panelId);
+      D(false);
+      Prod('');
+      M('');
+      E('');
+      setCommandPaletteOpen(false);
+      return;
+    }
+    try {
+      await api('panelAction', {
+        pluginId,
+        actionId: command.actionId || command.id,
+        payload: {},
+      });
+      openPluginSurface(pluginId);
+      showToast('已派发插件命令');
+    } catch {
+      openPluginSurface(pluginId);
+    }
+  };
+  const commandRegistry = buildCommandRegistry({
+    products,
+    installed: cat.installed,
+    actions: {
+      navigate: (pageKey) => navigateToPageKey(pageKey),
+      openDiagnostics: () => {
+        settingsPageState.setSection('diag');
+        navigateToPageKey('settings');
+      },
+      openAccessKeys: () => navigateToPageKey('keys'),
+      refreshAllQuotas: () => {
+        navigateToPageKey('overview');
+        refresh((n) => n + 1);
+        showToast('正在刷新全部账号额度');
+      },
+      dispatchPluginCommand,
+      isPageEnabled: (pageKey) => workbench.isPageEnabled(pageKey),
+    },
+  });
+  const runPaletteCommand = async (command: RegisteredCommand) => {
+    setCommandPaletteOpen(false);
+    try {
+      await command.run();
+    } catch (e) {
+      E((e as Error).message);
+    }
   };
   useEffect(
     () =>
       window.gate.navigate((id) => {
-        if (id === 'tasks') setPage(workbench.isPageEnabled('tasks') ? 3 : 1);
-        else if (products.some((item) => item.id === id)) setPage(1, id, true);
+        if (id === 'tasks') navigateToPageKey(workbench.isPageEnabled('tasks') ? 'tasks' : 'plugins');
+        else if (products.some((item) => item.id === id)) navigateToPageKey('plugins', id, true);
       }),
     [products, workbench.enabledPageKeys],
   );
   useEffect(() => {
     if (activePanelId && catalogLoaded && !registeredPanels.some((item) => item.id === activePanelId)) {
       setActivePanelId('');
-      setPage(1);
+      navigateToPageKey('plugins');
     }
   }, [activePanelId, catalogLoaded, registeredPanels]);
   const loadPanelQuery = async (pluginId: string, silent = false) => {
@@ -955,7 +1036,7 @@ function App() {
   }, [activePanel?.pluginId, seq]);
   useEffect(() => {
     if (!activePanel && !details && !workbench.isPageEnabled(pages[page][0])) {
-      setPage(1);
+      navigateToPageKey('plugins');
     }
   }, [activePanel, details, page, cat.corePlugins]);
   const reload = async () => {
@@ -1015,8 +1096,10 @@ function App() {
       .then((c) => {
         if (c.settings?.theme) setThemeMode(normalizeThemeMode(c.settings.theme));
         const wb = resolveWorkbenchState(c.corePlugins);
-        const startIdx = typeof c.settings?.start === 'number' ? c.settings.start : 1;
-        const safeStart = pages[startIdx] && wb.isPageEnabled(pages[startIdx][0]) ? startIdx : 1;
+        const startIdx = typeof c.settings?.start === 'number' ? c.settings.start : pluginsPageIndex;
+        const startKey = resolvePageKeyByIndex(startIdx);
+        const safeStart =
+          startKey && wb.isPageEnabled(startKey) ? startIdx : resolveIndexByPageKey('plugins');
         setPage(safeStart);
       })
       .catch((e) => E(e.message));
@@ -1121,11 +1204,17 @@ function App() {
   }, [cat.settings.refresh, seq]);
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') M('');
+      if (e.key === 'Escape') {
+        if (commandPaletteOpen) {
+          setCommandPaletteOpen(false);
+          return;
+        }
+        M('');
+      }
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
-        M('快速前往');
-        setQuickQuery('');
+        M('');
+        setCommandPaletteOpen((open) => !open);
       }
       if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'b') {
         e.preventDefault();
@@ -1134,7 +1223,7 @@ function App() {
     };
     document.addEventListener('keydown', key);
     return () => document.removeEventListener('keydown', key);
-  }, []);
+  }, [commandPaletteOpen]);
   useEffect(() => {
     if (modal !== '登录进度' || !info?.sid || info.status !== 'pending' || loading || err) return;
     const timer = setTimeout(() => mutate('poll', { product: target.id, sid: info.sid }), 3000);
@@ -1499,7 +1588,7 @@ function App() {
           S(freshStatus);
         }
         if (freshUpdates) setTopicUpdates(normalizeTopicUpdates(freshUpdates));
-        setPage(1, d.id, true);
+        navigateToPageKey('plugins', d.id, true);
         return;
       }
       let catalogData: any;
@@ -1528,8 +1617,8 @@ function App() {
         action === 'removeProvider' ||
         action === 'importProvider'
       ) {
-        if (page === 1 && !details) refresh((x) => x + 1);
-        else setPage(1);
+        if (page === pluginsPageIndex && !details) refresh((x) => x + 1);
+        else navigateToPageKey('plugins');
       } else {
         refresh((x) => x + 1);
       }
@@ -1572,9 +1661,9 @@ function App() {
           if (freshUpdates) setTopicUpdates(normalizeTopicUpdates(freshUpdates));
           M('');
           showToast('本地代码插件已导入，请进入插件详情核对摘要并授权');
-          if (x.id) setPage(1, x.id, true);
-          else if (page === 1 && !details) refresh((n) => n + 1);
-          else setPage(1);
+          if (x.id) navigateToPageKey('plugins', x.id, true);
+          else if (page === pluginsPageIndex && !details) refresh((n) => n + 1);
+          else navigateToPageKey('plugins');
           return;
         }
         I(x);
@@ -1724,7 +1813,7 @@ function App() {
     return isActive ? `已耗时 ${text}` : `耗时 ${text}`;
   };
   const rows = Array.isArray(data) ? data : [];
-  const jobs = rows.slice(0, page === 0 ? 8 : pageSize).map((x) => {
+  const jobs = rows.slice(0, page === resolveIndexByPageKey('overview') ? 8 : pageSize).map((x) => {
     const started = formatTaskStart(x.created);
     const elapsed = formatTaskElapsed(x);
     return (
@@ -1893,10 +1982,10 @@ function App() {
             recentTasksCount={data?.length}
             endpointUrl={endpointUrl}
             jobs={jobs}
-            onManageKeys={() => setPage(5)}
-            onManageRoutes={() => setPage(2)}
+            onManageKeys={() => navigateToPageKey('keys')}
+            onManageRoutes={() => navigateToPageKey('route')}
             onBrowseOfficial={() => {
-              setPage(1);
+              navigateToPageKey('plugins');
               setPluginsTab('official');
               ensureMarketSynced('official');
             }}
@@ -1905,11 +1994,11 @@ function App() {
             dailySeries={overviewStats?.daily_series}
             accountQuotas={overviewQuotas}
             quotasLoading={overviewQuotasLoading}
-            onOpenTasks={workbench.isPageEnabled('tasks') ? () => setPage(3) : undefined}
-            onOpenPlayground={workbench.isPageEnabled('playground') ? () => setPage(7) : undefined}
+            onOpenTasks={workbench.isPageEnabled('tasks') ? () => navigateToPageKey('tasks') : undefined}
+            onOpenPlayground={workbench.isPageEnabled('playground') ? () => navigateToPageKey('playground') : undefined}
             onOpenDiagnostics={() => {
               settingsPageState.setSection('diag');
-              setPage(6);
+              navigateToPageKey('settings');
             }}
           />
         );
@@ -1950,11 +2039,10 @@ function App() {
             workspaceProfiles={cat.workspaceProfiles}
             tr={tr}
             renderLogo={(item, boxed = true) => logo(item, boxed)}
-            onOpenPlugin={(id) => setPage(1, id, true)}
+            onOpenPlugin={(id) => navigateToPageKey('plugins', id, true)}
             onOpenInstall={() => install()}
             onOpenPageKey={(pageKey) => {
-              const targetIdx = pageKeys.indexOf(pageKey as (typeof pageKeys)[number]);
-              if (targetIdx >= 0) setPage(targetIdx);
+              navigateToPageKey(pageKey);
             }}
             onPowerAll={(op) =>
               confirm(
@@ -2094,7 +2182,7 @@ function App() {
             onOpenModelTest={openModelTest}
             onOpenRouteCheck={(fullModelId) => {
               R(fullModelId);
-              setPage(2);
+              navigateToPageKey('route');
             }}
             onProbeModels={async (modelIds) => {
               const res = await api('probeModels', { product: target.id, modelIds });
@@ -2313,7 +2401,7 @@ function App() {
                 await api('openUrl', { url });
               })
             }
-            onBrowsePlugins={() => setPage(1)}
+            onBrowsePlugins={() => navigateToPageKey('plugins')}
             fetchMediaPreview={(args) => api('fetchMediaPreview', args)}
           />
         );
@@ -2513,7 +2601,7 @@ function App() {
     : details
       ? [
           { label: '工作区' },
-          { label: '插件', onClick: () => setPage(1) },
+          { label: '插件', onClick: () => navigateToPageKey('plugins') },
           { label: title || pack?.name || '插件详情' },
         ]
       : [
@@ -2535,7 +2623,7 @@ function App() {
             title="返回首页"
             aria-label="PrismGate"
             className="group/brand min-w-0 flex-1"
-            onClick={() => setPage(workbench.isPageEnabled(pages[0][0]) ? 0 : 1)}
+            onClick={() => navigateToPageKey(workbench.isPageEnabled('overview') ? 'overview' : 'plugins')}
           >
             <span className="inline-flex size-7 items-center justify-center rounded-[8px] bg-raised/90 border border-edge-strong/60 shadow-xs overflow-hidden shrink-0 transition-transform duration-150 group-hover/brand:scale-[1.03]">
               <img width="22" height="22" src="logo.svg" alt="PrismGate" className="size-[22px] object-contain" />
@@ -2544,8 +2632,12 @@ function App() {
           </Button>
         </div>
         {(() => {
-          const workspaceIndices = [0, 1, 7, 2, 3].filter((i) => workbench.isPageEnabled(pages[i][0]));
-          const manageIndices = [4, 5, 8, 6].filter((i) => workbench.isPageEnabled(pages[i][0]));
+          const workspaceIndices = listCoreViewsByGroup('workspace')
+            .map((view) => view.index)
+            .filter((i) => workbench.isPageEnabled(pages[i][0]));
+          const manageIndices = listCoreViewsByGroup('manage')
+            .map((view) => view.index)
+            .filter((i) => workbench.isPageEnabled(pages[i][0]));
           return (
             <>
               {workspaceIndices.length > 0 && <div className="caption">工作区</div>}
@@ -2647,7 +2739,7 @@ function App() {
             type="button"
             onClick={() => {
               settingsPageState.setSection('diag');
-              setPage(6);
+              navigateToPageKey('settings');
             }}
             title={
               online
@@ -2743,16 +2835,18 @@ function App() {
           <button
             type="button"
             onClick={() => {
-              setQuickQuery('');
-              M('快速前往');
+              M('');
+              setCommandPaletteOpen(true);
             }}
             className="inline-flex items-center justify-between gap-2 h-8 px-2.5 sm:px-3 rounded-full border border-edge-strong/75 bg-base/85 hover:bg-raised hover:border-edge-strong text-xs text-muted hover:text-ink transition-colors duration-150 shrink-0 whitespace-nowrap min-w-[96px] sm:min-w-[144px] lg:min-w-[188px] cursor-pointer"
+            title={`打开命令面板 (${detectShortcutLabel()})`}
+            aria-label="打开命令面板"
           >
             <span className="inline-flex items-center gap-1.5 min-w-0">
               <Icon i={6} size={13} />
-              <span className="truncate">快速前往</span>
+              <span className="truncate">搜索命令</span>
             </span>
-            <kbd className="kbd shrink-0">Ctrl K</kbd>
+            <kbd className="kbd shrink-0">{detectShortcutLabel()}</kbd>
           </button>
         </header>
         <ViewScroll fixed={mode === 'tasks'} view={scrollView} detailId={details ? product : undefined}>
@@ -2760,7 +2854,7 @@ function App() {
           {!activePanel && details && (
           <PageHeader>
             {!activePanel && details && (
-              <Button variant="ghost" size="sm" onClick={() => setPage(1)}>
+              <Button variant="ghost" size="sm" onClick={() => navigateToPageKey('plugins')}>
                 ← 返回
               </Button>
             )}
@@ -3009,6 +3103,14 @@ function App() {
         </footer>
       </div>
       <Toast message={toast} />
+      <CommandPaletteModal
+        open={commandPaletteOpen}
+        commands={commandRegistry}
+        onClose={() => setCommandPaletteOpen(false)}
+        onRun={(command) => {
+          void runPaletteCommand(command);
+        }}
+      />
       <AppModals
         modal={modal}
         close={() => {
