@@ -104,7 +104,8 @@ const ctx = {
 };
 
 const fixture =
-  !extension && process.env.NODE_ENV === 'test' && typeof entry === 'function' ? await import('./fixture.mjs') : null;
+  !extension && process.env.NODE_ENV === 'test' && process.env.PRISMGATE_TEST_PROVIDERS && typeof entry === 'function'
+    ? await import('./fixture.mjs') : null;
 
 const activeRuns = new Map();
 const capabilities = {

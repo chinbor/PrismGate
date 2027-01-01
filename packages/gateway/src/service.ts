@@ -374,6 +374,7 @@ async function restorePersistedOverrides() {
 
 const devMounts = new Map<string, DevPluginMount>();
 let devWatcher: DevPluginWatcher | null = null;
+const deferredReloads = new Map<string, NodeJS.Timeout>();
 function devMountRecords(): Record<string, { current: Record<string, any>; enabled: boolean }> {
   const out: Record<string, { current: Record<string, any>; enabled: boolean }> = {};
   for (const [id, mount] of devMounts.entries()) {
@@ -408,6 +409,7 @@ async function reloadDevPluginById(id: string, opts?: { skipIfUnchanged?: boolea
     };
   }
   ensureThemeAvailable(fresh.item, read('plugins') ?? {});
+  pluginHost.assertCanReplace(id);
   if (!fresh.item.codePlugin) {
     await pluginHost.unregisterExternal(id);
   } else if (fresh.isOfficialMatch) {
@@ -1161,7 +1163,9 @@ async function dispatch(action: string, a: any): Promise<any> {
       return collectStatuses(installed);
     case 'reloadPlugin': {
       if (a?.id) {
-        const rec = await pluginHost.loadOne(String(a.id), true);
+        const id = String(a.id);
+        pluginHost.assertCanReplace(id);
+        const rec = await pluginHost.loadOne(id, true);
         if (!rec) throw Error('找不到该插件');
         return { reloaded: [rec.id] };
       }
@@ -1171,6 +1175,16 @@ async function dispatch(action: string, a: any): Promise<any> {
     case 'reloadDevPlugin': {
       const id = typeof a?.id === 'string' ? a.id.trim() : '';
       return reloadDevPluginById(id);
+    }
+    case 'pluginBridgePolicy': {
+      // 与插件加载器使用同一份已校验记录，开发挂载和热更新都不读旧的安装目录。
+      const id = a.product;
+      const entry = overrides[id] ?? installed[id];
+      const item = devMounts.get(id)?.item ?? (entry
+        ? (entry.enabled !== false && entry.current)
+        : (!getRemovedBuiltins().includes(id) && products.find(p => p.id === id)));
+      if (!item || item.id !== id) return null;
+      return { permissions: item.permissions, mediaHosts: item.mediaHosts };
     }
     case 'devPluginsStatus': {
       const watched = new Set(devWatcher?.watchedIds() || []);
@@ -1524,6 +1538,7 @@ async function dispatch(action: string, a: any): Promise<any> {
         throw Error('安装冲突，请重新核对');
       if (before?.runtime?.baseUrl !== item.runtime?.baseUrl && httpAccounts(item.id).length)
         throw Error('请先移除旧地址的账号');
+      pluginHost.assertCanReplace(item.id);
       const isActualUpgrade = Boolean(
         before &&
           (before.version !== item.version ||
@@ -1559,6 +1574,7 @@ async function dispatch(action: string, a: any): Promise<any> {
       if (devMounts.has(restoreId)) {
         throw Error('该插件正通过本地开发模式挂载，请移除 PRISMGATE_DEV_PLUGINS 配置后管理');
       }
+      pluginHost.assertCanReplace(restoreId);
       const restored = await restoreBuiltin(restoreId, overrides);
       clearUninstalledPlugin(db, restoreId);
       return restored;
@@ -1671,6 +1687,7 @@ async function dispatch(action: string, a: any): Promise<any> {
       if (devMounts.has(id)) {
         throw Error('该插件正通过本地开发模式挂载，请移除 PRISMGATE_DEV_PLUGINS 配置后管理');
       }
+      pluginHost.assertCanReplace(id);
       const isOfficial = products.some((p) => p.id === id);
       if (isOfficial) {
         await rollbackToVersion(
@@ -1706,8 +1723,9 @@ async function dispatch(action: string, a: any): Promise<any> {
       }
       if (action === 'uninstall' && pluginHasOpenJobs(targetId))
         throw Error('该插件仍有未完成的任务，请等待完成或取消后再卸载');
+      if (action === 'rollback') pluginHost.assertCanReplace(targetId);
       if (action === 'uninstall' && !Object.hasOwn(installed, a.id) && builtinIds.includes(targetId)) {
-        await pluginHost.unregisterExternal(targetId, { drain: true });
+        await pluginHost.unregisterExternal(targetId, { drain: true, force: true });
         const dir = codeDir(targetId);
         fs.rmSync(dir, { recursive: true, force: true });
         fs.rmSync(prevCodeDir(targetId), { recursive: true, force: true });
@@ -1733,7 +1751,7 @@ async function dispatch(action: string, a: any): Promise<any> {
         if (action === 'toggle' && !old.enabled) {
           if (!fs.lstatSync(dir).isDirectory()) throw Error('插件目录无效');
           pluginHost.registerExternal(old.current, dir);
-        } else await pluginHost.unregisterExternal(a.id, { drain: true });
+        } else await pluginHost.unregisterExternal(a.id, { drain: true, force: true });
       }
       if (action === 'uninstall' && (old.current.codePlugin || old.current.bundleSha256)) {
         fs.rmSync(codeDir(a.id), { recursive: true, force: true });
@@ -2042,9 +2060,25 @@ async function start() {
   await restorePersistedOverrides();
   await mountDevPlugins();
   if (devMounts.size > 0 && process.env.PRISMGATE_DEV_WATCH !== '0') {
-    devWatcher = createDevPluginWatcher(devMounts, (id, filename) => {
+    const scheduleReload = (id: string, filename: string) => {
+      clearTimeout(deferredReloads.get(id));
+      deferredReloads.delete(id);
       const task = changes.then(async () => {
         try {
+          const remaining = pluginHost.keepAliveRemainingMs(id);
+          if (remaining > 0) {
+            pluginHost.appendLog(id, {
+              level: 'info',
+              source: 'dev-watch',
+              message: `检测到文件变更（${filename}），保活期内延迟热重载`,
+            });
+            // 不在全局变更队列里等待，避免一个插件阻塞其他插件的安装、配置和停用。
+            clearTimeout(deferredReloads.get(id));
+            deferredReloads.set(id, setTimeout(() => {
+              if (devWatcher) void scheduleReload(id, filename);
+            }, remaining).unref());
+            return;
+          }
           const res = await reloadDevPluginById(id, { skipIfUnchanged: true });
           if (!res.skipped) {
             pluginHost.appendLog(id, {
@@ -2063,7 +2097,8 @@ async function start() {
       });
       changes = task.then(() => {}, () => {});
       return task;
-    });
+    };
+    devWatcher = createDevPluginWatcher(devMounts, scheduleReload);
   }
   if (process.env.PRISMGATE_DEV === '1') pluginHost.watch();
   const api = routes.createApp();
@@ -2159,6 +2194,8 @@ async function start() {
     requestShutdown = null;
     devWatcher?.close();
     devWatcher = null;
+    for (const timer of deferredReloads.values()) clearTimeout(timer);
+    deferredReloads.clear();
     timers.forEach(clearTimeout);
     const closed = await Promise.allSettled([app.close(), apiAvailable ? api.close() : Promise.resolve()]);
     let failed = closed.some(result => result.status === 'rejected');

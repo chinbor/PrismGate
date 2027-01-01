@@ -77,6 +77,11 @@ test('概览待同步按账号计数，并在对应账号旁给出同步按钮',
   assert.match(pendingHtml, /aria-label="同步 待同步号"/);
   assert.match(pendingHtml, /点击对应账号旁的同步可刷新/);
   assert.equal((pendingHtml.match(/>同步</g) || []).length, 1);
+  const unsupported = renderOverview([{
+    pluginId: 'demo', accounts: [{ ...pending, label: '密钥账号', mode: 'api-key', quotaSyncSupported: false }],
+  }]);
+  assert.match(unsupported, /不支持额度查询/);
+  assert.doesNotMatch(unsupported, /待同步 \d|aria-label="同步 密钥账号"/);
 
   const readyHtml = renderOverview([{
     pluginId: 'gemini', pluginName: 'Gemini', hasQuotaData: true, accounts: [ready],

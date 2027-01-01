@@ -33,6 +33,7 @@ async function loadTsModule(relPath) {
 const hostMod = await loadTsModule('packages/gateway/src/plugin-host.ts');
 const {
   PLUGIN_IDLE_MS,
+  PLUGIN_KEEP_ALIVE_BUSY,
   PLUGIN_KEEP_ALIVE_MAX_MS,
   PluginHost,
   PluginKeepAliveLeases,
@@ -113,9 +114,11 @@ test('多任务只保留最长截止，轮询与无关 RPC 不续租也不清掉
 
   leases.noteRpc('execute', { kind: 'audio', runId: 'local-4' }, processing('task-d', 200_000), t0 + 40_000);
   assert.equal(leases.idleDelayMs(t0 + 40_000), 200_000);
+  assert.equal(leases.remainingMs(t0 + 40_000), 200_000);
 
   assert.equal(leases.idleDelayMs(t0 + 240_000), PLUGIN_IDLE_MS);
   assert.equal(leases.idleDelayMs(t0 + 240_000 + PLUGIN_IDLE_MS), PLUGIN_IDLE_MS);
+  assert.equal(leases.remainingMs(t0 + 240_000), 0);
 });
 
 test('轮询即使返回更长 keepAliveMs 也不续租', () => {
@@ -206,7 +209,7 @@ test('假时钟下 keepAlive 跨过 120 秒仍存活，无关 RPC 不缩短绝�
     const restarted = await host.callPlugin(id, 'status');
     assert.notEqual(restarted.pid, first.pid);
     await host.callPlugin(id, 'execute', { kind: 'audio', keepAliveMs: 15 * 60_000 });
-    await host.unregisterExternal(id, { drain: true });
+    await host.unregisterExternal(id, { drain: true, force: true });
     await assert.rejects(host.callPlugin(id, 'status'));
   });
 });
@@ -223,4 +226,73 @@ test('显式 close 不等待 keepAlive 截止', { timeout: 20_000 }, async (t) =
     const recovered = await host.callPlugin(id, 'status');
     assert.notEqual(recovered.pid, started.pid);
   });
+});
+
+test('保活期内热重载和切换覆盖会在改注册前拒绝，原进程继续存活', { timeout: 20_000 }, async (t) => {
+  await withHost(t, async ({ host, id }) => {
+    const first = await host.callPlugin(id, 'status');
+    await host.callPlugin(id, 'execute', { kind: 'audio', keepAliveMs: 180_000 });
+    assert.ok(host.keepAliveRemainingMs(id) > 0);
+    assert.throws(() => host.assertCanReplace(id), { message: PLUGIN_KEEP_ALIVE_BUSY });
+
+    await assert.rejects(host.loadOne(id, true), { message: PLUGIN_KEEP_ALIVE_BUSY });
+    await assert.rejects(
+      host.registerOverride({ id, entry: 'index.mjs', version: '2.0.0' }, resolve(tmpdir(), id)),
+      { message: PLUGIN_KEEP_ALIVE_BUSY },
+    );
+    await assert.rejects(host.unregisterExternal(id, { drain: true }), { message: PLUGIN_KEEP_ALIVE_BUSY });
+
+    const still = await host.callPlugin(id, 'status');
+    assert.equal(still.pid, first.pid);
+    assert.equal(host.has(id), true);
+    assert.equal(host.list().some((item) => item.id === id && item.alive), true);
+  });
+});
+
+test('保活到期后允许热重载，轮询不会延长替换保护', { timeout: 20_000 }, async (t) => {
+  await withHost(t, async ({ host, id }) => {
+    t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: Date.now() });
+    const first = await host.callPlugin(id, 'status');
+    await host.callPlugin(id, 'execute', { kind: 'audio', keepAliveMs: 30_000 });
+    await host.callPlugin(id, 'execute', { task: 'local-1', remote: 'remote-a' });
+    assert.ok(host.keepAliveRemainingMs(id) > 0);
+    await assert.rejects(host.loadOne(id, true), { message: PLUGIN_KEEP_ALIVE_BUSY });
+
+    t.mock.timers.tick(30_000);
+    assert.equal(host.keepAliveRemainingMs(id), 0);
+    const reloaded = await host.loadOne(id, true);
+    const after = await reloaded.invoke('status');
+    assert.notEqual(after.pid, first.pid);
+  });
+});
+
+test('显式 force 注销与宿主关闭在保活期内立即停止且不留进程', { timeout: 20_000 }, async (t) => {
+  await withHost(t, async ({ host, id }) => {
+    await host.callPlugin(id, 'status');
+    await host.callPlugin(id, 'execute', { kind: 'audio', keepAliveMs: 15 * 60_000 });
+    await host.unregisterExternal(id, { drain: true, force: true });
+    assert.equal(host.list().some((item) => item.id === id && item.alive), false);
+    await assert.rejects(host.callPlugin(id, 'status'));
+  });
+
+  const home = mkdtempSync(join(tmpdir(), 'pg-idle-close-'));
+  const id = 'keepalive-fixture';
+  const { manifest, dir } = writeKeepAlivePlugin(home, id);
+  const data = new Map();
+  const host = new PluginHost({
+    pluginsRoot: join(home, 'plugins'),
+    home,
+    read: (key) => data.get(key),
+    save: (key, value) => data.set(key, value),
+  });
+  t.after(async () => {
+    await host.close();
+    rmSync(home, { recursive: true, force: true, maxRetries: 5 });
+  });
+  host.registerExternal(manifest, dir);
+  await host.callPlugin(id, 'execute', { kind: 'audio', keepAliveMs: 15 * 60_000 });
+  const proc = host.list().find((item) => item.id === id);
+  assert.equal(proc?.alive, true);
+  await host.close();
+  assert.equal(proc.alive, false);
 });

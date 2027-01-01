@@ -89,7 +89,7 @@ test('仓库外脚手架插件可校验、单测、安装并由真实宿主加�
     windowsHide: true,
     env: {
       ...process.env,
-      NODE_ENV: 'test',
+      NODE_ENV: 'production',
       PRISMGATE_API_PORT: '0',
       PRISMGATE_NEXT_HOME: home,
       PRISMGATE_PLUGINS_DIR: join(home, 'empty-plugins'),
@@ -130,8 +130,10 @@ test('仓库外脚手架插件可校验、单测、安装并由真实宿主加�
   const webStatus = await rpc('status', { product: 'out-web' });
   const webRow = Array.isArray(webStatus) ? webStatus.find((item) => item.id === 'out-web') : webStatus;
   assert.equal(typeof webRow?.running, 'boolean');
+  assert.ok(await rpc('pluginBridgePolicy', { product: 'out-web' }));
 
   await rpc('uninstall', { id: 'out-web' });
+  assert.equal(await rpc('pluginBridgePolicy', { product: 'out-web' }), null);
   const dbPath = join(home, 'gate.sqlite');
   if (existsSync(dbPath)) {
     const { DatabaseSync } = await import('node:sqlite');

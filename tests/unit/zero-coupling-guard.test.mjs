@@ -4,7 +4,7 @@ import { join, relative, resolve } from 'node:path';
 import test from 'node:test';
 
 const root = resolve(import.meta.dirname, '../..');
-const roots = ['desktop/src', 'packages/gateway/src', 'packages/plugin-sdk'];
+const roots = ['desktop/src', 'packages/gateway/src', 'packages/plugin-sdk', 'packages/ui/src', 'scripts'];
 const googleAdapter = 'packages/plugin-sdk/google-web.mjs';
 const pluginIds = [
   'autodl', 'colab', 'muse', 'grok', 'flow', 'flowmusic', 'gemini', 'aistudio', 'vids', 'quota-radar', 'webhook-alerts',
@@ -62,7 +62,8 @@ test('桌面、网关与 SDK 的全部源码不得硬编码插件特判、厂商
     assert.ok(targets.length, `未找到 ${dir} 源码`);
     return targets;
   });
-  files.push('desktop/plugin-thread.mjs', 'desktop/plugin-process.mjs', 'desktop/mcp.mjs', 'desktop/mcp-tools.json');
+  files.push(...readdirSync(join(root, 'desktop')).filter(name => name.endsWith('.mjs')).map(name => 'desktop/' + name),
+    'desktop/mcp-tools.json');
   for (const entry of readdirSync(join(root, 'plugins'), { withFileTypes: true })) {
     if (entry.isDirectory() && entry.name.startsWith('core-')) files.push(...sourceFiles(join(root, 'plugins', entry.name)));
   }

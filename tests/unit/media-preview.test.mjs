@@ -193,6 +193,7 @@ test('隔离会话桥仅请求受信媒体域，逐段核对偏移，对其他�
     const body = JSON.parse(Buffer.concat(parts));
     assert.equal(req.url, '/web-fetch');
     assert.equal(req.headers.authorization, 'Bearer local-fixture');
+    assert.equal(body.mediaPreview, true);
     assert.equal(body.redirect, 'error');
     assert.equal(body.profileId, 'isolated');
     const start = Number(body.headers.Range.match(/\d+/)[0]);

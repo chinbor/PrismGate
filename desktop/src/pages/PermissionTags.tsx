@@ -214,6 +214,9 @@ export function DeclaredPermissionList({
           row(browserLabel, <span className="text-[12px] leading-5 text-ink">{browser ? '需要' : '不需要'}</span>)}
         {filesystem ? row(filesystemLabel, <span className="text-[12px] leading-5 text-ink">{filesystem}</span>) : null}
       </div>
+      {network.length > 0 && (
+        <p className="text-[11px] leading-5 text-muted">域名限制适用于网页桥的请求入口，无法限制插件进程的全部网络访问。</p>
+      )}
     </div>
   );
 }

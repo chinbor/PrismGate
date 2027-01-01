@@ -49,6 +49,9 @@ const DRAIN_TIMEOUT_MS = 90_000;
 export const PLUGIN_IDLE_MS = 120_000;
 /** 插件申请的空闲延迟上限。 */
 export const PLUGIN_KEEP_ALIVE_MAX_MS = 15 * 60_000;
+/** 保活期内拒绝会替换进程的更新/热重载，避免误报成功。 */
+export const PLUGIN_KEEP_ALIVE_BUSY =
+  '插件仍有保活中的异步任务，请等待完成后再更新或重载';
 
 /** 轮询已有任务时宿主会带上 task 或 remote，这类 execute 不得授予或续租 keepAlive。 */
 export function isExecuteKeepAlivePoll(args: unknown): boolean {
@@ -101,6 +104,14 @@ export class PluginKeepAliveLeases {
   idleDelayMs(now: number): number {
     if (this.deadline <= now) this.deadline = 0;
     return pluginIdleCloseDelayMs(now, this.deadline);
+  }
+
+  remainingMs(now: number): number {
+    if (this.deadline <= now) {
+      this.deadline = 0;
+      return 0;
+    }
+    return this.deadline - now;
   }
 }
 
@@ -233,6 +244,7 @@ class PluginProcess {
     };
     if (!extension && process.env.NODE_ENV === 'test') {
       passEnv.NODE_ENV = 'test';
+      if (process.env.PRISMGATE_TEST_PROVIDERS) passEnv.PRISMGATE_TEST_PROVIDERS = process.env.PRISMGATE_TEST_PROVIDERS;
       passEnv.PRISMGATE_NEXT_HOME = process.env.PRISMGATE_NEXT_HOME;
     }
     const processDir = path.resolve(__dirname, '..');
@@ -594,6 +606,10 @@ class PluginProcess {
   get alive() {
     return !this.stopped;
   }
+  keepAliveRemainingMs(now = Date.now()) {
+    if (this.stopped) return 0;
+    return this.keepAlive.remainingMs(now);
+  }
   // 不传时限时由各请求自身的超时兜底，热重载期间新请求已转到新进程。
   drain(timeoutMs?: number) {
     if (this.stopped || this.draining) return;
@@ -729,6 +745,17 @@ export class PluginHost {
     return [...subscribers, ...Array.from(this.external, ([id, { manifest }]) =>
       ({ id, manifest, enabled: true, layer: 'installed' as const }))];
   }
+  keepAliveRemainingMs(id: string, now = Date.now()): number {
+    let remaining = 0;
+    for (const proc of this.processes) {
+      if (proc.id !== id || !proc.alive) continue;
+      remaining = Math.max(remaining, proc.keepAliveRemainingMs(now));
+    }
+    return remaining;
+  }
+  assertCanReplace(id: string): void {
+    if (this.keepAliveRemainingMs(id) > 0) throw Error(PLUGIN_KEEP_ALIVE_BUSY);
+  }
   registerExternal(manifest: any, dir: string) {
     const { id } = manifest || {};
     const isDev = Boolean(manifest?.devMount && manifest?.kind === 'dev');
@@ -742,6 +769,7 @@ export class PluginHost {
       ) {
         throw Error('社区插件标识或目录无效');
       }
+      this.assertCanReplace(id);
       this.eventProcesses.get(id)?.close();
       this.external.set(id, { manifest, dir, dev: true });
       this.opts.onMiddleware?.(id, manifest.middleware);
@@ -765,6 +793,7 @@ export class PluginHost {
       !path.isAbsolute(dir)
     )
       throw Error('热覆盖插件标识或目录无效');
+    this.assertCanReplace(id);
     const isDev = Boolean(manifest?.devMount && manifest?.kind === 'dev');
     const previous = [...this.processes].filter((t) => t.id === id);
     this.eventProcesses.get(id)?.close();
@@ -780,7 +809,8 @@ export class PluginHost {
     await Promise.all(previous.map((t) => t.exited));
     await this.loading.get(id)?.catch(() => {});
   }
-  async unregisterExternal(id: string, options?: { drain?: boolean }) {
+  async unregisterExternal(id: string, options?: { drain?: boolean; force?: boolean }) {
+    if (!options?.force) this.assertCanReplace(id);
     this.retiring.add(id);
     try {
       const threads = [...this.processes].filter(t => t.id === id);
@@ -822,6 +852,7 @@ export class PluginHost {
   async authorize(id: string, digest: string | null) {
     if (!products.some((p) => p.id === id && p.adapter === 'node-stdio')) throw Error('未知共享插件');
     if (digest !== null && (!digest || this.fingerprint(id) !== digest)) throw Error('插件文件已变更');
+    this.assertCanReplace(id);
     this.opts.save('trust/' + id, digest);
     const previous = [...this.processes].filter((p) => p.id === id);
     for (const p of previous) p.close();
@@ -952,7 +983,14 @@ export class PluginHost {
   }
   loadOne(id: string, reload = false): Promise<PluginProcess> {
     if (this.retiring.has(id)) return Promise.reject(Error('插件正在排空'));
-    if (reload) this.eventProcesses.get(id)?.close();
+    if (reload) {
+      try {
+        this.assertCanReplace(id);
+      } catch (error) {
+        return Promise.reject(error);
+      }
+      this.eventProcesses.get(id)?.close();
+    }
     const active = this.loaded.get(id);
     if (active?.alive && !reload) return Promise.resolve(active);
     const pending = this.loading.get(id);
@@ -962,6 +1000,7 @@ export class PluginHost {
     return start;
   }
   async loadAll() {
+    for (const p of this.providers()) this.assertCanReplace(p.id);
     await Promise.allSettled(this.providers().map((p) => this.loadOne(p.id, true)));
   }
   list() {
@@ -975,15 +1014,19 @@ export class PluginHost {
       const watcher = fs.watch(dir, (_, file) => {
         if (!file || !(/\.m?js$/.test(file) || ['package.json', 'prism-plugin.json'].includes(file))) return;
         clearTimeout(this.timers.get(id));
-        this.timers.set(
-          id,
-          setTimeout(() => {
-            this.timers.delete(id);
-            this.loadOne(id, true)
-              .then(() => this.opts.onReload?.(id))
-              .catch(() => process.stderr.write('插件重载失败 ' + id + '\n'));
-          }, 150),
-        );
+        const reloadWhenIdle = () => {
+          this.timers.delete(id);
+          if (this.closed) return;
+          const remaining = this.keepAliveRemainingMs(id);
+          if (remaining > 0) {
+            this.timers.set(id, setTimeout(reloadWhenIdle, remaining));
+            return;
+          }
+          this.loadOne(id, true)
+            .then(() => this.opts.onReload?.(id))
+            .catch(() => process.stderr.write('插件重载失败 ' + id + '\n'));
+        };
+        this.timers.set(id, setTimeout(reloadWhenIdle, 150));
       });
       this.watchers.push(watcher);
     }
@@ -1013,6 +1056,7 @@ export class PluginHost {
   async probeLoadedPlugin(id: string) {
     if (!this.has(id)) throw Error('未知或已停用的插件');
     const plan = canaryStatusPlan(this.effectiveRegistry(), id) ?? { id, handshake: true as const, method: 'status' as const };
+    this.assertCanReplace(plan.id);
     const proc = await this.loadOne(plan.id, true);
     const status = await proc.invoke(plan.method);
     return { ok: true, id: plan.id, handshake: true, status };

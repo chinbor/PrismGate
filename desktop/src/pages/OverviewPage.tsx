@@ -10,6 +10,7 @@ import {
 } from '../format.js';
 
 export type AccountQuotaItem = {
+  quotaSyncSupported?: boolean;
   accountId?: string;
   label?: string;
   tier?: string | null;
@@ -146,7 +147,7 @@ export function entryHasQuotaData(entry: OverviewQuotaEntry): boolean {
 }
 
 export function entryHasPendingQuota(entry: OverviewQuotaEntry): boolean {
-  return quotaAccountsOf(entry).some((item) => !accountHasQuotaData(item));
+  return quotaAccountsOf(entry).some((item) => item.quotaSyncSupported !== false && !accountHasQuotaData(item));
 }
 
 export function quotaSyncKey(pluginId: string, account: AccountQuotaItem): string {
@@ -469,7 +470,7 @@ function QuotaRow({
             ))
           ) : (
             <span className="text-[11.5px] text-muted truncate">
-              {entry.note || '已登录 · 暂未同步到可核实额度，点击对应账号旁的同步可刷新'}
+              {entry.note || (entryHasPendingQuota(entry) ? '已登录 · 暂未同步到可核实额度，点击对应账号旁的同步可刷新' : '当前渠道不提供额度查询')}
             </span>
           )}
         </div>
@@ -494,8 +495,8 @@ function QuotaRow({
                 <span className="min-w-0 flex-1 text-[12px] font-mono text-ink truncate" title={acc.label}>
                   {acc.label || `账号 ${idx + 1}`}
                 </span>
-                <span className="text-[11px] text-muted shrink-0">待同步</span>
-                <Button
+                <span className="text-[11px] text-muted shrink-0">{acc.quotaSyncSupported === false ? '不支持额度查询' : '待同步'}</span>
+                {acc.quotaSyncSupported !== false && <Button
                   size="sm"
                   loading={syncing}
                   disabled={syncing || !onSyncAccount}
@@ -506,7 +507,7 @@ function QuotaRow({
                   }}
                 >
                   同步
-                </Button>
+                </Button>}
               </div>
             );
           })}
@@ -573,9 +574,9 @@ export function OverviewPage({
   });
   const allAccounts = allEntries.flatMap(quotaAccountsOf);
   const withQuotaCount = allAccounts.filter(accountHasQuotaData).length;
-  const pendingQuotaCount = allAccounts.length - withQuotaCount;
+  const pendingQuotaCount = allAccounts.filter(item => item.quotaSyncSupported !== false && !accountHasQuotaData(item)).length;
   const filteredEntries = allEntries.filter((entry) => {
-    if (quotaFilter === 'ready') return !entryHasPendingQuota(entry);
+    if (quotaFilter === 'ready') return entryHasQuotaData(entry);
     if (quotaFilter === 'pending') return entryHasPendingQuota(entry);
     return true;
   });

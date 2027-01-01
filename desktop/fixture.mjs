@@ -3,14 +3,16 @@ import { join } from 'node:path';
 
 export function respond(manifest, action, plugin, ctx) {
   const { id, service } = manifest;
-  const accounts = id === 'flow' ? [] : [{ id: 'fixture', label: 'test', enabled: true, status: 'ok' }];
+  const scenario = JSON.parse(process.env.PRISMGATE_TEST_PROVIDERS || '{}')[id];
+  if (!scenario) return;
+  const accounts = scenario.empty ? [] : [{ id: 'fixture', label: 'test', enabled: true, status: 'ok' }];
   if (action === 'accounts') return accounts;
   if (action === 'status')
     return {
       webUrl: plugin.webAuthConfig?.().webUrl || 'https://example.invalid/',
       id: service,
       running:
-        id === 'flow' || (id === 'vids' && !existsSync(join(process.env.PRISMGATE_NEXT_HOME, 'offline'))),
+        scenario.running || (scenario.offlineSwitch && !existsSync(join(process.env.PRISMGATE_NEXT_HOME, 'offline'))),
       account: {
         total: accounts.length,
         ready: accounts.length,
@@ -26,7 +28,7 @@ export function respond(manifest, action, plugin, ctx) {
     }
     return [
       {
-        id: id === 'flow' ? 'fixture'.repeat(30) : 'vid',
+        id: scenario.model,
         category: 'video',
         accountId: 'fixture',
         accountIds: ['fixture'],

@@ -196,6 +196,7 @@ export function createOpenAIHttpPlugin({ id, baseUrl, capabilities = ['text'], g
           label: a.label,
           enabled: a.enabled !== false,
           status: a.enabled !== false ? 'ok' : 'disabled',
+          ...(args.includeBenefits ? { quotaSyncSupported: false } : {}),
         }));
       }
       if (op === 'login') {

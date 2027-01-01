@@ -117,6 +117,7 @@ function mapOverviewQuotaEntry(item: any, accs: any[]) {
     );
     return {
       accountId: String(a.id || a.profileId || idx),
+      quotaSyncSupported: a.quotaSyncSupported,
       label: String(a.identity || a.label || a.name || `账号 ${idx + 1}`),
       profileId: typeof a.profileId === 'string' && a.profileId ? a.profileId : undefined,
       mode: typeof a.mode === 'string' ? a.mode : undefined,
@@ -1031,13 +1032,14 @@ function App() {
   const overviewPluginById = (pluginId: string) =>
     products.find((item) => item.id === pluginId) ||
     enabledExtensions.map((e: any) => e?.current).find((c: any) => c?.id === pluginId);
-  const refreshOverviewPluginQuota = async (pluginId: string) => {
+  const refreshOverviewPluginQuota = async (pluginId: string, refreshAccountId?: string) => {
     const item = overviewPluginById(pluginId) || { id: pluginId, name: pluginId };
     const accs = await api('accounts', {
       product: pluginId,
       includeIdentity: true,
       includeBenefits: true,
       refreshInfo: true,
+      refreshAccountId,
     });
     const entry = Array.isArray(accs) ? mapOverviewQuotaEntry(item, accs) : null;
     setOverviewQuotas((prev) => {
@@ -1054,7 +1056,7 @@ function App() {
       } else if (account.mode === 'device-oauth' || overviewPluginById(pluginId)?.accountDriver === 'device-oauth') {
         await api('refreshModels', { product: pluginId, accountId: account.accountId });
       }
-      const entry = await refreshOverviewPluginQuota(pluginId);
+      const entry = await refreshOverviewPluginQuota(pluginId, account.accountId);
       const refreshed = entry?.accounts?.find((row) => row.accountId === account.accountId);
       if (refreshed && accountHasQuotaData(refreshed)) showToast('已同步账号额度');
       else showToast('已刷新，仍未同步到可核实额度');

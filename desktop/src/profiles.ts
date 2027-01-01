@@ -253,17 +253,6 @@ export function webProfiles(home: string, call: (action: string, args?: any) => 
     }, 30_000).unref();
   }
 
-  function readPluginPermissions(pluginId: string): { network?: string[]; browser?: boolean } | null {
-    const manifestPath = join(home, 'installed-plugins', pluginId, 'prism-plugin.json');
-    if (!existsSync(manifestPath)) return null;
-    try {
-      const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
-      return manifest?.permissions && typeof manifest.permissions === 'object' ? manifest.permissions : null;
-    } catch {
-      return null;
-    }
-  }
-
   // 本机内部 Web Session Bridge：供插件 Worker 线程复用 Electron 真 Chromium 网络栈与同源页面上下文
   const bridgeServer = createServer(async (req, res) => {
     const send = (code: number, payload: unknown) => {
@@ -293,7 +282,10 @@ export function webProfiles(home: string, call: (action: string, args?: any) => 
     if (auth.pluginId !== null && product !== auth.pluginId) {
       return send(403, { error: '插件令牌无权访问其他产品会话' });
     }
-    const permissions = readPluginPermissions(product);
+    const policy = (await call('pluginBridgePolicy', { product }).catch(() => null))?.data;
+    if (!policy || typeof policy !== 'object' || Array.isArray(policy)) return send(403, { error: '无法确认插件权限' });
+    const permissions = policy.permissions;
+    const networkAllowed = (hostname: string) => !permissions?.network?.length || hostMatches(hostname, permissions.network);
     const partition = 'persist:pg-' + product + '-' + profileId;
     const isolated = session.fromPartition(partition);
     const cleanUa = cleanChromeUserAgent(isolated.getUserAgent());
@@ -303,11 +295,13 @@ export function webProfiles(home: string, call: (action: string, args?: any) => 
       try {
         const target = new URL(String(body.url || ''));
         if (target.protocol !== 'https:') return send(400, { error: '仅允许 HTTPS 请求' });
-        if (
-          Array.isArray(permissions?.network) &&
-          permissions.network.length > 0 &&
-          !hostMatches(target.hostname, permissions.network)
-        ) {
+        if (body.mediaPreview === true) {
+          const hosts = policy.mediaHosts ?? permissions?.network;
+          if (auth.pluginId !== null || body.method !== 'GET' || body.redirect !== 'error' ||
+            !Array.isArray(hosts) || !hostMatches(target.hostname, hosts)) {
+            return send(403, { error: '该媒体请求未获授权' });
+          }
+        } else if (!networkAllowed(target.hostname)) {
           return send(403, { error: '插件无权访问该域名: ' + target.hostname });
         }
         const init: RequestInit = {
@@ -345,6 +339,7 @@ export function webProfiles(home: string, call: (action: string, args?: any) => 
       try {
         const target = new URL(String(body.url || ''));
         if (target.protocol !== 'https:') return send(400, { error: '仅允许 HTTPS 页面' });
+        if (!networkAllowed(target.hostname)) return send(403, { error: '插件无权访问该域名: ' + target.hostname });
         const key = product + ':' + profileId;
         let w = windows.get(profileId) || hiddenWorkers.get(key);
         if (!w || w.isDestroyed()) {
@@ -399,8 +394,8 @@ export function webProfiles(home: string, call: (action: string, args?: any) => 
           await w.loadURL(target.toString());
           loadedNow = true;
         }
-        if (body.passive && new URL(w.webContents.getURL()).origin !== target.origin)
-          return send(200, { value: null });
+        if (new URL(w.webContents.getURL()).origin !== target.origin)
+          return body.passive ? send(200, { value: null }) : send(403, { error: '跳转后页面来源与请求不符' });
         let value = await w.webContents.executeJavaScript(String(body.script || 'null'), true);
         if (loadedNow && body.passive && value == null && process.env.NODE_ENV !== 'test') {
           await new Promise((r) => setTimeout(r, 900));

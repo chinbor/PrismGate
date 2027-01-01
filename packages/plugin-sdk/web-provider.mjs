@@ -428,6 +428,12 @@ export function webProvider(spec) {
       }
       if (op === 'accounts') {
         const rows = items.map(sanitizeAccount);
+        if (args.includeBenefits) {
+          for (const row of rows) {
+            if (row.mode !== 'web' || !readAccountInfo) row.quotaSyncSupported = false;
+          }
+        }
+        const targeted = args.refreshInfo && args.refreshAccountId;
         // 列表首屏不展示上次持久化的快照，等待本会话的查询结果。
         if (args.includeIdentity || args.includeBenefits) {
           for (const row of rows) delete row.accountInfo;
@@ -435,6 +441,7 @@ export function webProvider(spec) {
         if (args.includeIdentity && (pageIdentity || spec.externalIdentity)) {
           let identityChanged = false;
           await Promise.all(rows.map(async (row, idx) => {
+            if (targeted && row.id !== targeted) return;
             if (row.mode === 'web' && usable(row) && !args.pausedAccountIds?.includes(row.id)) {
               const current = await identity(ctx, row.profileId);
               if (current) {
@@ -452,6 +459,11 @@ export function webProvider(spec) {
         }
         if (args.includeBenefits && readAccountInfo) {
           await Promise.all(rows.map(async (row, i) => {
+            if (targeted && row.id !== targeted) {
+              const cached = benefits.get(row.profileId);
+              if (cached && cached.version === revision(items[i])) row.accountInfo = await cached.value;
+              return;
+            }
             if (row.mode !== 'web' || !usable(row) || !row.profileId || args.pausedAccountIds?.includes(row.id)) return;
             const account = items[i];
             const version = revision(account);
