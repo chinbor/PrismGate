@@ -292,3 +292,23 @@ test('换号后的请求进行中，相同幂等键只回放同一任务', async
   } finally { release.resolve(); }
   assert.equal((await first).body.id, id);
 });
+
+test('429 usage_pool_exhausted 自动切换至下一个账号，且仅冷却该模型不误伤同账号其他模型', async t => {
+  const { execute, calls, health } = fixture(t, (args, n) =>
+    n === 1
+      ? {
+          status: 429,
+          retryable: true,
+          cooldownScope: 'model',
+          retryAfterMs: 300_000,
+          body: { code: 'RATE_LIMITED', error: 'Grok Imagine 触发限流（usage_pool_exhausted）' },
+        }
+      : { status: 200, state: 'succeeded', body: { images: ['https://example.com/ok.png'] } },
+  );
+  const res = await execute({ accountId: 'a', accountIds: ['a', 'b'] });
+  assert.equal(res.status, 200);
+  assert.deepEqual(calls.map((c) => c.accountId), ['a', 'b']);
+  assert.ok(health.remainingMs({ modelId: 'demo/m', accountId: 'a' }) > 0, '账号 a 在模型 m 上应进入模型级冷却');
+  assert.equal(health.remainingMs({ modelId: 'demo/chat-1', accountId: 'a' }), 0, '账号 a 在其他模型 chat-1 上不应被冷却');
+  assert.equal(health.scheduler.snapshot('demo', 'a').state, 'active', '账号 a 全局状态仍为 active');
+});

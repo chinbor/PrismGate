@@ -724,6 +724,7 @@ export function executor(home: string, host: PluginHost, read: (id: string) => a
       const denied = status === 403 && !verification && !expired;
       if (accountId) {
         if (verification || expired) scheduler.block(product, accountId, verification ? 'verification' : 'expired');
+        else if (status === 429 && detail?.cooldownScope === 'account') scheduler.block(product, accountId, 'cooldown', retry);
         else if (status >= 500) scheduler.block(product, accountId, 'backoff');
       }
       const retryAfterMs = denied ? 300_000 : status === 429 ? retry : undefined;
