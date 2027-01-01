@@ -1,333 +1,235 @@
-# PrismGate Microkernel v3 插件开发指南
+# PrismGate 插件开发与发布
 
-PrismGate 采用 **Microkernel v3（微内核 + 万物皆插件）** 架构：宿主只负责微内核生命周期、安全验签、隔离调度与 UI 渲染，所有 AI 服务、界面主题、扩展面板和网关钩子均以标准包协议接入。开发者无需修改宿主源码，通过脚手架、离线测试夹具、本地自动热重载与静态安全体检即可完成全链路开发，并借助 Ed25519 签名聚合注册表或 GitHub Topic 自动分发给客户端用户。
+适用于 **PrismGate 3.0.0-beta.1**。准备 Node.js 24、npm 和 PrismGate 源码。SDK 尚未发布到 npm，直接用仓库内的工具。以下 PowerShell 命令都在 **PrismGate 仓库根目录**运行。
 
----
+## 先跑一个动态面板
 
-## 一、四种插件形态与三层体系
-
-### 1. 四种插件形态（`pluginKind`）
-
-| `pluginKind` | 形态定位 | 运行方式与安全边界 | 典型用途 |
-| --- | --- | --- | --- |
-| **`provider`**（默认） | AI 服务插件 | 声明式 `openai-http` 由宿主直接解释（零代码执行）；代码插件 `webProvider` 运行在独立 Node 子进程中，经 JSON-RPC 2.0 通信并受 `--permission` 与整包 SHA-256 校验保护 | 接入文本 / 图像 / 视频 / 语音 / 音乐模型、网页订阅产品或外部 CLI / 算力平台 |
-| **`theme`** | 纯零 XSS CSS Token 主题 | **零 JS 执行**，仅允许声明 `--prism-[a-z0-9-]` CSS 自定义属性，严格过滤 `url()`、`expression()`、`@import`、`javascript:` 与标签/括号字符 | 自定义暗色/亮色视觉配色、品牌皮肤与高对比度主题 |
-| **`panel`** | 零 XSS 声明式 UI 面板 | **零 JS/HTML 执行**，通过 JSON Schema 声明 `stats`、`notice`、`kv`、`table`、`markdown` 五类受控块，由宿主 `DeclarativePanelView` 安全渲染 | 工作台状态看板、配额概览、团队提示板或只读监控视图 |
-| **`middleware`** | 网关洋葱钩子 | 基于微内核 `pre-route`、`post-generate`、`on-task-error` 三阶段洋葱模型（`ctx, next`），支持随 Scope 挂载与逆序幂等卸载 | 路由重写、请求审计、响应后处理与统一错误处理 |
-
-### 2. 三层插件体系
-
-| 层级 | 来源与标识 | 分发与更新机制 |
-| --- | --- | --- |
-| **1. 内置开关（Core）** | 宿主内置 8 项核心模块（`core.overview`、`core.routes`、`core.tasks`、`core.analytics`、`core.access`、`core.storage`、`core.mcp`、`core.themes`） | 由 `core-plugins.ts` 管理 Scope 生命周期，支持在客户端「插件 → 内置功能」按项开关，或一键切换工作区预设（`full` / `gateway-minimal` / `creator-studio`） |
-| **2. 官方签名仓（Official）** | `prismgate-dev/prismgate-plugin-<id>`（独立仓维护，包名 `@prismgate/plugin-<id>`） | 经聚合注册表 `prismgate-dev/plugin-registry` 双 CDN + Ed25519 离线验签后下发，支持一键热更新、Canary 启动自检自动回滚与恢复内置基线 |
-| **3. 社区插件（Community）** | 任意公开 GitHub 仓库添加主题标签 `topic:prismgate-plugin` | 自动发现并过滤官方仓，客户端默认展示来源风险提示、声明权限、文件清单与 SHA-256 摘要，支持预览安装、提交更新检测与版本回滚 |
-
-> 运行时目录解析严格遵循 **`dev > override > installed > builtin`** 四层优先级栈：本地开发热挂载（`dev`）可无侵入覆盖任意官方热覆盖（`override`）、社区已安装（`installed`）或内置基线（`builtin`）。
-
----
-
-## 二、标准目录结构与清单协议
-
-```text
-prismgate-plugin-demo/
-├── package.json         # 必需：包元数据、files 白名单与 prismGate 指针
-├── prism-plugin.json    # 必需：Microkernel v3 插件清单
-├── README.md            # 必需：使用说明（客户端安全渲染 Markdown）
-├── icon.svg             # 推荐：48×48 纯静态 SVG（≤ 16 KiB，禁脚本与外链）
-├── CHANGELOG.md         # 可选：更新日志（客户端详情页折叠展示）
-├── index.mjs            # provider 代码插件必需：入口文件
-└── lib/                 # 可选：最多 2 级安全子目录（禁 node_modules 与隐藏路径）
-    └── helper.mjs
-```
-
-### 文件安全限制
-- 仅允许 `.mjs`、`.json`、`.md`、`.svg` 四类无 BOM UTF-8 文本文件；
-- 最多 **40 个文件**、单文件 ≤ **256 KiB**、整包 ≤ **2 MiB**、最多 **2 级子目录**；
-- `icon.svg` 禁止 `<script>`、`<foreignObject>`、`on*=` 事件与外部 `href`；
-- 建议显式声明 **`minHostVersion`**（如 `"1.0.0"`），宿主在加载/升级前校验协议兼容性，避免旧版宿主激活不兼容插件。
-
-### 清单核心示例
-
-#### 1. `theme` 主题插件（零 XSS CSS Token）
-
-```json
-{
-  "id": "my-theme",
-  "name": "Aurora Dark",
-  "version": "1.0.0",
-  "protocolVersion": 1,
-  "minHostVersion": "1.0.0",
-  "pluginKind": "theme",
-  "summary": "低眩光深空蓝暗色主题。",
-  "theme": {
-    "id": "aurora-dark",
-    "name": "极光暗夜",
-    "mode": "dark",
-    "tokens": {
-      "--prism-bg-base": "#090d16",
-      "--prism-bg-surface": "#0f1524",
-      "--prism-accent": "#6366f1",
-      "--prism-accent-bright": "#818cf8"
-    }
-  }
-}
-```
-
-#### 2. `panel` 声明式 UI 面板（零 XSS Schema）
-
-```json
-{
-  "id": "my-panel",
-  "name": "Quota Board",
-  "version": "1.0.0",
-  "protocolVersion": 1,
-  "minHostVersion": "1.0.0",
-  "pluginKind": "panel",
-  "summary": "只读声明式工作台状态面板。",
-  "panel": {
-    "id": "quota-board",
-    "label": "配额看板",
-    "group": "extensions",
-    "order": 10,
-    "schema": {
-      "title": "资源概览",
-      "description": "由宿主安全渲染的纯声明式界面。",
-      "blocks": [
-        {
-          "type": "notice",
-          "tone": "info",
-          "text": "所有面板内容均为 JSON Schema 数据，不会执行第三方脚本。"
-        },
-        {
-          "type": "stats",
-          "items": [
-            { "label": "状态", "value": "正常", "hint": "声明式示例" }
-          ]
-        }
-      ]
-    }
-  }
-}
-```
-
-#### 3. `provider` 代码插件（`webProvider` + `minHostVersion`）
-
-```json
-{
-  "id": "demo-web",
-  "name": "Demo Web",
-  "family": "社区扩展",
-  "version": "1.0.0",
-  "protocolVersion": 1,
-  "minHostVersion": "1.0.0",
-  "adapter": "demo-web",
-  "entry": "index.mjs",
-  "accountDriver": "web",
-  "capabilities": ["text", "audio"],
-  "summary": "运行在独立进程中的社区适配器插件。",
-  "permissions": {
-    "network": ["example.com"],
-    "cli": [],
-    "browser": false,
-    "filesystem": "plugin-data"
-  }
-}
-```
-
----
-
-## 三、脚手架生成插件模板
-
-使用 `@prismgate/plugin-sdk` 提供的 CLI（或主仓 `npm run plugin:new`）可一键生成符合规范的插件骨架：
-
-```bash
-# 1. 生成纯零 XSS 主题插件
-prismgate-plugin new my-theme --template theme --name "Aurora Dark"
-
-# 2. 生成零 XSS 声明式 UI 面板插件
-prismgate-plugin new my-panel --template panel --name "Quota Board"
-
-# 3. 生成独立进程 webProvider 代码插件（含 index.mjs、icon.svg、README.md 与 permissions 样例）
-prismgate-plugin new my-web --template web --name "Demo Web"
-
-# 4. 生成零代码声明式 openai-http 插件
-prismgate-plugin new my-http --template http --name "Demo HTTP" --baseUrl https://api.example.com/v1
-```
-
-在 PrismGate 主仓内开发时，也可直接通过脚本入口运行：
-
-```bash
-npm run plugin:new -- my-theme --template theme --name "Aurora Dark"
-npm run plugin:new -- my-panel --template panel --name "Quota Board"
-npm run plugin:new -- my-web --template web --name "Demo Web"
-```
-
----
-
-## 四、离线单元测试（`@prismgate/plugin-sdk/testing`）
-
-无需启动 Electron 或真实账号，即可用 `@prismgate/plugin-sdk/testing` 在 `node:test` 中对 `webProvider` 插件做离线单元验证：
-
-```js
-import assert from 'node:assert/strict';
-import test from 'node:test';
-import { createMockPluginContext, createMockWebFetch } from '@prismgate/plugin-sdk/testing';
-import createPlugin from './index.mjs';
-
-test('discoverModels 与 execute 离线单测', async () => {
-  const plugin = createPlugin();
-  const mockFetch = createMockWebFetch([
-    {
-      match: 'https://example.com/api/chat',
-      method: 'POST',
-      response: { status: 200, body: { reply: 'hello from mock' } },
-    },
-  ]);
-
-  const ctx = createMockPluginContext({
-    pluginId: 'my-web',
-    fetch: mockFetch,
-    accounts: [{ id: 'acc-1', label: '测试账号', cookies: { session_id: 'demo-cookie' } }],
-  });
-
-  const models = await plugin.discoverModels(ctx);
-  assert.ok(Array.isArray(models) && models.length > 0);
-
-  const res = await plugin.execute({
-    ctx,
-    model: models[0].id,
-    prompt: '你好',
-  });
-  assert.equal(res.status, 200);
-  assert.equal(mockFetch.calls.length, 1);
-});
-```
-
-运行测试：
-
-```bash
-node --test
-```
-
-> 离线夹具仅用于验证协议、请求组装、错误分支与存储交互；涉及真实登录态、配额或计费的行为仍需在桌面端真机联调验收。
-
-### 3. 多账号池轮转与分模态冷却接入规范（Provider 必读）
-
-宿主调度器不硬编码任何厂商错误文本。Provider 插件在 `execute()` 中捕获上游限流、配额耗尽、余额不足或库存不足时，必须将其翻译为标准故障转移信号（推荐使用 `@prismgate/plugin-sdk` 导出的 `failoverError`）：
-
-```js
-import { failoverError } from '@prismgate/plugin-sdk';
-
-// 场景 1：仅当前模型/模态额度耗尽（例如生图额度用完，但对话仍可用）
-return failoverError({
-  code: 'IMAGE_QUOTA_EXHAUSTED',
-  error: '当前账号生图额度已用尽，自动切换其他可用账号',
-  cooldownScope: 'model',
-  retryAfterMs: 5 * 60 * 1000,
-});
-
-// 场景 2：整号配额/余额耗尽（例如周总限额或钱包余额低于安全水位）
-return failoverError({
-  code: 'ACCOUNT_QUOTA_EXHAUSTED',
-  error: '当前账号本周期额度已耗尽，冷却后自动恢复',
-  cooldownScope: 'account',
-  retryAfterMs: 5 * 60 * 1000,
-});
-```
-
-关键边界约束：
-- **防重复扣费**：异步任务（视频生成、云端算力推理等）一旦上游可能已受理，**严禁**返回 `retryable: true`，应返回 `status: 502` + `retryable: false`（如 `SUBMISSION_UNKNOWN`），由幂等键保护；
-- **契约单测**：使用 `@prismgate/plugin-sdk/testing` 导出的 `assertFailoverContract(result, { cooldownScope })` 在单元测试中强制验证故障转移响应格式。
-
----
-
-## 五、本地热挂载、300ms 自动热重载与诊断日志
-
-### 1. 热挂载配置（二选一）
-
-**方式一：环境变量 `PRISMGATE_DEV_PLUGINS`**（支持传入多个插件目录或父目录；Windows 下请用 `;` 或换行分隔）：
+这个例子在临时目录创建「雾灯台」，无需安装桌面依赖、注册账号或调用上游。后续命令沿用同一终端里的 `$lab`。
 
 ```powershell
-$env:PRISMGATE_DEV_PLUGINS = "<plugins-workspace>/prismgate-plugin-muse;<plugins-workspace>/prismgate-plugin-autodl"
-npm run dev --prefix desktop
+$lab = Join-Path ([IO.Path]::GetTempPath()) ("mist-desk-" + [guid]::NewGuid())
+npm run plugin:new -- mist-desk --template panel-dynamic --name "雾灯台" --dir "$lab"
+npm run plugin:check -- "$lab" --strict --security
+npm test --prefix "$lab"
+npm run plugin:dev -- "$lab"
 ```
 
-```bash
-export PRISMGATE_DEV_PLUGINS="/path/to/prismgate-plugin-muse:/path/to/prismgate-plugin-autodl"
-npm run dev --prefix desktop
-```
+看到 `ok: true` 和标题为「雾灯台」的 `schema` 就跑通了。改一下 `index.mjs` 中的提示文字，再执行最后一行。这个命令会在当前进程加载代码，只对自己编写或已审查的目录使用。它检查各模板的入口，动态面板会实际调用一次 `panelQuery`，不会启动桌面。
 
-**方式二：仓库根目录 `.prismgate-dev.json`**（已加入 `.gitignore`，推荐日常开发使用）：
+要在界面里看效果，可从「插件 → 安装插件 → 本地目录」选择 `$lab`，核对预览后安装并启用。频繁修改时用下文的开发挂载，避免反复安装。要长期开发，请把生成的目录移到自己的源码仓库，更新 `$lab`。
+
+脚手架默认不写 `minHostVersion`。面向本 Beta 时，请在 `prism-plugin.json` 补上 `"minHostVersion": "3.0.0-beta.1"` 或实际兼容的更低版本。
+
+## 选模板
+
+`--dir` 指向尚不存在的目录，父目录需已存在。`--name` 设显示名，`--family` 设分组名称。省略 `--template` 默认生成 `http`。HTTP 模板可用 `--baseUrl` 指定接口根地址。
+
+| `--template` | `pluginKind` | 适合的任务和入口 |
+| --- | --- | --- |
+| `http` | `provider` | 接入兼容 OpenAI 的 HTTP 服务。用 `--baseUrl` 指定接口根地址，宿主负责转发，无代码入口 |
+| `web` | `provider` | 需要自定义登录、模型发现或执行协议。用 `index.mjs` 的 `webProvider` 工厂起步 |
+| `theme` | `theme` | 在清单里定义配色、明暗变体和特效，无代码入口 |
+| `panel` | `panel` | 展示固定说明、指标和表格，直接编辑 `panel.schema` |
+| `panel-dynamic` | `panel` | 需要刷新、按钮或表单。`index.mjs` 导出 `panelQuery` 和按需实现的 `panelAction`。`dynamic-panel` 是别名 |
+| `middleware` | `middleware` | 要观察调用或修改允许变更的正文。`index.mjs` 导出 `middleware` |
+
+模板生成的地址、会话条件和模拟返回值仅用于演示。发布前换成自己的实现，删除会把上游失败伪装成成功的示例回显。**此版本不支持插件流式输出**，请返回完整结果。
+
+## 写清单
+
+`package.json` 描述分发包，`prism-plugin.json` 描述插件契约。两份文件使用无 BOM 的 UTF-8。只写对应形态支持的字段，检查器会拒绝未知顶层字段。规则见 [清单检查器](../packages/plugin-sdk/check.mjs)、[字段校验](../packages/plugin-sdk/validation.mjs) 和 [类型声明](../packages/plugin-sdk/index.d.ts)。
+
+| 字段 | 约定 |
+| --- | --- |
+| `package.json` | 使用小写包名，保留 `prismGate.manifest` 指向 `./prism-plugin.json`。社区包不要使用 `@prismgate/` 作用域 |
+| `id`、`name`、`family` | ID 以小写字母开头，含小写字母、数字或连字符，共 2–63 位。避开 `auto`、`group`、适配器名和系统保留名。显示名非空且最多 48 字符，`family` 可选 |
+| `version`、`protocolVersion` | 两份文件的 `version` 相同，使用三段数字，如 `1.0.0`。插件清单的 `protocolVersion` 写数字 `1` |
+| `pluginKind`、`minHostVersion` | 省略形态时按 `provider` 处理。最低宿主版本写单个版本号，可含预发布后缀，不写 `v` 或版本范围 |
+| `summary`、`notices`、`riskNote` | 简介最多 400 字符，注意事项最多 20 条、每条最多 400 字符，风险提示最多 48 字符 |
+| `usage` | 使用说明包含 `summary` 和 1–8 条 `steps`，可加 `note`。每项最多 400 字符的纯文本 |
+| `panelIcon`、`prerequisites` | 前者为图标标识。后者最多 8 项，每项含 `kind`（`cli` 或 `env`）和 `name`，可加 `label`、`hint`、`optional`。仅 CLI 可加 `versionArgs`、`install`、`registry`、`postInstallHint` |
+
+**版本陷阱**　`3.0.0-beta.1` 早于正式版 `3.0.0`。把 `minHostVersion` 写成 `3.0.0` 会被这个 Beta 拒绝。面向本版请写 `3.0.0-beta.1` 或实际兼容的更低版本。CLI 校验格式通过，仍要在目标宿主验证兼容性。
+
+### 包含哪些文件
+
+- 在 `package.json` 的 `files` 逐项列相对路径。代码插件最多 40 项，必须含 `prism-plugin.json` 和入口，代码提供方还必须列入 `README.md`。宿主另计 `package.json`。不要依赖开发目录中未分发的模块。
+- 社区代码包使用 `.mjs`、`.json`、`.md`、`.svg`、`.ipynb`。路径用 `/`，最多三段（含文件名），禁止越界、符号链接、`node_modules` 和大小写重复。单文件最大 256 KiB，整包最大 2 MiB。`icon.svg` 最大 16 KiB，不含脚本、事件属性或外链。
+- 声明式包只放静态文件。脚手架附带的 `check.mjs`、`validation.mjs` 和 `plugin.test.mjs` 供本地开发使用，保留在源码仓库即可。
+
+### 权限与安装风险
+
+**未声明 `permissions` 的代码插件会触发「未声明权限，将以完整本机权限运行」警告。** 外部代码提供方在这种情况下以当前用户的完整本机权限运行。严格校验会拒绝缺少声明的代码插件。独立进程主要隔离故障，扫描通过也不等于安全。
+
+| `permissions` 字段 | 取值与用途 |
+| --- | --- |
+| `network` | 最多 16 个域名，每项最长 128 字符，可用 `*.mist.example`。不写协议、端口或路径 |
+| `browser` | 布尔值，声明是否需要浏览器能力 |
+| `filesystem` | `none`、`plugin-data` 或 `host`。只需保存少量状态时优先用 `ctx.store` |
+| `cli` | 最多 8 个命令名，每项最长 48 字符。环境依赖的探测声明不会代替权限声明 |
+
+只申请实际需要的权限。外部代码提供方声明了权限、未要求 `host` 文件系统且没有 CLI 命令时，宿主以 Node 权限模式限制文件访问，`plugin-data` 允许写入专属目录。动态面板和中间件始终走受限启动路径。不要把域名和命令声明当成对任意网络请求或进程行为的强制过滤。具体启动参数见 [PluginHost](../packages/gateway/src/plugin-host.ts)。
+
+## 实现四种形态
+
+### Provider
+
+`capabilities` 必须非空、不重复，允许 `text`、`image`、`video`、`music`、`speech`、`audio`、`transcribe`、`web`、`build`。语音合成和转写模型的 `category` 分别用 `speech` 和 `transcribe`。`service` 是可选服务标识。
+
+**HTTP 提供方**将 `adapter` 和 `runtime.type` 都设为 `openai-http`，用 `accountDriver: "api-key"`，不写 `entry`。`runtime.baseUrl` 最多 300 字符，不能带凭据、查询参数或片段。**远端必须使用 HTTPS，只有本机回环 `localhost`、`127.0.0.1`、`[::1]` 可用 HTTP，局域网 HTTP 会被拒绝。** 市场严格校验连回环也要求 HTTPS。
+
+**代码提供方**用与 `id` 相同的 `adapter`，`entry` 写 `index.mjs`，不写 `runtime`。保留模板的默认导出工厂，让宿主注入 `webProvider` 等工具。配置 `webUrl` 与 `requiredCookies`，用 `discoverModels(ctx, account)` 返回模型列表，`execute(ctx, req)` 返回 `status` 和 `body`。按需实现 `extractSession` 与只读的 `readAccountInfo`。`status` 只读本地状态，避免启动浏览器或等待外网。
+
+认证和执行分别决定。`accountDriver` 描述如何接入账号，代码提供方支持 `web`、`web+api-key`、`api-key`、`device-oauth`。自定义提供方的 `endpoint(ctx, { accountId })` 为选定账号返回执行方式，`execution` 不写在清单里。
+
+| `endpoint` 返回值 | 宿主行为 |
+| --- | --- |
+| `execution: "plugin"` 和 `accountId` | 调用插件的 `execute`。API Key 或设备授权也能用自定义执行协议 |
+| `execution: "openai-http"`、`accountId`、`baseUrl`、`apiKey` | 宿主向上游转发。密钥只在内部传递 |
+
+旧接口的 `mode: "web"` 和 `mode: "stdio"` 仍走插件执行。不要更换宿主选定的账号。`accountPrompt`、`identityMissingHint`、`creditsDisplay` 可调整账号页文案，`tiers` 用 `id` 和数值 `rank` 声明档位。`quotas` 分项默认只展示。要阻止超额调用须用 `enforcement: "hard"` 并指定模型或模态范围，整号耗尽用 `quotaState: "exhausted"`。
+
+需要借用隔离会话预览媒体时，用提供方顶层 `mediaHosts` 指定域名，格式同 `permissions.network`。仅在未声明时回退到 `permissions.network`。`contributes.mediaResolvers` 是贡献目录中的名称列表，不能代替预览域名授权。
+
+### Theme
+
+`theme` 包含 `id`、`name`、`mode`（`dark`、`light`、`dual`）。主题 ID 用 2–48 位小写字母、数字或连字符，避开 `default`、`dark`、`light`、`system`。用 `tokens` 定义 1–80 个 `--prism-` 开头的变量，值最多 120 字符。使用 `variants` 时同时提供 `dark` 和 `light` 两组变量。可选 `css` 受安全检查，禁止外链和导入。`effects.preset` 支持 `none`、`particles`、`aurora`、`grid-pulse`、`rain`、`spotlight`。
+
+### Panel
+
+`panel.label` 最多 24 字符。`group` 选 `workspace`、`manage` 或默认的 `extensions`，`order` 默认 100，可加 `icon`、`refreshable`。静态面板必须给出 `schema`，动态面板可用它提供初始内容。`schema.blocks` 含 1–24 个块，可用 `notice`、`stats`、`kv`、`table`、`markdown`、`actions` 和 `form`，字段见 [PluginPanelBlock](../packages/plugin-sdk/index.d.ts)。
+
+动态面板必须声明 `entry: "index.mjs"`。`panelQuery(ctx, args)` 返回面板 schema，`panelAction(ctx, { actionId, payload })` 接收按钮或表单操作。对输入自行校验，返回新 schema 可刷新内容。界面由宿主渲染。
+
+### Middleware
+
+声明 `entry: "index.mjs"` 和非空、不重复的 `middleware.hooks`。`order` 默认 100，`timeoutMs` 是 1–5000 的整数，默认 1500。导出 `middleware(ctx, hook, payload)`，只返回需要合并的补丁。
+
+- `pre-route`、`pre-generate` 可返回 `request.body` 补丁，已绑定报价的请求不接受此修改。
+- `post-generate` 可返回 `result.body` 补丁。`on-task-error` 用于观察错误。
+- 宿主保护模型、账号、计费和幂等字段。中间件执行失败时记录警告，暂停该中间件 30 秒，继续后续处理。
+
+## 让面板接入工作台
+
+将下面的字段合入「雾灯台」的 `prism-plugin.json` 顶层，替换原来的 `contributes`，保留其余字段。
 
 ```json
 {
-  "plugins": [
-    "../prismgate-plugin-muse",
-    "../prismgate-plugin-autodl"
-  ]
+  "minHostVersion": "3.0.0-beta.1",
+  "provides": ["mist.status"],
+  "optionalDependencies": ["mist.clock"],
+  "contributes": {
+    "views": [{ "id": "mist-desk", "title": "雾灯台", "placement": "extensions", "order": 100 }],
+    "commands": [
+      { "id": "tasks", "title": "查看任务", "pageKey": "tasks" },
+      { "id": "refresh", "title": "刷新雾灯台", "keywords": ["状态", "mist desk"], "panelId": "mist-desk", "actionId": "refresh" }
+    ],
+    "settings": [{ "key": "caption", "label": "提示文字", "type": "string", "default": "灯已亮" }],
+    "events": ["task.finished"]
+  }
 }
 ```
 
-### 2. `fs.watch` 300ms 自动热重载
-- 本地热挂载插件会由网关 `dev-plugins.ts` 监听目录变更，保存 `.mjs`、`.json`、`.md`、`.svg` 文件后自动触发 **300ms 防抖热重载**，刷新插件代码、清单与模型列表；
-- 桌面端插件详情页标题栏会同时显示 **`本地开发`** 标签与绿色微标 **`自动热重载已开启`**，且仍保留手动 **`重载代码`** 按钮；
-- 移除配置或环境变量并重启后，插件自动回退到随包基线或已安装版本；挂载模式下隐藏「卸载」按钮防止误删本地仓库。
+将 `index.mjs` 替换为以下内容。重新运行开头的校验和测试。挂载后在「独立配置」修改提示文字，再执行「刷新雾灯台」。
 
-### 3. 插件详情页「运行与开发日志」排查技巧
-- 打开任意插件的 **「使用说明」** 页签并滚到底部，即可看到可折叠的 **「运行与开发日志」** 面板（对 `devMount` 插件默认展开，对普通插件点击后自动拉取）；
-- 日志按级别以圆点区分颜色（`error` 红 / `warn` 琥珀 / `info` 柔和灰蓝），展示 `HH:MM:SS` 时间、来源标签（`RPC` / `热重载` / `生命周期` / `stderr`）、方法名、耗时（如 `42ms`）及脱敏后的消息正文；
-- 支持一键 **`刷新日志`** 与 **`清空`**，适合排查：
-  - 热重载防抖是否成功触发、是否存在语法或清单错误；
-  - `discoverModels`、`execute`、`syncWebAccount` 等 RPC 调用耗时与报错栈；
-  - 子进程 `stderr` 输出与生命周期重启原因（凭据、令牌与 Cookie 会自动脱敏）。
+```js
+export function panelQuery(ctx) {
+  const text = ctx?.config?.get()?.caption?.trim() || '灯已亮';
+  return { title: '雾灯台', blocks: [{ type: 'notice', text: text.slice(0, 100) }] };
+}
 
----
+export function panelAction(ctx, { actionId }) {
+  if (actionId !== 'refresh') throw Error('未知操作');
+  ctx.store.save('lastAction', actionId);
+  return { ok: true, schema: panelQuery(ctx) };
+}
 
-## 六、SAST 安全体检、`minHostVersion` 与签名注册表发布
-
-### 1. SAST 静态安全体检
-
-提交或发布前，建议同时执行严格模式与静态安全扫描：
-
-```bash
-# 标准严格预检（BOM、README、HTTPS、icon.svg 与整包 SHA-256）
-npm run plugin:check -- ./my-web --strict
-
-# SAST 静态安全体检（扫描动态 eval / Function、危险子进程、凭据外传与权限越界等风险）
-npm run plugin:check -- ./my-web --security
-
-# 开发期实时监听校验
-npm run plugin:check -- ./my-web --watch
+export function onEvent(ctx, event) {
+  if (event.type === 'task.finished') ctx.store.save('lastFinish', event.timestamp);
+}
 ```
 
-> `theme` 与 `panel` 声明式插件天生零 JS 执行，安全扫描直接判定为 `pass`。`provider` 代码插件若触发高危 SAST 发现项，请优先移除不必要能力或在 `permissions` 中如实声明并补充说明。
+### 贡献点和依赖
 
-### 2. `minHostVersion` 协议兼容声明
-- 在 `prism-plugin.json` 顶层填写 semver 字符串 `"minHostVersion": "1.0.0"`；
-- 宿主在预检、安装、热更新与启动加载时都会校验当前宿主版本是否满足 `minHostVersion`，版本不足时在激活前明确拒绝并给出升级提示。
+- `views` 和 `commands` 各最多 128 项。每项必填 `id` 和 `title`，各最长 128 字符。ID 在各自列表内唯一，用英文字母开头，后接字母、数字、`_`、`.` 或 `-`。视图可加 `icon`、`placement` 和有限数值 `order`。宿主会为面板补上同 ID 的视图声明。仅列出视图不会生成面板内容。
+- 命令可带 `category`、`shortcut`、`description`。`keywords` 最多 10 项，每项去掉首尾空白后 1–32 个字符，允许内部空格。`shortcut` 用于提示，不要依赖它自动注册全局热键。
+- `pageKey` 跳转到已启用的[宿主页面](../desktop/src/workbench/kernel.ts)，如 `tasks`、`plugins`、`settings`。`panelId` 只能是本面板插件的 ID。`actionId` 只能由动态面板使用，与 `pageKey` 互斥。两个面板引用均以英文字母开头，最长 64 字符。命令调用 `panelAction` 时传空对象作为 `payload`，同时指定 `panelId` 会再打开面板。没有目标时打开插件详情。
+- 顶层 `provides`、`requires`、`optionalDependencies` 各是最多 128 项的去重名称数组，单项 1–128 字符，不能含空白或 NUL。启用插件的 ID 和 `provides` 都可满足 `requires`。缺少必需项时，`ctx.contributions.list().missingDependencies` 给出提示。可选依赖缺失时自行降级。宿主不代装依赖，也不注入其他插件实例。
+- `contributes.events` 可订阅 `account.changed`、`quota.changed`、`task.started`、`task.finished`、`task.failed`、`theme.changed`、`plugin.lifecycle`。启用的代码插件在独立事件进程中处理 `onEvent(ctx, event)`，事件含 `type`、毫秒 `timestamp` 和脱敏后的 `payload`。默认超时 5 秒。若有默认导出，须在实例化后的对象上提供 `onEvent`。不要靠模块全局变量与主进程共享状态。
 
-### 3. 官方签名聚合注册表 `prismgate-dev/plugin-registry` 与社区自动发现
-- **官方聚合注册表**：`prismgate-dev/plugin-registry` 将官方插件元数据、完整 `fileList` 与整包 `bundleSha256` 聚合为 `registry.json` 并附带 `registry.sig`（**Ed25519 签名 + SHA-256**），通过双 CDN 镜像分发：
-  1. GitHub Pages：`https://prismgate-dev.github.io/plugin-registry/registry.json`
-  2. jsDelivr 镜像：`https://cdn.jsdelivr.net/gh/prismgate-dev/plugin-registry@gh-pages/registry.json`
-- **客户端验签与构建期拉取**：
-  - 运行时 `packages/gateway/src/registry-client.ts` 使用内置公钥（可用 `PRISMGATE_REGISTRY_PUBLIC_KEY` 覆盖）对原始字节执行离线验签，任一镜像失败自动回退下一镜像，篡改签名立即拒绝；
-  - CI/发版构建期使用 `node scripts/fetch-official-plugins.mjs [outputDir] [pluginId] [--dry-run]` 拉取并校验 `Ed25519 + bundleSha256` 后再写入本地目录。
-- **社区自动发现**：
-  - 将插件推送到公开 GitHub 仓库，通过 `npm run plugin:check -- <dir> --strict --security` 后，在仓库 **About → Topics** 添加 **`prismgate-plugin`**；
-  - 客户端在「插件 → 社区插件」即可自动发现，支持 `checkTopicUpdates` 检测新提交、对比权限与变更日志并一键升级/回滚。
+### 配置和受控上下文
 
----
+`configSchema` 和 `contributes.settings` 使用相同的字段数组。合并后最多 30 项，后者覆盖同名定义。每项有唯一 `key`、非空 `label` 和 `type`，可加 `description`、`placeholder` 和类型匹配的 `default`。键最长 64 字符，以英文字母或下划线开头，后续可含数字、点和连字符，禁用 `__proto__`、`constructor`、`prototype`。
 
-## 七、常见校验驳回排查
+支持 `boolean`、`string`、`color`、`number`、`select`。数字可设 `min`、`max` 和正数 `step`。下拉框必须有非空 `options`，每项含 `label` 和唯一字符串 `value`。不要把凭据放在配置里。
 
-| 报错现象 | 原因 | 解决办法 |
-| --- | --- | --- |
-| `包含 UTF-8 BOM` / `Unexpected token` | Windows PowerShell 5.1 默认写入了 UTF-8 BOM | 使用编辑器或 Node `writeFileSync(..., 'utf8')` 保存为无 BOM UTF-8 |
-| `主题变量 ... 包含不安全的 CSS 内容` | `theme.tokens` 中出现 `url()`、`@import`、`expression()` 或非法字符 | 仅使用 `--prism-[a-z0-9-]` 与纯色值/尺寸/字体变量 |
-| `面板第 N 个块格式无效` | `panel.schema.blocks` 使用了未支持的块类型或超长字段 | 仅使用 `stats`、`notice`、`kv`、`table`、`markdown` 五类受控块 |
-| `minHostVersion 格式无效` | 写了非 semver 范围或空字符串 | 改为标准语义化版本，如 `"1.0.0"` |
-| `代码插件清单无效` / `文件列表无效` | 缺 `README.md`、`prism-plugin.json` 或入口文件，或包含越界/深层路径 | 运行 `npm run plugin:check -- <dir> --strict` 定位问题文件 |
-| `icon.svg 包含不允许的脚本、事件或外链属性` | SVG 中混入了 `<script>`、`foreignObject`、`on*=` 或外链 | 导出为纯静态 `<path>`/`<rect>`/`<circle>` SVG（≤ 16 KiB） |
-| `Ed25519 签名或 SHA-256 校验未通过` | 聚合注册表内容被篡改或公钥与签名不匹配 | 核对镜像源与 `PRISMGATE_REGISTRY_PUBLIC_KEY`，切勿跳过验签 |
+| [宿主注入的 ctx](../packages/plugin-sdk/context.mjs) | 用法 |
+| --- | --- |
+| `manifest`、`store.read(key)`、`store.save(key, value)` | 读取本插件清单和保存插件状态，不依赖宿主数据库结构 |
+| `config.get()` | 读取默认值与有效保存值的合并结果。升级遗留的无效值会被忽略，新保存的非法值会被拒绝 |
+| `accounts.list()` | 读取本提供方账号快照，含 `revision`，可能含凭据。禁止原样记录、展示或转发 |
+| `accounts.update(id, revision, patch)` | 同步条件更新。补丁不得含 `id`、`revision` 或原型相关键。返回 `false` 时重新读取并核对，不能盲目覆盖。面板和中间件的列表为空，更新返回 `false` |
+| `lifecycle.isRunning()`、`contributions.list()` | 检查启停开关，查询公开贡献和缺失依赖 |
+| `webFetch`、`webEval` | 提供方的可选网页能力。先检查是否可用，只操作授权的会话，不导出登录凭据 |
+
+## 异步任务与切号
+
+以视频为例，客户端向 `POST /v1/videos` 提交，随后用本地任务 ID 请求 `GET /v1/videos/{id}`。实现 `execute(ctx, req)` 时**先区分查询和首次提交**。图片、音频任务和转写也使用异步执行分支，详见 [路由](../packages/gateway/src/routes.ts) 和 [执行器](../packages/gateway/src/executor.ts)。
+
+1. `req.task` 有值时只用 `req.remote` 查询原上游任务。宿主保留原账号、服务地址和模型，轮询不再传生成正文。不要切号、重建任务或把本地编号当作上游编号。
+2. 首次请求确认受理后返回 `{ status: 202, remote: 'mist-job-7', body: { status: 'processing' } }`。`remote` 用可恢复的非空字符串，不能是 `.` 或 `..`。处理中必须有有效远端编号。宿主保存检查点并向客户端返回本地编号。
+3. 仍在处理就继续返回处理中状态。完成时返回 `status: 200`，用 `state` 明确标注 `succeeded`、`failed` 或 `cancelled`，把结果放进 `body`。无法确认是否受理时用 `unknown`，保留核对线索，禁止自动重提。
+4. 只有明确拒单且重放安全时才请求切号。可从工厂参数解构 `failoverError`，调用 `failoverError({ status: 429, cooldownScope: 'model', retryAfterMs: 60000 })`。它返回 `retryable: true`，也支持明确权限拒绝的 `403`。`model` 冷却当前账号的该模型，`account` 冷却整号。禁止重试时显式返回 `retryable: false`，不要靠省略字段阻止重试，宿主也会识别部分明确限流响应。
+5. **受理证据优先于 429 和 `retryable: true`**。任务号、`remote`、受理或处理中标记、已有输出、结果未知等都会阻止重提，嵌套响应同样检查。超时、断线、5xx、验证挑战或已绑定报价时也不要自行换号。客户端应保留原幂等键和请求体，先核对任务状态。
+6. 已安装代码插件升级时，旧进程停止接新请求，等待在途调用完成，默认排空上限 90 秒。开发热重载切换实例后，旧调用按各自超时收尾。排空不代表远端作业已结束。新版本要能识别旧 `remote`，排空超时先核对上游。
+
+## 调试与测试
+
+### 挂载到隔离桌面
+
+先按[贡献指南](../CONTRIBUTING.md)安装桌面依赖并构建。沿用开头的 `$lab`，在专用 PowerShell 窗口运行。这里把 Electron 配置、网关数据和 API 端口都与日常实例分开。`NODE_ENV=test` 会跳过开机自启设置等生产行为，仅用来联调。
+
+```powershell
+$session = Join-Path ([IO.Path]::GetTempPath()) ("mist-run-" + [guid]::NewGuid())
+$env:PRISMGATE_NEXT_HOME = Join-Path $session "service"
+$env:PRISMGATE_API_PORT = "0"
+$env:PRISMGATE_DEV_PLUGINS = $lab
+$env:NODE_ENV = "test"
+node desktop/node_modules/electron/cli.js desktop "--user-data-dir=$session/profile"
+```
+
+打开「雾灯台」，改动 `index.mjs` 保存后重新查询。在插件详情的「运行日志」查看热重载、生命周期、RPC 和标准错误。若有「重载代码」按钮也可手动触发。不要向标准输出写调试信息或打印凭据。结束前确认没有在途任务，在**测试实例**的托盘菜单选择「完全退出（停止网关）」，再关闭专用终端。
+
+- `PRISMGATE_DEV_PLUGINS` 可指向插件目录或包含多个插件的一层父目录，用分号、逗号或换行分隔，所有系统都不按冒号拆分。源码开发也可在仓库根目录新建 `.prismgate-dev.json`，`plugins` 为路径数组。环境变量同 ID 优先。开发挂载优先于官方覆盖、已安装和内置版本，只挂可信目录。
+- 已挂载目录默认监听 `.mjs`、`.js`、`.json`、`.svg`、`.md`，按插件防抖 300 毫秒。Windows 和 macOS 尝试递归监听。摘要和版本均未变时跳过。`PRISMGATE_DEV_WATCH` 设为 `0` 可关闭。新增目录、更改 ID 或移除挂载后重启该测试网关。
+- **声明式 HTTP 提供方不支持开发挂载**。用「本地目录」安装，或用 [SDK CLI](../packages/plugin-sdk/README.md) 的 `serve` 联调。主题和静态面板支持开发挂载。
+- `plugin:dev` 只提供简化的内存上下文。需要检查宿主权限、配置、真实生命周期或跨调用状态时，用隔离桌面。
+
+### 写一个离线测试
+
+在生成的 `plugin.test.mjs` 末尾追加下面的测试，沿用文件已有的 `test`、`assert` 和 `panelAction` 导入，再运行 `npm test --prefix "$lab"`。它检查修改后的面板能读取配置，并拒绝未知操作。
+
+```js
+test('雾灯台只执行已声明的刷新操作', () => {
+  const ctx = { store: { save() {} }, config: { get: () => ({ caption: '晨雾' }) } };
+  const result = panelAction(ctx, { actionId: 'refresh' });
+  assert.equal(result.schema.blocks[0].text, '晨雾');
+  assert.throws(() => panelAction(ctx, { actionId: 'erase' }), /未知操作/);
+});
+```
+
+提供方测试可用 [testing.mjs](../packages/plugin-sdk/testing.mjs) 的 `createMockPluginContext` 注入模拟账号和网页响应，用 `assertFailoverContract` 检查拒单。至少覆盖明确拒单允许切号、已有任务号禁止重提和重启后只轮询。模拟通过不能证明真实账号能登录或生成。
+
+## 发布与入驻
+
+先同步两份版本号，补充 `README.md` 与更新说明，列明权限、依赖、计费、地区限制和已验证范围。用开头的 `--strict --security` 和离线测试检查最终目录。严格校验要求非空 README、社区包名合规、代码插件有权限声明。扫描结果为 `block` 时预检失败，`warn` 需要逐条复核，`pass` 也需要人工审查。安装前再核对来源、文件清单和摘要。
+
+### 社区发现与签名索引
+
+1. 将插件放在公开、未归档的独立 GitHub 仓库，默认分支根目录包含两份清单和全部分发文件。在仓库设置添加 topic `prismgate-plugin`。`package.json` 的 `keywords` 不能替代 GitHub topic。不要占用官方 ID 或添加官方专用 topic。
+2. [plugin-registry](https://github.com/prismgate-dev/plugin-registry) 定期从 topic 自动发现插件。构建器取默认分支的完整 40 位提交 SHA，按该提交读取文件，计算 `bundleSha256` 并扫描。重复 ID 可能被跳过，高危社区包进入 `blocked`。每次构建固定一个快照，后续提交可能在下一次构建进入索引。
+3. 注册表用 Ed25519 签署 `registry.json` 并发布 `registry.sig`。客户端默认优先读取签名索引中的社区列表，无可用条目时可回退到 GitHub topic 搜索。**两种来源的普通社区插件都未经人工审核**。签名用于校验索引来源和完整性，不能证明插件代码安全。
+
+### 什么时候提 PR
+
+注册表当前[构建脚本](https://github.com/prismgate-dev/plugin-registry/blob/main/scripts/build-registry.mjs)没有逐插件提交的收录清单，也没有通过 PR 获得人工认证的通道。普通发布无需向 PrismGate 主仓或注册表提 PR。若收录规则或校验逻辑误判，可向 [plugin-registry 提 PR](https://github.com/prismgate-dev/plugin-registry/pulls) 修正规则并附回归测试，供维护者审核。建议附插件仓库、固定提交、复现步骤、扫描结果和预期摘要，不提交签名或密钥。官方插件由维护者在组织下的独立仓库管理，使用专用 topic 和签名分发流程。
