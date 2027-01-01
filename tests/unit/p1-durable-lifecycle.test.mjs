@@ -1,3 +1,7 @@
+import { spawn } from 'node:child_process';
+import { createInterface } from 'node:readline';
+import { once } from 'node:events';
+import { setTimeout as delay } from 'node:timers/promises';
 import assert from 'node:assert/strict';
 import { generateKeyPairSync, sign } from 'node:crypto';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -19,6 +23,7 @@ async function loadTsModule(relPath, extra = {}) {
     format: 'cjs',
     platform: 'node',
     packages: 'external',
+    logOverride: { 'empty-import-meta': 'silent' },
     nodePaths: [join(root, 'node_modules'), join(desktopDir, 'node_modules')],
     ...extra,
   });
@@ -34,6 +39,11 @@ async function loadTsModule(relPath, extra = {}) {
 const executorMod = await loadTsModule('packages/gateway/src/executor.ts');
 const checkpointMod = await loadTsModule('packages/gateway/src/task-checkpoint.ts');
 const codeInstallMod = await loadTsModule('packages/gateway/src/code-install.ts');
+
+const { assertFailoverContract } = await import('../../packages/plugin-sdk/testing.mjs');
+const { PluginHost, redactLogText } = await loadTsModule('packages/gateway/src/plugin-host.ts');
+const { router } = await loadTsModule('packages/gateway/src/routes.ts');
+const { bundleDigest } = await import('../../packages/plugin-sdk/validation.mjs');
 
 const sandbox = mkdtempSync(join(tmpdir(), 'prismgate-p1-durable-'));
 after(() => rmSync(sandbox, { recursive: true, force: true, maxRetries: 5 }));
@@ -203,63 +213,6 @@ function communityPayload(id, version) {
   };
 }
 
-test('热升级注销旧进程前触发限时排空，异常不阻塞且保留检查点', async (t) => {
-  const home = mkdtempSync(join(sandbox, 'drain-'));
-  t.after(() => rmSync(home, { recursive: true, force: true, maxRetries: 5 }));
-  const drains = [];
-  const registered = new Map();
-  const pluginHost = {
-    has: (id) => registered.has(id),
-    registerExternal: (manifest) => registered.set(manifest.id, manifest),
-    unregisterExternal: async (id) => {
-      registered.delete(id);
-    },
-    callPlugin: async (id, action, args) => {
-      drains.push({ id, action, args });
-      if (action === 'drain') throw Error('插件排空失败');
-      return {};
-    },
-  };
-  const installer = createCodeInstaller({
-    home,
-    pluginHost,
-    products: [],
-    saveCodeVersion: () => {},
-  });
-  const { bundleDigest } = await import('../../packages/plugin-sdk/validation.mjs');
-  const installed = {};
-  async function install(version) {
-    const item = communityPayload('drain-demo', version);
-    item.bundleSha256 = bundleDigest(item.fileList, item.bundleFiles);
-    const { bundleFiles, ...meta } = item;
-    await installer.installCode(meta, bundleFiles, installed);
-  }
-  await install('1.0.0');
-  const db = new DatabaseSync(join(home, 'tasks.db'));
-  db.exec(`CREATE TABLE IF NOT EXISTS task_checkpoints(
-    job_id TEXT PRIMARY KEY, product TEXT, account_id TEXT, provider_model TEXT,
-    remote TEXT, origin TEXT, state_json TEXT, updated_at REAL)`);
-  db.prepare(
-    'INSERT INTO task_checkpoints VALUES(?,?,?,?,?,?,?,?)',
-  ).run('job-drain', 'drain-demo', 'a', 'clip-v1', 'remote-1', 'plugin:drain-demo', '{}', Date.now() / 1000);
-  db.close();
-
-  const started = Date.now();
-  await install('1.1.0');
-  assert.ok(Date.now() - started < 2500, '排空异常不得长时间阻塞升级');
-  assert.equal(installed['drain-demo'].current.version, '1.1.0');
-  assert.ok(drains.some((item) => item.action === 'drain' && item.id === 'drain-demo'));
-  assert.equal(listActiveCheckpoints('drain-demo', home).length, 1);
-
-  pluginHost.callPlugin = async () => new Promise(() => {});
-  const hangStarted = Date.now();
-  await install('1.2.0');
-  const elapsed = Date.now() - hangStarted;
-  assert.ok(elapsed >= 1900 && elapsed < 4000, '排空最多等待约 2 秒，实际 ' + elapsed);
-  assert.equal(installed['drain-demo'].current.version, '1.2.0');
-  assert.equal(listActiveCheckpoints('drain-demo', home)[0].provider_model, 'clip-v1');
-});
-
 test('用户卸载插件后，历史网页会话迁移不得自动装回', async (t) => {
   const home = mkdtempSync(join(sandbox, 'migrate-'));
   const db = new DatabaseSync(join(home, 'gate.sqlite'));
@@ -336,4 +289,504 @@ test('用户卸载插件后，历史网页会话迁移不得自动装回', async
   assert.deepEqual([...mounted], []);
   assert.equal(db.prepare("SELECT value FROM config WHERE id='plugins'").get(), undefined);
   assert.equal(readFileSync(join(home, 'web-profiles.json'), 'utf8').includes('flow'), true);
+});
+
+const submit = {
+  principal: 'desktop', product: 'demo', external: true, model: 'org/clip', accountId: 'a',
+  kind: 'video', requestId: 'once', body: { model: 'org/clip' }, port: 0,
+};
+function jobsFixture(t, respond) {
+  const home = mkdtempSync(join(sandbox, 'state-'));
+  const host = pluginHostFixture(respond);
+  const run = openExecutor(home, host);
+  const db = new DatabaseSync(join(home, 'tasks.db'));
+  t.after(() => { db.close(); run.close(); });
+  return { host, db, run, home };
+}
+const refused = body => ({ status: 429, retryable: true, submissionState: 'rejected', body });
+for (const body of [
+  { data: { task_id: 'job' } }, { result: { accepted: true } }, { data: [{ url: 'media' }] },
+  { data: ['out'] }, { result: { text: 'output' } }, { videos: ['out'] }, { outputs: [{ b64_json: 'data' }] }, { result: { jobId: 'job' } },
+  { data: { state: 'success' } }, { result: { status: 'in_progress' } },
+  { error: { result: { state: 'processing' } } }, { choices: [{ message: { content: 'text' } }] },
+  { data: Array(600).fill({}) }, { details: { retryable: false } },
+]) {
+  test('嵌套受理、输出、遍历超限或禁止重试时不换号 ' + JSON.stringify(body).slice(0, 50), async t => {
+    const { host, run } = jobsFixture(t, () => refused(body));
+    const request = { ...submit, accountIds: ['a', 'b'] };
+    await run('execute', request);
+    assert.deepEqual(host.calls.map(call => call.accountId), ['a']);
+    if (!body.details) assert.equal((await run('execute', request)).body.status, 'unknown');
+    assert.throws(() => assertFailoverContract(refused(body)));
+  });
+}
+test('SDK 单独拒绝嵌套受理证据，普通请求和跟踪 ID 仍可换号', async t => {
+  const rejection = refused({ request_id: 'request', traceId: 'trace', request: { id: 'request' }, trace: { id: 'trace' } });
+  assertFailoverContract(rejection);
+  const { host, run } = jobsFixture(t, (_, n) => n === 1 ? rejection : { status: 200, body: {} });
+  await run('execute', { ...submit, accountIds: ['a', 'b'] });
+  assert.deepEqual(host.calls.map(call => call.accountId), ['a', 'b']);
+  assert.throws(() => assertFailoverContract(refused({ data: { taskId: 'job' } })));
+});
+
+const processing = { status: 202, state: 'processing', remote: 'remote' };
+test('202 缺省 processing，明确终态优先，保留带斜线的模型', async t => {
+  const { run, home } = jobsFixture(t, a => a.task ? { status: 202, state: 'completed' } : { status: 202, remote: 'r' });
+  const { body } = await run('execute', submit);
+  assert.equal(body.status, 'processing');
+  assert.equal(checkpointRow(home, body.id).provider_model, 'org/clip');
+  assert.equal((await run('execute', { ...submit, requestId: '', task: body.id })).body.status, 'succeeded');
+  assert.equal(checkpointRow(home, body.id), null);
+});
+test('取消与迟到轮询竞争，检查点不能复活', async t => {
+  const entered = Promise.withResolvers(), release = Promise.withResolvers();
+  const { run, home } = jobsFixture(t, a => {
+    if (!a.task) return processing;
+    entered.resolve();
+    return release.promise;
+  });
+  const { body: { id } } = await run('execute', submit);
+  const late = run('execute', { principal: 'desktop', kind: 'video', task: id });
+  await entered.promise;
+  await run('cancel', { id });
+  release.resolve(processing);
+  assert.equal((await late).body.status, 'cancelled');
+  assert.equal(checkpointRow(home, id), null);
+});
+test('检查点写入或删除失败时回滚任务和远端号', async t => {
+  const { db, run } = jobsFixture(t, () => processing);
+  db.exec("CREATE TRIGGER fail BEFORE INSERT ON task_checkpoints BEGIN SELECT RAISE(ABORT,'inject'); END");
+  await assert.rejects(run('execute', submit), /inject/);
+  assert.equal(db.prepare('SELECT remote FROM jobs').get().remote, null);
+  db.exec('DROP TRIGGER fail');
+  const { body: { id } } = await run('execute', { ...submit, requestId: 'next', accountId: 'b' });
+  db.exec("CREATE TRIGGER fail BEFORE DELETE ON task_checkpoints BEGIN SELECT RAISE(ABORT,'inject'); END");
+  await assert.rejects(run('cancel', { id }), /inject/);
+  assert.equal(db.prepare('SELECT status FROM jobs WHERE id=?').get(id).status, 'processing');
+});
+test('启动清理终态与孤儿检查点，恢复已受理任务，缺检查点保留组织名', async t => {
+  const home = mkdtempSync(join(sandbox, 'crash-'));
+  const host = pluginHostFixture(() => processing);
+  let run = openExecutor(home, host);
+  const { body: { id } } = await run('execute', submit);
+  run.close();
+  const db = new DatabaseSync(join(home, 'tasks.db'));
+  db.exec("UPDATE jobs SET status='submitting'; INSERT INTO jobs(id,status) VALUES('done','cancelled')");
+  for (const jobId of ['done', 'orphan']) checkpointMod.saveTaskCheckpoint(db, { jobId, product: 'demo' });
+  db.prepare('DELETE FROM task_checkpoints WHERE job_id=?').run(id);
+  run = openExecutor(home, host);
+  t.after(() => { run.close(); db.close(); });
+  assert.equal(db.prepare('SELECT status FROM jobs WHERE id=?').get(id).status, 'processing');
+  assert.equal(db.prepare("SELECT count(*) n FROM task_checkpoints WHERE job_id IN ('done','orphan')").get().n, 0);
+  await run('execute', { task: id, principal: 'desktop', kind: 'video' });
+  assert.equal(host.calls.at(-1).model, 'org/clip');
+  assert.equal(host.calls.at(-1).remote, 'remote');
+  assert.equal(checkpointMod.recoverProviderModel('demo', 'org/clip'), 'org/clip');
+});
+
+const leak = 'apiKey=FAKE1 {"access_token":"FAKE2","refresh_token":"FAKE3","cookie":"FAKE4","authorization":"FAKE5"} ' +
+  'https://example.invalid/?api_key=FAKE6&token=FAKE7 pgk-FAKE8 pgp1.demo.FAKE9 Bearer FAKE10\nCookie: sid=FAKE11; b=FAKE12';
+test('日志和插件错误体递归脱敏，保留模型和 token 用量', async t => {
+  const { run } = jobsFixture(t, () => refused({ error: { message: leak, nested: [{ apiKey: 'FAKE', 'X-Api-Key': 'FAKE' }] },
+    model: 'org/token-model', usage: { total_tokens: 123, tokens: 456 } }));
+  const { body } = await run('execute', submit);
+  assert.doesNotMatch(JSON.stringify(body), /FAKE/);
+  assert.doesNotMatch(redactLogText(leak), /FAKE/);
+  assert.doesNotMatch(redactLogText(JSON.stringify({ nested: [{ cookie: [{ name: 'sid', value: 'FAKE' }] }] })), /FAKE/);
+  assert.equal(body.model, 'org/token-model');
+  assert.deepEqual(body.usage, { total_tokens: 123, tokens: 456 });
+});
+
+function httpFixture(t, respond) {
+  const home = mkdtempSync(join(sandbox, 'http-'));
+  const baseUrl = 'http://127.0.0.1:1/v1';
+  const config = {
+    plugins: { demo: { enabled: true, current: { id: 'demo', runtime: { type: 'openai-http', baseUrl } } } },
+    'ext-accounts/demo': [{ id: 'a', enabled: true, apiKey: 'fixture', baseUrl }],
+  };
+  const read = key => config[key];
+  const run = executor(home, { has: () => false, statusAll: () => [] }, read);
+  const app = router(run, read, () => {}, undefined, () => false).createApp();
+  t.after(async () => { await app.close(); run.close(); });
+  t.mock.method(globalThis, 'fetch', async (url, options) => String(url).endsWith('/models')
+    ? Response.json({ data: [{ id: 'whisper', category: 'transcribe' }] }) : respond(url, options));
+  return { run, app };
+}
+
+for (const mode of ['sync', 'async', 'failed']) {
+  test('转写 HTTP 端点、幂等、查询和取消 ' + mode, async t => {
+    let calls = 0;
+    const request = globalThis.fetch;
+    const { app, run } = httpFixture(t, (url, options) => {
+      calls++;
+      if (options.method === 'GET') {
+        assert.match(url, /transcriptions\/remote$/);
+        return Response.json({ text: 'done' });
+      }
+      if (mode === 'sync') return Response.json({ text: 'hello' });
+      if (mode === 'failed') return Response.json({ error: 'FAKE' }, { status: 400 });
+      return Response.json({ id: 'remote' }, { status: 202 });
+    });
+    const headers = { authorization: 'Bearer ' + await run('issueKey', { name: 'fixture' }), 'idempotency-key': 'demo' };
+    const url = '/v1/audio/transcriptions';
+    const post = () => app.inject({ url, method: 'POST', headers, payload: { model: 'demo/whisper' } });
+    const first = await post();
+    assert.equal(first.statusCode, { sync: 200, async: 202, failed: 400 }[mode], first.body);
+    const replay = (await post()).json();
+    assert.equal(calls, 1);
+    assert.equal(replay.status, { sync: 'succeeded', async: 'processing', failed: 'failed' }[mode]);
+    if (mode === 'failed') return;
+    if (mode === 'sync') return assert.equal(replay.text, 'hello');
+    const { taskContract: { idempotency } } = (await app.inject({ url: '/api/v1-gateway/capabilities', headers })).json();
+    assert.ok(idempotency.endpoints.includes(url));
+    headers['x-prism-scope'] = idempotency.scopeId;
+    // 按键端点检查原始重复头，使用真实回环连接。
+    const base = await app.listen({ host: '127.0.0.1', port: 0 });
+    const lookup = await (await request(base + '/v1/idempotency/lookup?endpoint=' + encodeURIComponent(url), { headers })).json();
+    assert.equal(lookup.taskId, replay.id);
+    const polled = (await app.inject({ url: url + '/' + replay.id, headers })).json();
+    assert.equal(polled.status, 'succeeded');
+    assert.equal(polled.text, 'done');
+    headers['idempotency-key'] = 'cancel';
+    const next = (await post()).json();
+    const cancel = await request(base + '/v1/idempotency/tasks/' + next.id + '/cancel?endpoint=' + encodeURIComponent(url),
+      { method: 'POST', headers });
+    assert.equal(cancel.status, 200, await cancel.text());
+    assert.equal((await post()).json().status, 'cancelled');
+  });
+}
+
+function livePayload(version = '1.0.0') {
+  const id = 'drain-demo';
+  const { bundleFiles, ...item } = communityPayload(id, version);
+  Object.assign(item, { adapter: id, protocolVersion: 1, accountDriver: 'web' });
+  bundleFiles['prism-plugin.json'] = JSON.stringify(item);
+  bundleFiles['index.mjs'] = `
+    import { spawn } from 'node:child_process';
+    export default {
+      id: 'drain-demo', status() { return { running: true }; },
+      accounts() { return 'unexpected accounts'; },
+      async execute(ctx, args) {
+        if (args.fail) {
+          console.error('apiKey=FAKE');
+          throw Error('插件错误 refresh_token=FAKE');
+        }
+        if (args.spawn) {
+          const child = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 5500)'], {
+            stdio: ['ignore', 1, 2], windowsHide: true,
+          });
+          return child.pid;
+        }
+        ctx.store.save('entered', true);
+        if (args.hang) await new Promise(() => {});
+        await new Promise(resolve => setTimeout(resolve, 300));
+        return { status: 202, remote: 'remote' };
+      }
+    };`;
+  item.bundleSha256 = bundleDigest(item.fileList, bundleFiles);
+  return { item, bundleFiles };
+}
+async function liveFixture(t) {
+  const home = mkdtempSync(join(sandbox, 'live-'));
+  const installed = {};
+  const entered = Promise.withResolvers();
+  const host = new PluginHost({ home, pluginsRoot: home, read: key => key === 'plugins' ? installed : null,
+    save: key => { if (key.endsWith('/entered')) entered.resolve(); } });
+  t.after(() => host.close());
+  const installer = createCodeInstaller({ home, pluginHost: host, products: [], saveCodeVersion() {} });
+  const install = version => {
+    const { item, bundleFiles } = livePayload(version);
+    return installer.installCode(item, bundleFiles, installed);
+  };
+  await install('1.0.0');
+  return { home, installed, install, host, entered: entered.promise, installer, id: 'drain-demo' };
+}
+
+test('真实宿主升级等待已接收 RPC，排空期间拒绝新请求，冷插件不启动', { timeout: 15000 }, async t => {
+  const { home, install, host, entered, id } = await liveFixture(t);
+  await install('1.1.0');
+  assert.equal(host.getLogs(id).length, 0);
+  const db = new DatabaseSync(join(home, 'tasks.db'));
+  checkpointMod.saveTaskCheckpoint(db, { jobId: 'job', product: id, remote: 'r' });
+  db.close();
+  const request = host.callPlugin(id, 'execute').catch(e => e.message);
+  await entered;
+  const upgrading = install('1.2.0');
+  const during = host.callPlugin(id, 'status').then(() => true, () => false);
+  await upgrading;
+  assert.deepEqual(await request, { status: 202, remote: 'remote' });
+  assert.equal(await during, false);
+  assert.equal(listActiveCheckpoints(id, home).length, 1);
+  assert.ok((await host.callPlugin(id, 'status')).running);
+});
+test('真实宿主排空超时才结束挂起的子进程', { timeout: 15000 }, async t => {
+  const { install, host, entered, id } = await liveFixture(t);
+  const request = host.callPlugin(id, 'execute', { hang: true }).catch(e => e.message);
+  await entered;
+  const start = Date.now();
+  await install('1.1.0');
+  const elapsed = Date.now() - start;
+  assert.ok(elapsed >= 1900 && elapsed < 5000, '排空耗时 ' + elapsed);
+  assert.match(await request, /退出/);
+  assert.ok(host.getLogs(id).some(e => e.message.includes('排空超时')));
+});
+test('未知 RPC 不会执行 accounts，插件 stderr 和 RPC 错误均脱敏', async t => {
+  const { host, id } = await liveFixture(t);
+  const proc = await host.loadOne(id);
+  await assert.rejects(proc.invoke('invalid-method'), /不支持|未知/);
+  await assert.rejects(host.callPlugin(id, 'execute', { fail: true }), e => !e.message.includes('FAKE'));
+  await delay(50);
+  assert.ok(host.getLogs(id).some(e => e.source === 'stderr'));
+  assert.doesNotMatch(JSON.stringify(host.getLogs(id)), /FAKE/);
+});
+test('后代继承 stdio 不阻塞注销，Windows 一并终止后代', { timeout: 12000 }, async t => {
+  const { host, id } = await liveFixture(t);
+  const pid = await host.callPlugin(id, 'execute', { spawn: true });
+  assert.ok(pid > 0);
+  process.kill(pid, 0);
+  const start = Date.now();
+  await host.unregisterExternal(id);
+  assert.ok(Date.now() - start < 3500, '不应等待子进程继承的管道关闭');
+  if (process.platform === 'win32') assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' });
+});
+test('exit 已触发而 close 未到达时仍能完成宿主注销', async t => {
+  const { host, id } = await liveFixture(t);
+  const proc = await host.loadOne(id);
+  // 确定性模拟后代长期占用管道，进程本身仍由真实宿主启动和终止。
+  const listeners = proc.child.rawListeners('close');
+  proc.child.removeAllListeners('close');
+  const finished = host.unregisterExternal(id).then(() => true);
+  const controller = new AbortController();
+  const deadline = delay(3500, false, { signal: controller.signal });
+  const ok = await Promise.race([finished, deadline]);
+  controller.abort();
+  if (!ok) for (const notify of listeners) notify.call(proc.child, 0, null);
+  assert.ok(ok);
+});
+test('升级、上一版本和历史快照回滚均在卸载前复检宿主版本', async t => {
+  const { host, id, installed, installer, install } = await liveFixture(t);
+  await install('1.1.0');
+  const { item, bundleFiles } = livePayload('2.0.0');
+  item.minHostVersion = '999.0.0';
+  await assert.rejects(installer.installCode(item, bundleFiles, installed), /版本/);
+  installed[id].previous.minHostVersion = '999.0.0';
+  await assert.rejects(installer.rollbackCode(id, installed), /版本/);
+  const snap = installed[id].history[0];
+  snap.item.minHostVersion = '999.0.0';
+  await assert.rejects(installer.rollbackToVersion(id, { snapshotId: snap.snapshotId }, installed), /版本/);
+  assert.equal(installed[id].current.version, '1.1.0');
+  assert.ok(host.has(id));
+});
+
+test('事件进程畸形 JSON 返回错误帧并继续接收请求', { timeout: 5000 }, async t => {
+  const proc = spawn(process.execPath, [join(root, 'packages/plugin-sdk/context.mjs')], { windowsHide: true });
+  const exited = once(proc, 'exit');
+  t.after(async () => { proc.stdin.end(); await exited; });
+  const lines = createInterface({ input: proc.stdout })[Symbol.asyncIterator]();
+  proc.stdin.write('{\n{"jsonrpc":"2.0","id":42,"method":"invalid"}\n');
+  const next = async () => JSON.parse((await lines.next()).value);
+  assert.equal((await next()).error.code, -32700);
+  assert.equal((await next()).error.code, -32601);
+});
+
+test('HTTP 首包后按数据重置空闲时限，超过总时长仍可持续输出，停滞才取消', async t => {
+  let upstream, signal;
+  const { run } = httpFixture(t, (_, options) => {
+    signal = options.signal;
+    return new Response(new ReadableStream({
+      start(controller) {
+        upstream = controller;
+        signal.addEventListener('abort', () => controller.error(signal.reason), { once: true });
+      },
+    }), { headers: { 'content-type': 'text/event-stream' } });
+  });
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const parts = [];
+  const result = run('execute', { ...submit, kind: 'chat', body: { model: 'org/clip', stream: true } },
+    data => parts.push(data.toString()));
+  await new Promise(resolve => setImmediate(resolve));
+  for (let i = 0; i < 3; i++) {
+    t.mock.timers.tick(65000);
+    assert.ok(!signal.aborted);
+    upstream.enqueue(Buffer.from('data: message\n\n'));
+    await new Promise(resolve => setImmediate(resolve));
+  }
+  assert.equal(parts.length, 3);
+  t.mock.timers.tick(120001);
+  if (!signal.aborted) upstream.close();
+  await assert.rejects(result, /超时|timeout/i);
+});
+
+// 测试服务装配和实际 SQLite 状态，移除启动入口以免监听任何端口。
+async function isolatedService(t, records = {}) {
+  const home = mkdtempSync(join(sandbox, 'service-'));
+  for (const record of Object.values(records)) {
+    if (!record.current?.codePlugin) continue;
+    const folder = join(home, 'installed-plugins', record.current.id);
+    mkdirSync(folder, { recursive: true });
+    for (const [name, text] of Object.entries(record.files)) writeFileSync(join(folder, name), text);
+    delete record.files;
+  }
+  const seed = new DatabaseSync(join(home, 'gate.sqlite'));
+  seed.exec('CREATE TABLE config(id TEXT PRIMARY KEY,value TEXT NOT NULL)');
+  seed.prepare("INSERT INTO config VALUES ('plugins',?)").run(JSON.stringify(records));
+  seed.close();
+  const dir = join(root, 'packages/gateway/src');
+  const [source, entry] = readFileSync(join(dir, 'service.ts'), 'utf8').split('async function start(');
+  assert.ok(entry, '必须在网关监听端口之前截断测试入口');
+  const service = await loadTsModule('', {
+    entryPoints: [],
+    stdin: { contents: source + '\nexport { gateway, db, pluginHost, kernel, eventBus, savePluginState, scanActiveJobs, read, run };',
+      loader: 'ts', resolveDir: dir },
+    define: { 'process.env.PRISMGATE_NEXT_HOME': JSON.stringify(home),
+      'process.env.PRISMGATE_PLUGINS_DIR': JSON.stringify(localPlugins), 'process.env.PRISMGATE_APP_VERSION': '"1.0.0"' },
+    logLevel: 'error',
+  });
+  const tasks = new DatabaseSync(join(home, 'tasks.db'));
+  t.after(async () => { await service.pluginHost.close(); tasks.close(); service.gateway.close(); service.db.close(); });
+  return { ...service, tasks };
+}
+test('恢复时单独停用不兼容插件，保留原因且不影响其他插件', async t => {
+  const record = (id, minHostVersion) => ({ enabled: true, current: { id, minHostVersion, runtime: { type: 'openai-http' } } });
+  const { item, bundleFiles } = livePayload();
+  bundleFiles['prism-plugin.json'] = JSON.stringify({ ...item, minHostVersion: '999.0.0' });
+  item.bundleSha256 = bundleDigest(item.fileList, bundleFiles);
+  const { read, pluginHost, run } = await isolatedService(t, {
+    demo: record('demo', '999.0.0'), second: record('second', '1.0.0'),
+    [item.id]: { enabled: true, current: item, files: bundleFiles },
+  });
+  assert.equal(pluginHost.has(item.id), false);
+  await assert.rejects(run('toggle', { id: item.id }), /999/);
+  const installed = read('plugins');
+  assert.equal(installed.demo.enabled, false);
+  assert.match(installed.demo.current.hostCompatReason, /999/);
+  assert.equal(installed.second.enabled, true);
+});
+test('长期未查询的 processing 不永久阻断自动维护，仍保护资产且可继续查询', async t => {
+  const { tasks, scanActiveJobs } = await isolatedService(t);
+  tasks.prepare("INSERT INTO jobs(id,status,remote,created,updated,prompt) VALUES('stale','processing','r',1,1,'input')").run();
+  tasks.prepare("INSERT INTO jobs(id,status,created) VALUES('legacy','processing',1)").run();
+  assert.equal(scanActiveJobs(undefined, true), false);
+  const protectedItems = [];
+  assert.ok(scanActiveJobs(value => protectedItems.push(value)));
+  assert.ok(protectedItems.includes('input'));
+  assert.equal(tasks.prepare('SELECT status FROM jobs').get().status, 'processing');
+  tasks.prepare('UPDATE jobs SET updated=?').run(Date.now() / 1000);
+  assert.ok(scanActiveJobs(undefined, true));
+});
+test('事件对应落库任务，轮询异常可恢复，桌面刷新及并发查询只发布一次终态', async t => {
+  const { pluginHost, eventBus, kernel, gateway } = await isolatedService(t);
+  const events = [], hooks = [];
+  t.mock.method(eventBus, 'publish', (type, payload) => events.push([type, payload.requestId]));
+  t.mock.method(kernel, 'runHook', async (name, payload) => { hooks.push(name); return payload; });
+  const fixture = pluginHostFixture((args, n) => {
+    if (!args.task) return processing;
+    if (n === 2) return { status: 503 };
+    return { status: 200, state: 'succeeded' };
+  });
+  t.mock.method(pluginHost, 'has', fixture.has);
+  t.mock.method(pluginHost, 'callPlugin', fixture.callPlugin);
+  const { body: { id } } = await gateway('execute', submit);
+  const query = () => gateway('execute', { principal: 'desktop', kind: 'video', task: id });
+  assert.equal((await query()).status, 503);
+  await Promise.all([gateway('refreshTask', { id }), query()]);
+  const prior = hooks.slice();
+  await query();
+  assert.deepEqual(events, [['task.started', id], ['task.finished', id]]);
+  assert.deepEqual(hooks, prior);
+  assert.equal(hooks.filter(name => name === 'post-generate').length, 1);
+  assert.ok(!hooks.includes('on-task-error'));
+});
+test('账号重复保存不派发，事件进程写回不回送自身，诊断导出不含凭据', async t => {
+  const { savePluginState, pluginHost, run } = await isolatedService(t);
+  const calls = [];
+  const entries = ['demo', 'watcher'].map(id => ({ id, enabled: true, manifest: {
+    codePlugin: true, contributes: { events: ['account.changed'] },
+  } }));
+  t.mock.method(pluginHost, 'eventSubscribers', () => entries);
+  t.mock.method(pluginHost, 'invokeEvent', async id => { calls.push(id); });
+  const key = 'ext-accounts/demo';
+  savePluginState(key, [{ id: 'a', enabled: true }]);
+  savePluginState(key, [{ enabled: true, id: 'a' }]);
+  savePluginState(key, [{ id: 'a', enabled: false }], 'demo');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(calls, ['demo', 'watcher', 'watcher']);
+  t.mock.method(pluginHost, 'statusAll', async () => [{ id: 'demo', account: { summary: leak } }]);
+  assert.doesNotMatch(JSON.stringify(await run('diagnostics', {})), /FAKE/);
+});
+
+test('任务查询错误和已持久化的终态错误均不得暴露凭据', async t => {
+  const run = async (action, args) => {
+    if (action === 'verify') return { principal: 'desktop' };
+    if (args.task === 'error') throw Error('插件异常 ' + leak);
+    return { status: 503, body: { message: leak, details: [{ access_token: 'FAKE' }] } };
+  };
+  const app = router(run, () => null, () => {}).createApp();
+  t.after(() => app.close());
+  for (const id of ['error', 'upstream']) {
+    const res = await app.inject({ url: '/v1/videos/' + id, headers: { authorization: 'Bearer fixture' } });
+    assert.equal(res.statusCode, id === 'error' ? 502 : 503);
+    assert.doesNotMatch(res.body, /FAKE/);
+  }
+  const fixture = jobsFixture(t, () => ({ status: 200, state: 'failed', body: { error: { message: leak } } }));
+  const response = await fixture.run('execute', submit);
+  assert.equal(response.body.status, 'failed');
+  assert.doesNotMatch(JSON.stringify(response.body), /FAKE/);
+  assert.doesNotMatch(fixture.db.prepare('SELECT result FROM jobs').get().result, /FAKE/);
+  fixture.db.prepare('UPDATE jobs SET result=?').run(JSON.stringify({ error: { cookie: 'FAKE' } }));
+  assert.doesNotMatch(JSON.stringify(await fixture.run('execute', submit)), /FAKE/);
+});
+
+test('真实事件进程修改自身账号不会回送给自己，其他订阅者仍能获知', { timeout: 10000 }, async t => {
+  const { db, savePluginState, pluginHost, read } = await isolatedService(t);
+  const home = resolve(db.location(), '..');
+  const { item, bundleFiles } = livePayload();
+  item.contributes = { events: ['account.changed'] };
+  bundleFiles['prism-plugin.json'] = JSON.stringify(item);
+  bundleFiles['index.mjs'] = `
+    export default {
+      id: 'drain-demo',
+      onEvent(ctx) {
+        const count = (ctx.store.read('count') || 0) + 1;
+        ctx.store.save('count', count);
+        const row = ctx.accounts.list()[0];
+        if (count < 3) ctx.accounts.update(row.id, row.revision, { count });
+      },
+    };`;
+  item.bundleSha256 = bundleDigest(item.fileList, bundleFiles);
+  const dir = join(home, 'installed-plugins', item.id);
+  mkdirSync(dir, { recursive: true });
+  for (const [name, content] of Object.entries(bundleFiles)) writeFileSync(join(dir, name), content);
+  pluginHost.registerExternal(item, dir);
+  const subscribers = pluginHost.eventSubscribers.bind(pluginHost);
+  const invoke = pluginHost.invokeEvent.bind(pluginHost);
+  const received = [];
+  t.mock.method(pluginHost, 'eventSubscribers', () => [...subscribers(), { id: 'watcher', enabled: true, manifest: item }]);
+  t.mock.method(pluginHost, 'invokeEvent', (id, event, signal) => {
+    received.push(id);
+    if (id === item.id) return invoke(id, event, signal);
+  });
+  const key = 'ext-accounts/' + item.id;
+  savePluginState(key, [{ id: 'a' }]);
+  for (let i = 0; i < 200 && received.length < 3; i++) await delay(20);
+  assert.equal(read(key)[0].count, 1);
+  assert.deepEqual(received, [item.id, 'watcher', 'watcher']);
+  await pluginHost.unregisterExternal(item.id);
+});
+
+test('失败和取消各产生一次终态事件，重复查询只读', async t => {
+  const { pluginHost, eventBus, gateway } = await isolatedService(t);
+  const events = [];
+  t.mock.method(eventBus, 'publish', (type, payload) => events.push([type, payload.taskId]));
+  const fixture = pluginHostFixture(args => args.task ? { status: 200, state: 'failed' } : processing);
+  t.mock.method(pluginHost, 'has', fixture.has);
+  t.mock.method(pluginHost, 'callPlugin', fixture.callPlugin);
+  for (const action of ['cancel', 'fail']) {
+    const { body: { id } } = await gateway('execute', { ...submit, requestId: action });
+    if (action === 'cancel') await gateway('cancel', { id });
+    const poll = () => gateway('execute', { principal: 'desktop', kind: 'video', task: id });
+    await poll();
+    await poll();
+    assert.deepEqual(events.splice(0), [['task.started', id], ['task.failed', id]]);
+  }
 });

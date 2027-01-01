@@ -1,3 +1,5 @@
+import { isDeepStrictEqual } from 'node:util';
+import { redactDiagnostics, redactText } from './redaction.js';
 import { analytics } from './analytics.js';
 import { archivePath, archiveRows, archiveDetail, withArchive } from './archive.js';
 import Fastify from 'fastify';
@@ -35,6 +37,8 @@ import { PluginHost } from './plugin-host.js';
 import { PluginEventBus } from './event-bus.js';
 import {
   createCodeInstaller,
+  assertHostVersion,
+  recheckInstalled,
   extractGitHubRepo,
   reconcileStagedOrphans,
   samePluginSource,
@@ -211,22 +215,23 @@ const eventBus = new PluginEventBus({
   }),
 });
 
-function savePluginState(key: string, value: any) {
+function savePluginState(key: string, value: any, source?: string) {
   if (!key.startsWith('ext-accounts/')) {
     save(key, value);
     return;
   }
   const pluginId = key.slice('ext-accounts/'.length);
   const previous = read(key);
+  if (isDeepStrictEqual(previous ?? [], value)) return;
   save(key, value);
   // 只通知来源，不转发账号、标签、会话、上游响应或用户输入。
-  eventBus.publish('account.changed', { pluginId });
+  eventBus.publish('account.changed', { pluginId }, source);
   const quotas = (rows: any) => JSON.stringify(Array.isArray(rows) ? rows.flatMap(row => {
     const info = row?.accountInfo ?? row;
     return [info?.quotaState, info?.quota, info?.quotas, info?.credits, info?.tokens, info?.computeUnits]
       .filter(v => v !== undefined);
   }) : []);
-  if (quotas(previous) !== quotas(value)) eventBus.publish('quota.changed', { pluginId });
+  if (quotas(previous) !== quotas(value)) eventBus.publish('quota.changed', { pluginId }, source);
 }
 const local = localProviders(home, pluginHost, read, save);
 const {
@@ -277,9 +282,26 @@ for (const id of Object.keys(persistedPlugins)) {
 if (cleanedLegacyPlugins) {
   save('plugins', persistedPlugins);
 }
+for (const [key, records] of [['plugins', persistedPlugins], ['overrides', persistedOverrides]] as const) {
+  let changed = false;
+  for (const [id, record] of Object.entries<any>(records)) {
+    if (!record?.current || record.current.id !== id) continue;
+    const { hostCompatible, hostCompatReason } = record.current;
+    const enabled = record.enabled;
+    const hasBundle = record.current.codePlugin || record.current.bundleSha256;
+    const dir = hasBundle && /^[a-z][a-z0-9-]{1,62}$/.test(id) ? codeDir(id) : undefined;
+    recheckInstalled(record, dir);
+    if (hostCompatible !== record.current.hostCompatible || hostCompatReason !== record.current.hostCompatReason ||
+        enabled !== record.enabled) changed = true;
+    if (record.current.hostCompatible === false) pluginHost.appendLog(id, {
+      level: 'error', source: 'lifecycle', message: record.current.hostCompatReason,
+    });
+  }
+  if (changed) save(key, records);
+}
 for (const [id, record] of Object.entries<any>(persistedPlugins)) {
   if (builtinIds.includes(id)) continue;
-  if (!record.enabled || !record.current?.codePlugin || record.current.id !== id) continue;
+  if (!record?.enabled || !record.current?.codePlugin || record.current.id !== id) continue;
   try {
     const dir = codeDir(id);
     if (fs.lstatSync(dir).isDirectory()) pluginHost.registerExternal(record.current, dir);
@@ -377,7 +399,7 @@ async function mountDevPlugins() {
       }
       devMounts.set(id, mount);
     } catch (error) {
-      console.warn('[dev-plugins] 挂载开发插件失败:', id, (error as Error)?.message || error);
+      console.warn('[dev-plugins] 挂载开发插件失败:', id, redactText((error as Error)?.message || String(error)));
     }
   }
 }
@@ -457,43 +479,57 @@ const storageManager = createStorageManager({
 const execute = executor(home, pluginHost, read, health);
 // jobs 仅持久化提示词和结果，执行期间还需保护请求体里的输入资产。
 const executing = new Set<{ body: unknown }>();
-const gateway = Object.assign(async (...args: Parameters<typeof execute>) => {
-  if (args[0] !== 'execute') return execute(...args);
-  const request = { body: args[1]?.originalBody ?? args[1]?.body };
+const gateway = Object.assign(async (action: string, args: any = {}, chunk?: (data: Buffer) => void) => {
+  let terminal: 'task.finished' | 'task.failed' | undefined;
+  const report = (id: string, event: 'task.started' | 'task.finished' | 'task.failed') => {
+    if (event !== 'task.started') terminal = event;
+    eventBus.publish(event, { requestId: id, taskId: id });
+  };
+  if (action !== 'execute' && action !== 'refreshTask') return execute(action, args, chunk, report);
+  let current = action === 'refreshTask' ? execute.refreshRequest(args.id, args.port) : args;
+  const request = { body: current.originalBody ?? current.body };
   executing.add(request);
-  let current = args[1];
-  const task = { requestId: randomUUID() };
-  if (!current.task) eventBus.publish('task.started', task);
   try {
-    for (const stage of ['pre-route', 'pre-generate'] as const) {
-      const payload = await kernel.runHook(stage, { action: args[0], request: current });
-      current = payload.request;
+    // 轮询不再走生成前钩子。只有成功写入终态的调用才执行完成/失败钩子。
+    if (!current.task) {
+      for (const stage of ['pre-route', 'pre-generate'] as const) {
+        const payload = await kernel.runHook(stage, { action: 'execute', request: current });
+        current = payload.request;
+      }
     }
-    const result = await execute(args[0], current, args[2]);
-    if (result.status >= 400 || ['failed', 'cancelled', 'unknown'].includes(result.body?.status)) {
-      await kernel.runHook('on-task-error', {
-        action: args[0], request: current, result, error: '任务执行失败',
-      });
-      eventBus.publish('task.failed', task);
-      return result;
+    let result;
+    try {
+      result = await execute('execute', current, chunk, report);
+    } catch (error) {
+      if (terminal === 'task.failed')
+        await kernel.runHook('on-task-error', { action: 'execute', request: current, error: '任务执行异常' });
+      throw error;
     }
-    const postPayload = await kernel.runHook('post-generate', { action: args[0], request: current, result });
-    if (!['submitting', 'queued', 'running', 'processing'].includes(result.body?.status))
-      eventBus.publish('task.finished', task);
-    return postPayload?.result ?? result;
-  } catch (error) {
-    eventBus.publish('task.failed', task);
-    await kernel.runHook('on-task-error', { action: args[0], request: current, error: '任务执行异常' });
-    throw error;
+    const payload = { action: 'execute', request: current, result };
+    if (terminal === 'task.failed')
+      await kernel.runHook('on-task-error', { ...payload, error: '任务执行失败' });
+    if (terminal === 'task.finished')
+      result = (await kernel.runHook('post-generate', payload))?.result ?? result;
+    if (action === 'refreshTask') {
+      if (result.status >= 400) throw Error('暂未获取到上游状态，请稍后重试');
+      return true;
+    }
+    return result;
   } finally {
     executing.delete(request);
   }
 }, execute);
 
-function scanActiveJobs(collect?: (value: unknown) => void) {
+function scanActiveJobs(collect?: (value: unknown) => void, automatic = false) {
   const tasks = new DatabaseSync(path.join(home, 'tasks.db'), { readOnly: true });
   try {
     const active = "FROM jobs WHERE status IN ('submitting','queued','running','processing')";
+    // 只放宽自动缓存维护。无人查询的远端任务仍可恢复，其输入资产继续受保护。
+    if (automatic) {
+      const cutoff = Date.now() / 1000 - 24 * 60 * 60;
+      return Boolean(tasks.prepare('SELECT 1 ' + active +
+        " AND (status!='processing' OR coalesce(updated,created,0)>=?) LIMIT 1").get(cutoff));
+    }
     if (!collect) return Boolean(tasks.prepare('SELECT 1 ' + active + ' LIMIT 1').get());
     let found = false;
     for (const job of tasks.prepare('SELECT prompt, result ' + active).iterate()) {
@@ -1141,6 +1177,8 @@ async function dispatch(action: string, a: any): Promise<any> {
         const list = httpAccounts(httpExt.current.id);
         const existing = a.id ? list.find((x) => x.id === a.id) : null;
         if (existing) {
+          if (existing.label === label && existing.apiKey === apiKey && existing.enabled &&
+              existing.baseUrl === httpExt.current.runtime.baseUrl) return { status: 'success' };
           existing.label = label;
           existing.apiKey = apiKey;
           existing.revision = randomUUID();
@@ -1165,6 +1203,7 @@ async function dispatch(action: string, a: any): Promise<any> {
         const list = httpAccounts(httpExt.current.id);
         const item = list.find((x) => x.id === a.id);
         if (!item) throw Error('找不到该账号');
+        if (item.enabled === Boolean(a.enabled)) return true;
         item.enabled = Boolean(a.enabled);
         item.revision = randomUUID();
         saveHttpAccounts(httpExt.current.id, list);
@@ -1340,9 +1379,7 @@ async function dispatch(action: string, a: any): Promise<any> {
       if (!t || t.until < Date.now()) throw Error('请重新预览');
       const { item: { bundleFiles, ...item }, before } = t;
       if (devMounts.has(item.id)) throw Error('该插件正通过本地开发模式挂载，请移除 PRISMGATE_DEV_PLUGINS 配置后管理');
-      if (item.hostCompatible === false) {
-        throw Error(item.hostCompatReason || '当前 PrismGate 版本过低，请先升级客户端');
-      }
+      assertHostVersion(item);
       if (item.securityReport?.level === 'block') {
         const highFinding = Array.isArray(item.securityReport.findings)
           ? item.securityReport.findings.find((f: any) => f?.severity === 'high')
@@ -1567,6 +1604,10 @@ async function dispatch(action: string, a: any): Promise<any> {
       }
       if (!Object.hasOwn(installed, a.id)) throw Error('插件不存在');
       const old = installed[a.id];
+      if (action === 'toggle' && !old.enabled) {
+        recheckInstalled(old, old.current.codePlugin || old.current.bundleSha256 ? codeDir(a.id) : undefined);
+        if (old.current.hostCompatible === false) throw Error(old.current.hostCompatReason);
+      }
       if (old.current.codePlugin && action !== 'rollback') {
         const dir = codeDir(a.id);
         if (action === 'toggle' && !old.enabled) {
@@ -1811,7 +1852,7 @@ async function dispatch(action: string, a: any): Promise<any> {
         },
       ];
 
-      return {
+      return redactDiagnostics({
         checkedAt: new Date().toISOString(),
         nodeVersion: process.version,
         platform: process.platform,
@@ -1842,7 +1883,7 @@ async function dispatch(action: string, a: any): Promise<any> {
         },
         cooling: coolingItems,
         checks,
-      };
+      });
     }
     case 'fetchMediaPreview':
       return previewMedia(a);
@@ -1930,12 +1971,14 @@ async function start() {
       return reply.code(403).send({ error: '无权限' });
     const { action, args } = req.body as any;
     try {
-      return { data: await run(action, args || {}) };
+      const data = await run(action, args || {});
+      const failed = data?.error || data?.body?.error || data?.status >= 400 || data?.state === 'failed';
+      return { data: failed ? redactDiagnostics(data) : data };
     } catch (e) {
       return {
         error:
           e instanceof Error && /^[\u4e00-\u9fff]/.test(e.message)
-            ? e.message
+            ? redactText(e.message)
             : '无法访问来源或网关，请检查服务和包格式',
       };
     }
@@ -1947,7 +1990,7 @@ async function start() {
   function autoMaintenance() {
     try {
       if (!kernel.isMounted('core.storage') || coreConfig('core.storage').autoCleanEnabled === false) return;
-      if (!executing.size && !scanActiveJobs()) storageManager.runAutoMaintenance();
+      if (!executing.size && !scanActiveJobs(undefined, true)) storageManager.runAutoMaintenance();
     } catch {
       console.warn('自动存储维护失败');
     }

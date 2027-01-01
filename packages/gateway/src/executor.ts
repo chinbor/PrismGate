@@ -1,3 +1,6 @@
+// @ts-expect-error 与离线 SDK 共用的 ESM 协议判定没有独立类型声明
+import { submissionEvidence } from '../../plugin-sdk/context.mjs';
+import { redactDiagnostics, redactText } from './redaction.js';
 import { analytics } from './analytics.js';
 import { archiveDetail, taskPage } from './archive.js';
 import { DatabaseSync } from 'node:sqlite';
@@ -16,7 +19,7 @@ import {
   clearTaskCheckpoint,
   ensureTaskCheckpointTable,
   getTaskCheckpoint,
-  isTerminalTaskStatus,
+  reconcileTaskCheckpoints,
   listActiveCheckpoints as listActiveCheckpointsFromHome,
   pureProviderModel,
   recoverProviderModel,
@@ -200,9 +203,7 @@ export function resultText(result: any): string {
   if (Array.isArray(result?.clips))
     for (const clip of result.clips.slice(0, 32)) parts.push(clip?.lyrics, clip?.description);
   const values = parts.filter((p): p is string => typeof p === 'string' && !!p.trim());
-  return [...new Set(values)].join('\n\n').slice(0, textLimit)
-    .replace(/\b(?:authorization|(?:set-)?cookie|(?:access[_-]?|refresh[_-]?|id[_-]?)?token|api[_-]?key|password|secret|signature)["']?\s*[:=]\s*[^\r\n]*/gi, '[已隐藏凭据]')
-    .replace(/\b(?:bearer\s+\S+|sk-[\w-]{10,}|eyJ[\w-]+\.[\w-]+\.[\w-]+)|[\w.+-]+@[\w.-]+\.[a-z]{2,}/gi, '[已隐藏]').slice(0, textLimit);
+  return redactText([...new Set(values)].join('\n\n').slice(0, textLimit)).slice(0, textLimit);
 }
 
 function streamHistory(send: (data: Buffer) => void) {
@@ -228,20 +229,8 @@ function streamHistory(send: (data: Buffer) => void) {
 }
 
 // 只在上游明确拒绝本次提交时换号。任意受理、输出或不确定信号优先于 HTTP 状态。
-function uncertainSubmission(result: any) {
-  return [result, result?.body, result?.error, result?.body?.error].some(value => value && (
-    value.accepted || value.submitted || value.remote || value.remoteId || value.task_id || value.taskId || value.id ||
-    value.chunks?.length || value.streamStarted || value.unknown || value.uncertain ||
-    [value.state, value.status, value.submissionState, value.submission, value.code, value.message,
-      typeof value === 'string' ? value : ''].some(state =>
-      typeof state === 'string' &&
-      /unknown|uncertain|accepted|submitted|pending|queued|running|processing|completed|succeeded|已受理|结果未知/i.test(state))));
-}
-
 function safeRejection(status: number, result: any, retry: number) {
   const body = result?.body ?? result;
-  if (result?.retryable === false || body?.retryable === false || body?.error?.retryable === false ||
-      result?.markSessionFailure || body?.markSessionFailure) return false;
   const explicitRetryable = result?.retryable === true || body?.retryable === true || body?.error?.retryable === true;
   if ((status === 429 || status === 403) && explicitRetryable &&
       result?.verification !== true && body?.verification !== true) {
@@ -271,7 +260,7 @@ async function rejectionDetail(response: Response) {
     }
     const text = Buffer.concat(chunks).toString('utf8').trim();
     if (!text) return {};
-    if (text.startsWith('{') || response.headers.get('content-type')?.includes('json')) return JSON.parse(text);
+    if (/^[{\[]/.test(text) || response.headers.get('content-type')?.includes('json')) return JSON.parse(text);
     return { message: text, uncertain: /unknown|accepted|task[_ ]?id|data:|已受理|结果未知/i.test(text) };
   } catch {
     return { uncertain: true };
@@ -279,6 +268,8 @@ async function rejectionDetail(response: Response) {
     await reader.cancel().catch(() => {});
   }
 }
+
+type TaskReporter = (id: string, event: 'task.started' | 'task.finished' | 'task.failed') => void;
 
 export function executor(home: string, host: PluginHost, read: (id: string) => any, health = new HealthTracker()) {
   const scheduler = health.scheduler;
@@ -288,7 +279,6 @@ export function executor(home: string, host: PluginHost, read: (id: string) => a
     CREATE TABLE IF NOT EXISTS api_keys(id TEXT PRIMARY KEY,name TEXT NOT NULL,client_id TEXT DEFAULT '',key_prefix TEXT NOT NULL,key_hash TEXT NOT NULL UNIQUE,revoked INTEGER DEFAULT 0,created_at REAL NOT NULL,last_used_at REAL DEFAULT 0);
     CREATE TABLE IF NOT EXISTS jobs(id TEXT PRIMARY KEY, owner TEXT, kind TEXT, product TEXT, model TEXT,
       account TEXT, origin TEXT, remote TEXT, status TEXT, created INTEGER, request TEXT, digest TEXT, result TEXT, prompt TEXT, UNIQUE(owner,request));
-    UPDATE jobs SET status='unknown' WHERE status='submitting' OR (status='running' AND remote IS NULL);
     CREATE TABLE IF NOT EXISTS request_claims(
       owner TEXT NOT NULL, request TEXT NOT NULL, kind TEXT NOT NULL, task TEXT,
       PRIMARY KEY(owner,request)) WITHOUT ROWID;
@@ -305,6 +295,7 @@ export function executor(home: string, host: PluginHost, read: (id: string) => a
       INSERT INTO request_claims(owner,request,kind,task) VALUES(NEW.owner,NEW.request,NEW.kind,NEW.id);
     END;`);
   ensureTaskCheckpointTable(db);
+  reconcileTaskCheckpoints(db);
   const activeScope = initializeContinuity(db, home);
   const columns = new Set(
     db
@@ -426,7 +417,7 @@ export function executor(home: string, host: PluginHost, read: (id: string) => a
   }
   function publicResult(result: any) {
     const { originalUrls, ...body } = result;
-    return body;
+    return body.error ? redactDiagnostics(body) : body;
   }
   function asset(id: string, owner: string) {
     if (!/^[a-f0-9-]{36}$/.test(id)) return null;
@@ -472,7 +463,8 @@ export function executor(home: string, host: PluginHost, read: (id: string) => a
   mkdirSync(backups, { recursive: true, mode: 0o700 });
   const legacy = db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='v1_tasks'").get();
   function storedResult(row: any, port: number) {
-    const body = JSON.parse(row.result || '{}');
+    const parsed = JSON.parse(row.result || '{}');
+    const body = ['failed', 'unknown', 'cancelled'].includes(row.status) || parsed.error ? redactDiagnostics(parsed) : parsed;
     for (const key of ['images', 'videos', 'audios', 'data']) {
       if (!Array.isArray(body[key])) continue;
       body[key] = body[key].map((item: any) => {
@@ -545,23 +537,31 @@ export function executor(home: string, host: PluginHost, read: (id: string) => a
       throw Error('插件地址或账号已变更');
     return { execution: 'openai-http', baseUrl: item.current.runtime.baseUrl, apiKey: account.apiKey, accountId: account.id, revision: account.revision };
   }
-  function finish(id: string, status: string, result: any, failure?: number) {
-    db.prepare(
-      "UPDATE jobs SET status=?,result=?,updated=?,failure=? WHERE id=? AND status NOT IN ('cancelled','succeeded','failed')",
-    ).run(status, JSON.stringify(result), Date.now() / 1000, failure ? 'HTTP ' + failure : null, id);
-    if (isTerminalTaskStatus(status)) clearTaskCheckpoint(db, id);
+  function transaction<T>(work: () => T): T {
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      const result = work();
+      db.exec('COMMIT');
+      return result;
+    } catch (error) {
+      db.exec('ROLLBACK');
+      throw error;
+    }
   }
-  function rememberCheckpoint(jobId: string, product: string, accountId: string | undefined, providerModel: string | undefined, remote: unknown, origin: string, state: unknown) {
-    if (typeof remote !== 'string' || !remote) return;
-    saveTaskCheckpoint(db, {
-      jobId,
-      product,
-      accountId,
-      providerModel: pureProviderModel(product, providerModel) || providerModel,
-      remote,
-      origin,
-      state,
+  function finish(id: string, status: string, result: any, report?: TaskReporter, failure?: number,
+    checkpoint?: { product: string; accountId: string; providerModel?: string; origin: string; kind: string; remote?: string }) {
+    const remote = checkpoint?.remote;
+    const changed = transaction(() => {
+      const { changes } = db.prepare(`UPDATE jobs SET status=?,result=?,updated=?,failure=?,remote=coalesce(?,remote)
+        WHERE id=? AND status IN ('submitting','queued','running','processing')`)
+        .run(status, JSON.stringify(result), Date.now() / 1000, failure ? 'HTTP ' + failure : null, remote ?? null, id);
+      if (!changes) return false;
+      if (status === 'processing' && remote && checkpoint) {
+        saveTaskCheckpoint(db, { jobId: id, ...checkpoint, remote, state: { status, kind: checkpoint.kind, remote } });
+      } else clearTaskCheckpoint(db, id);
+      return true;
     });
+    if (changed && status !== 'processing') report?.(id, status === 'succeeded' ? 'task.finished' : 'task.failed');
   }
   const claim = db.prepare('SELECT kind,task FROM request_claims WHERE owner=? AND request=?');
   async function notifyCancel(job: any, id: string) {
@@ -571,7 +571,7 @@ export function executor(home: string, host: PluginHost, read: (id: string) => a
     }
     return 'local';
   }
-  async function byKey(a: any, action: string) {
+  async function byKey(a: any, action: string, report?: TaskReporter) {
     const { principal, requestId, kind, scopeId } = a;
     const bound = action === 'cancelBoundTask';
     // 范围校验和读写占用记录共享一个 SQLite 快照，禁止在中间等待。
@@ -594,6 +594,7 @@ export function executor(home: string, host: PluginHost, read: (id: string) => a
         cancelled = db.prepare(`UPDATE jobs SET status='cancelled'
           WHERE id=? AND owner=? AND kind=? AND request=? AND status IN ('queued','running','processing')
           RETURNING product,origin`).get(a.task, principal, kind, requestId);
+        if (cancelled) clearTaskCheckpoint(db, a.task);
       }
       db.exec('COMMIT');
     } catch (error) {
@@ -603,8 +604,8 @@ export function executor(home: string, host: PluginHost, read: (id: string) => a
     const identity = { scopeId, idempotencyKey: requestId, endpoint: '/v1/' + paths[kind] };
     if (bound) {
       if (!cancelled) return { status: 409, body: { code: 'TASK_NOT_CANCELLABLE' } };
+      report?.(a.task, 'task.failed');
       const cancel_scope = await notifyCancel(cancelled, a.task);
-      clearTaskCheckpoint(db, a.task);
       return { status: 200, body: { ...identity, taskId: a.task, ok: true, cancel_scope } };
     }
     if (row && row.kind !== kind) return { status: 409, body: { code: 'ENDPOINT_CONFLICT' } };
@@ -632,7 +633,7 @@ export function executor(home: string, host: PluginHost, read: (id: string) => a
       ? { status: 200, body: storedResult(old, a.port) }
       : { status: 409, body: { error: '幂等键已用于其他请求' } };
   }
-  async function execute(a: any, chunk?: (data: Buffer) => void) {
+  async function execute(a: any, chunk?: (data: Buffer) => void, report?: TaskReporter) {
     const { principal, kind, body, task } = a;
     const path = paths[kind];
     if (!path) return missing;
@@ -654,7 +655,7 @@ export function executor(home: string, host: PluginHost, read: (id: string) => a
     }
     const product = prior?.product || a.product;
     const asynchronous = ['image', 'video', 'audio', 'transcribe'].includes(kind);
-    const request = asynchronous && a.requestId ? String(a.requestId) : null;
+    const request = !task && asynchronous && a.requestId ? String(a.requestId) : null;
     const previous = request && replay(a, hash(JSON.stringify([kind, product, body])));
     if (previous) return previous;
     const ids: string[] = Array.isArray(a.accountIds)
@@ -670,28 +671,27 @@ export function executor(home: string, host: PluginHost, read: (id: string) => a
     for (const selected of candidates) {
       attempt.retry = false;
       try {
-        result = await dispatch(a, selected, prior, attempt, chunk);
+        result = await dispatch(a, selected, prior, attempt, chunk, report);
       } catch (error) {
         // 切换账号时若端点已失效，结束前一次明确拒绝的建单。提交异常已由 dispatch 标为未知。
-        if (attempt.inserted) db.prepare("UPDATE jobs SET status='failed' WHERE id=? AND status='submitting'").run(attempt.id);
+        if (attempt.inserted) finish(attempt.id, 'failed', {}, report);
         throw error;
       }
       if (!attempt.retry) break;
     }
     if (attempt.inserted && result.status >= 400)
-      db.prepare("UPDATE jobs SET status='failed',failure=?,updated=? WHERE id=? AND status='submitting'")
-        .run('HTTP ' + result.status, Date.now() / 1000, attempt.id);
+      finish(attempt.id, 'failed', {}, report, result.status);
     return result;
   }
 
   async function dispatch(a: any, selected: string | undefined, prior: any,
-    attempt: { id: string; inserted: boolean; retry: boolean }, chunk?: (data: Buffer) => void): Promise<any> {
+    attempt: { id: string; inserted: boolean; retry: boolean }, chunk?: (data: Buffer) => void, report?: TaskReporter): Promise<any> {
     const { principal, kind, body, task } = a;
     const { id } = attempt;
     const path = paths[kind];
     const product = prior?.product || a.product;
     const asynchronous = ['image', 'video', 'audio', 'transcribe'].includes(kind);
-    const request = asynchronous && a.requestId ? String(a.requestId) : null;
+    const request = !task && asynchronous && a.requestId ? String(a.requestId) : null;
     const digest = request ? requestDigest(kind, a.originalBody ?? body) : null;
     const ep = await endpoint(product, selected);
     const stdio = ep.execution === 'plugin' && ep.mode === 'stdio';
@@ -706,22 +706,10 @@ export function executor(home: string, host: PluginHost, read: (id: string) => a
       return { status: 403, body: { code: 'ACCOUNT_MISMATCH', error: '实际执行账号与已选账号不一致' } };
     if (prior && (prior.origin !== ep.baseUrl || !prior.remote)) return missing;
     const checkpoint = prior ? getTaskCheckpoint(db, prior.id) : null;
-    const rawModel = a.model || (task ? recoverProviderModel(product, prior?.model, checkpoint) : prior?.model);
     const providerModel = task
-      ? recoverProviderModel(product, rawModel, checkpoint)
-      : pureProviderModel(product, rawModel);
-    const modelId =
-      product && rawModel
-        ? rawModel.startsWith(product + '/')
-          ? rawModel
-          : product +
-            '/' +
-            (a.model
-              ? rawModel
-              : rawModel.includes('/')
-                ? rawModel.slice(rawModel.indexOf('/') + 1)
-                : rawModel)
-        : undefined;
+      ? recoverProviderModel(product, prior.model, checkpoint, host.manifestFor?.(product)?.service)
+      : pureProviderModel(product, a.model ?? body.model);
+    const modelId = product && providerModel ? product + '/' + providerModel : undefined;
     const healthTarget = modelId
       ? { modelId, accountId: ep.accountId }
       : null;
@@ -732,8 +720,29 @@ export function executor(home: string, host: PluginHost, read: (id: string) => a
       const text = resultText(result);
       const history = kind === 'generate' ? result : Object.fromEntries(
         ['images', 'audios', 'videos', 'originalUrls'].filter(k => result[k]).map(k => [k, result[k]]));
-      finish(id, 'succeeded', { ...history, text });
+      finish(id, 'succeeded', { ...history, text }, report);
       success();
+    }
+    async function completeTask(status: number, result: any, plugin?: any) {
+      const remoteId = plugin?.remote || prior?.remote || result.remote || result.task_id || result.taskId || result.id;
+      const remote = typeof remoteId === 'string' && remoteId && remoteId !== '.' && remoteId !== '..' ? remoteId : undefined;
+      const syncText = kind === 'transcribe' && status === 200 && typeof result.text === 'string';
+      const fallback = status !== 202 && (plugin || syncText) ? 'succeeded' : 'processing';
+      const state = String(plugin?.state || result.status || result.state || fallback).toLowerCase();
+      const normalized = state === 'unknown' ? 'unknown' : ['succeeded', 'completed', 'success'].includes(state)
+        ? 'succeeded' : ['failed', 'error'].includes(state)
+          ? 'failed' : ['cancelled', 'canceled'].includes(state) ? 'cancelled' : 'processing';
+      if (normalized === 'processing' && !remote) throw Error('上游未返回有效任务编号');
+      if (normalized === 'succeeded') await materialize(result, job, a.port);
+      const response = { ...result, id, status: normalized };
+      delete response.remote;
+      if (result.task_id) response.task_id = id;
+      if (result.taskId) response.taskId = id;
+      const safe = result.error || ['failed', 'cancelled', 'unknown'].includes(normalized) ? redactDiagnostics(response) : response;
+      finish(id, normalized, safe, report, undefined, { product, accountId, providerModel, origin: ep.baseUrl, kind, remote });
+      success();
+      const current = db.prepare('SELECT id,owner,status,result FROM jobs WHERE id=?').get(id);
+      return { status, localId: id, body: storedResult(current, a.port) };
     }
     async function completeAudio(audio: string, contentType: string) {
       const mime = contentType.split(';')[0].toLowerCase();
@@ -783,15 +792,17 @@ export function executor(home: string, host: PluginHost, read: (id: string) => a
         healthTarget ? health.remainingMs(healthTarget) : 0) || undefined;
     }
     function rejected(status: number, detail: any, retry: number) {
-      const uncertain = status >= 500 || status === 408 || uncertainSubmission(detail);
-      attempt.retry = !task && !a.quote && !uncertain && safeRejection(status, detail, retry);
-      if (!task && !attempt.retry) finish(id, uncertain ? 'unknown' : 'failed', {}, status);
+      const evidence = submissionEvidence(detail);
+      const uncertain = status >= 500 || status === 408 || evidence.uncertain;
+      attempt.retry = !task && !a.quote && !uncertain && !evidence.blocked && safeRejection(status, detail, retry);
+      if (!task && !attempt.retry) finish(id, uncertain ? 'unknown' : 'failed', {}, report, status);
       return failure(status, detail, Number.isFinite(retry) && retry > 0 ? retry : undefined);
     }
     function success() {
       if (!task && healthTarget) health.recordSuccess(healthTarget);
       if (!task && accountId) scheduler.recordSuccess(product, accountId);
     }
+    let timeout: NodeJS.Timeout | undefined;
     try {
       if (attempt.inserted) {
         // 沿用同一任务与幂等占用，只有前一次明确未受理且任务仍在提交中才允许切换。
@@ -818,12 +829,13 @@ export function executor(home: string, host: PluginHost, read: (id: string) => a
           ).changes;
         if (!changes) return (request && replay(a)) || { status: 409, body: { error: '任务已提交' } };
         attempt.inserted = true;
+        report?.(id, 'task.started');
       }
       if (ep.execution === 'plugin') {
         // 保持 status='submitting' 直到插件明确受理或返回结果，避免 stdio 插件拒单换号时 409 或遗留 running 僵尸任务。
         const nativeRes = await host.callPlugin(product, 'execute', {
           kind,
-          model: a.model || providerModel,
+          model: task ? providerModel : a.model || providerModel,
           runId: id,
           body: task ? undefined : { ...body, model: a.model || providerModel },
           accountId: ep.accountId,
@@ -840,7 +852,7 @@ export function executor(home: string, host: PluginHost, read: (id: string) => a
           const retry = parseRetryAfterMs(headers?.['retry-after'] ?? headers?.['Retry-After']) ??
             Number(nativeRes?.retryAfterMs ?? nativeRes?.body?.retryAfterMs ?? headers?.['retry-after-ms']);
           const retryAfterMs = rejected(status, nativeRes, retry);
-          const errorBody = nativeRes?.body || { error: '上游返回 HTTP ' + status };
+          const errorBody = redactDiagnostics(nativeRes?.body || { error: '上游返回 HTTP ' + status });
           return { status, body: retryAfterMs ? { ...errorBody, retryAfterMs } : errorBody };
         }
         if (Array.isArray(nativeRes?.chunks) && chunk) {
@@ -848,7 +860,7 @@ export function executor(home: string, host: PluginHost, read: (id: string) => a
           for (const part of nativeRes.chunks) {
             history.push(typeof part === 'string' ? Buffer.from(part, 'utf8') : Buffer.from(part));
           }
-          finish(id, 'succeeded', history.result());
+          finish(id, 'succeeded', history.result(), report);
           success();
           return { status };
         }
@@ -864,7 +876,7 @@ export function executor(home: string, host: PluginHost, read: (id: string) => a
         }
         const result: any = nativeRes?.body || {};
         if (!asynchronous && nativeRes?.state === 'failed') {
-          finish(id, 'failed', {});
+          finish(id, 'failed', {}, report);
           failure(502);
           return { status: 502, body: { error: '插件未返回可用结果' } };
         }
@@ -872,34 +884,17 @@ export function executor(home: string, host: PluginHost, read: (id: string) => a
           await complete(result);
           return { status, localId: id, body: publicResult(result) };
         }
-        const remote = nativeRes?.remote || prior?.remote || result.id || result.task_id;
-        const state = String(nativeRes?.state || result.status || 'succeeded').toLowerCase();
-        const normalized = state === 'unknown' ? 'unknown' : ['succeeded', 'completed', 'success'].includes(state)
-          ? 'succeeded'
-          : ['failed', 'error'].includes(state)
-            ? 'failed'
-            : ['cancelled', 'canceled'].includes(state)
-              ? 'cancelled'
-              : 'processing';
-        if (normalized === 'processing' && (typeof remote !== 'string' || !remote))
-          throw Error('未收到可查询的上游任务编号');
-        if (remote) db.prepare('UPDATE jobs SET remote=? WHERE id=?').run(String(remote), id);
-        if (normalized === 'processing' || status === 202)
-          rememberCheckpoint(id, product, accountId, providerModel, remote, ep.baseUrl, { status: normalized, kind, remote });
-        if (normalized === 'succeeded') await materialize(result, job, a.port);
-        const response = { ...result, id, status: normalized, ...(result.task_id ? { task_id: id } : {}) };
-        finish(id, normalized, response);
-        if (status >= 200 && status < 300) success();
-        const current: any = db.prepare('SELECT status,result FROM jobs WHERE id=?').get(id);
-        return {
-          status,
-          localId: id,
-          body: { ...publicResult(JSON.parse(current.result || '{}')), id, status: current.status },
-        };
+        return await completeTask(status, result, nativeRes);
       }
       const payload = task ? undefined : { ...body, model: a.model };
       const url = ep.baseUrl + '/' + path + (task ? '/' + encodeURIComponent(prior.remote) : '');
-      const upstream = await fetch(url, {
+      const controller = new AbortController();
+      function armTimeout(message: string) {
+        clearTimeout(timeout);
+        timeout = setTimeout(() => controller.abort(Error(message)), 120_000);
+      }
+      armTimeout('上游首包超时');
+      const response = await fetch(url, {
         method: task ? 'GET' : 'POST',
         redirect: 'error',
         headers: {
@@ -908,8 +903,17 @@ export function executor(home: string, host: PluginHost, read: (id: string) => a
           ...(request ? { 'Idempotency-Key': request } : {}),
         },
         body: JSON.stringify(payload),
-        signal: AbortSignal.timeout(120000),
+        signal: controller.signal,
       });
+      // 响应头到达后改为空闲计时，SSE、JSON 和音频均按实际到达的字节续期。
+      armTimeout('上游响应空闲超时');
+      const upstream = response.body ? new Response(response.body.pipeThrough(new TransformStream({
+        transform(bytes, stream) {
+          if (bytes.byteLength) armTimeout('上游响应空闲超时');
+          stream.enqueue(bytes);
+        },
+        flush() { clearTimeout(timeout); },
+      })), response) : response;
       const ct = upstream.headers.get('content-type') || 'application/json';
       const status = upstream.status;
       if (!upstream.ok) {
@@ -923,7 +927,7 @@ export function executor(home: string, host: PluginHost, read: (id: string) => a
       if (ct.includes('text/event-stream') && upstream.body && chunk) {
         const history = streamHistory(chunk);
         for await (const part of upstream.body as any) history.push(Buffer.from(part));
-        finish(id, 'succeeded', history.result());
+        finish(id, 'succeeded', history.result(), report);
         success();
         return { status };
       }
@@ -937,39 +941,23 @@ export function executor(home: string, host: PluginHost, read: (id: string) => a
         await complete(result);
         return { status, localId: id, body: publicResult(result) };
       }
-      const remote = prior?.remote || result.id || result.task_id;
-      const state = String(result.status || 'queued').toLowerCase();
-      const normalized = state === 'unknown' ? 'unknown' : ['succeeded', 'completed', 'success'].includes(state)
-        ? 'succeeded'
-        : ['failed', 'error'].includes(state)
-          ? 'failed'
-          : ['cancelled', 'canceled'].includes(state)
-            ? 'cancelled'
-            : 'processing';
-      if (typeof remote === 'string' && remote && remote !== '.' && remote !== '..')
-        db.prepare('UPDATE jobs SET remote=? WHERE id=?').run(remote, id);
-      else if (normalized === 'processing') throw Error('上游未返回有效任务编号');
-      if (normalized === 'processing' || status === 202)
-        rememberCheckpoint(id, product, accountId, providerModel, remote, ep.baseUrl, { status: normalized, kind, remote });
-      if (normalized === 'succeeded') await materialize(result, job, a.port);
-      const response = { ...result, id, status: normalized, ...(result.task_id ? { task_id: id } : {}) };
-      finish(id, normalized, response);
-      if (status >= 200 && status < 300) success();
-      const current: any = db.prepare('SELECT status,result FROM jobs WHERE id=?').get(id);
-      return {
-        status,
-        localId: id,
-        body: { ...publicResult(JSON.parse(current.result || '{}')), id, status: current.status },
-      };
+      return await completeTask(status, result);
     } catch (e) {
-      if (!task) finish(id, 'unknown', {});
+      if (!task) finish(id, 'unknown', {}, report);
       failure(502, e);
       throw e;
     } finally {
+      clearTimeout(timeout);
       if (lease) scheduler.releaseAccountLease(lease);
     }
   }
-  async function run(action: string, a: any = {}, chunk?: (data: Buffer) => void): Promise<any> {
+  function refreshRequest(id: string, port: number) {
+    const job = db.prepare(`SELECT id,owner,kind,product,model FROM jobs
+      WHERE id=? AND remote IS NOT NULL AND status IN ('queued','running','processing')`).get(id);
+    if (!job) throw Error('任务没有可查询的远端记录');
+    return { principal: job.owner, task: job.id, kind: job.kind, product: job.product, model: job.model, port };
+  }
+  async function run(action: string, a: any = {}, chunk?: (data: Buffer) => void, report?: TaskReporter): Promise<any> {
     switch (action) {
       case 'status':
         return host.statusAll();
@@ -978,11 +966,11 @@ export function executor(home: string, host: PluginHost, read: (id: string) => a
       case 'lookupRequest':
       case 'sealRequest':
       case 'cancelBoundTask':
-        return byKey(a, action);
+        return byKey(a, action, report);
       case 'replay':
         return replay(a);
       case 'execute':
-        return execute(a, chunk);
+        return execute(a, chunk, report);
       case 'issueKey': {
         const name = String(a.name || '').trim();
         if (!name || name.length > 64) throw Error('请输入客户端名称，最多 64 个字符');
@@ -1018,13 +1006,7 @@ export function executor(home: string, host: PluginHost, read: (id: string) => a
       case 'tasks':
         return history(a);
       case 'refreshTask': {
-        const job = db
-          .prepare(
-            "SELECT id,owner,kind FROM jobs WHERE id=? AND remote IS NOT NULL AND status IN ('queued','running','processing')",
-          )
-          .get(a.id);
-        if (!job) throw Error('任务没有可查询的远端记录');
-        const result = await execute({ principal: job.owner, task: job.id, kind: job.kind, port: a.port });
+        const result = await execute(refreshRequest(a.id, a.port), undefined, report);
         if (result.status >= 400) throw Error('暂未获取到上游状态，请稍后重试');
         return true;
       }
@@ -1052,13 +1034,14 @@ export function executor(home: string, host: PluginHost, read: (id: string) => a
           owner = action === 'cancel' ? null : a.principal;
         if (!db.prepare('SELECT 1 FROM jobs WHERE id=? AND (? IS NULL OR owner=?)').get(id, owner, owner))
           return missing;
-        const ok = !!db
-          .prepare(
-            "UPDATE jobs SET status='cancelled' WHERE id=? AND status IN ('queued','running','processing')",
-          )
-          .run(id).changes;
-        if (ok) clearTaskCheckpoint(db, id);
-        const job = db.prepare('SELECT product,origin FROM jobs WHERE id=?').get(id);
+        const job = transaction(() => {
+          const row = db.prepare(`UPDATE jobs SET status='cancelled' WHERE id=? AND (? IS NULL OR owner=?)
+            AND status IN ('queued','running','processing') RETURNING product,origin`).get(id, owner, owner);
+          if (row) clearTaskCheckpoint(db, id);
+          return row;
+        });
+        const ok = !!job;
+        if (ok) report?.(id, 'task.failed');
         const cancel_scope = ok ? await notifyCancel(job, id) : 'local';
         if (action === 'cancel') {
           if (!ok) throw Error('任务无法取消');
@@ -1108,6 +1091,7 @@ export function executor(home: string, host: PluginHost, read: (id: string) => a
   }
   return Object.assign(run, {
     scheduler,
+    refreshRequest,
     close: () => db.close(),
     listActiveCheckpoints: (product: string) => listActiveCheckpointsFromHome(product, home),
   });
