@@ -312,3 +312,34 @@ test('429 usage_pool_exhausted 自动切换至下一个账号，且仅冷却该�
   assert.equal(health.remainingMs({ modelId: 'demo/chat-1', accountId: 'a' }), 0, '账号 a 在其他模型 chat-1 上不应被冷却');
   assert.equal(health.scheduler.snapshot('demo', 'a').state, 'active', '账号 a 全局状态仍为 active');
 });
+
+test('插件显式声明 429 retryable:true 时，即使文案含「余额不足/风控」宿主也必须按协议切号', async t => {
+  const { execute, calls, health } = fixture(t, (args, n) =>
+    n === 1
+      ? {
+          status: 429,
+          retryable: true,
+          cooldownScope: 'account',
+          retryAfterMs: 300_000,
+          body: { code: 'AUTODL_LOW_BALANCE', retryable: true, error: 'AutoDL 余额不足且触发风控，请充值后重试。' },
+        }
+      : { status: 200, state: 'succeeded', body: { images: ['https://example.com/ok.png'] } },
+  );
+  const res = await execute({ accountId: 'a', accountIds: ['a', 'b'] });
+  assert.equal(res.status, 200);
+  assert.deepEqual(calls.map((c) => c.accountId), ['a', 'b']);
+  assert.equal(health.scheduler.snapshot('demo', 'a').state, 'cooldown');
+});
+
+test('异步轮询未传 model 时自动从历史任务恢复纯模型 ID 传给插件', async t => {
+  const { execute, calls } = fixture(t, (args, n) =>
+    n === 1
+      ? { status: 202, remote: 'remote-job-1', state: 'processing' }
+      : { status: 200, state: 'succeeded', body: { videos: ['https://example.com/v.mp4'] } },
+  );
+  const submitted = await execute({ kind: 'video', model: 'm', body: { model: 'demo/m', prompt: 'hi' } });
+  assert.equal(submitted.status, 202);
+  const polled = await execute({ kind: 'video', task: submitted.body.id, requestId: undefined, model: undefined, body: {} });
+  assert.equal(polled.status, 200);
+  assert.equal(calls[1].model, 'm');
+});

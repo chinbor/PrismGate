@@ -569,6 +569,7 @@ export type FailoverCooldownScope = 'model' | 'account';
 export interface FailoverErrorOptions {
   status?: 429 | 403;
   scope?: FailoverCooldownScope;
+  cooldownScope?: FailoverCooldownScope;
   retryAfterMs?: number;
   code?: string;
   error?: string;
@@ -592,5 +593,5 @@ export function createMockWebFetch(routes?: MockWebFetchRoutes): MockWebFetchFn;
 export function createMockPluginContext(options?: MockPluginContextOptions): MockPluginContext;
 export function assertFailoverContract(
   response: any,
-  expected?: { status?: 429 | 403; scope?: FailoverCooldownScope },
+  expected?: { status?: 429 | 403; scope?: FailoverCooldownScope; cooldownScope?: FailoverCooldownScope },
 ): any;

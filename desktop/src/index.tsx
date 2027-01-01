@@ -1906,7 +1906,6 @@ function App() {
             dailySeries={overviewStats?.daily_series}
             accountQuotas={overviewQuotas}
             quotasLoading={overviewQuotasLoading}
-            onOpenPlugin={(pluginId) => setPage(1, pluginId, true)}
             onOpenTasks={workbench.isPageEnabled('tasks') ? () => setPage(3) : undefined}
             onOpenPlayground={workbench.isPageEnabled('playground') ? () => setPage(7) : undefined}
             onOpenDiagnostics={() => {

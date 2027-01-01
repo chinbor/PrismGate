@@ -180,6 +180,21 @@ export function webProvider(spec) {
     return query(JSON.stringify(['identity', profileId, version, reveal]), () =>
       fetchIdentity(ctx, profileId, refresh, reveal));
   }
+  function safeDisplayIdentity(raw, reveal) {
+    if (typeof raw !== 'string') return null;
+    const text = raw.trim();
+    if (!text) return null;
+    const masked = maskedEmail(text);
+    if (masked) return reveal ? text : masked;
+    if (reveal) return null;
+    // 允许插件返回通用脱敏/非邮箱展示名（不含 @、控制符、HTML 标签或长疑似密钥串）
+    if (text.length <= 40 && !/[@<>\\\r\n\t]/.test(text) && !/[A-Za-z0-9_-]{24,}/.test(text) &&
+        /^[\p{L}\p{N} .·•_-]{1,40}$/u.test(text)) {
+      return text;
+    }
+    return null;
+  }
+
   async function fetchIdentity(ctx, profileId, refresh, reveal) {
     if (!profileId) return null;
     const previous = identities.get(profileId);
@@ -191,7 +206,7 @@ export function webProvider(spec) {
         .then(() => spec.externalIdentity.call(spec, ctx, { profileId, account, refresh, reveal }))
         .catch(() => undefined);
       if (extResult !== undefined) {
-        const formatted = reveal ? (maskedEmail(extResult) ? extResult : null) : maskedEmail(extResult);
+        const formatted = safeDisplayIdentity(extResult, reveal);
         if (!reveal && formatted) {
           identities.set(profileId, { value: Promise.resolve(formatted), until: Date.now() + CACHE_TTL_MS });
         }
@@ -207,9 +222,7 @@ export function webProvider(spec) {
       Promise.resolve().then(() => ctx.webEval(profileId, webUrl, script, { passive: true })),
       new Promise(resolve => { timer = setTimeout(resolve, 10000); }),
     ]).then(result => {
-      if (spec.pageIdentity && typeof result === 'string' && !reveal &&
-          (/^[\p{L}\p{N} ._-]{1,2}•••[\p{L}\p{N} ._-]{0,2}$/u.test(result) ||
-           /^助手 · [\p{L}\p{N} ._-]{1,24}$/u.test(result))) return result;
+      if (spec.pageIdentity) return safeDisplayIdentity(result, reveal);
       return reveal ? (maskedEmail(result) ? result : null) : typeof result === 'string' && /^[a-z0-9._%+-]{1,2}•••[a-z0-9._%+-]{0,2}@[a-z0-9.-]+\.[a-z]{2,}$/i.test(result)
       ? result : null;
     }).catch(() => null).finally(() => clearTimeout(timer));
@@ -228,6 +241,18 @@ export function webProvider(spec) {
   const saveRaw = (ctx, items) => {
     const preserved = (ctx.store.read(storeKey) || []).filter(a => retired(ctx, a));
     ctx.store.save(storeKey, [...items, ...preserved]);
+  };
+  // 仅按账号 ID 与 revision 原地合并更新单条记录，防止多通道/并发回写时覆盖无关账号。
+  const patchAccountRaw = (ctx, accountId, expectedVersion, patchFn) => {
+    const all = ctx.store.read(storeKey) || [];
+    let matched = false;
+    const next = all.map((a) => {
+      if (a.id !== accountId || retired(ctx, a) || !usable(a) || revision(a) !== expectedVersion) return a;
+      matched = true;
+      return patchFn({ ...a });
+    });
+    if (matched) ctx.store.save(storeKey, next);
+    return matched;
   };
   // 仅在插件与执行器之间传递版本，旧账号在首次同步前也要能检测会话变更。
   const revision = a => a.sessionRevision || a.revision || createHash('sha256')
@@ -587,13 +612,13 @@ export function webProvider(spec) {
         } catch {}
         // 探测期间可能发生重新登录、删除、停用，不能把旧快照覆盖回账号池；探测异常也不缓存失败结果。
         if (!discoveredOk) return [];
-        const latest = listRaw(ctx);
-        const current = latest.find(a => a.id === acc.id);
-        if (!current || !usable(current) || revision(current) !== version) return [];
-        current.cachedModels = rows;
-        current.modelsUpdatedAt = now;
-        current.discoveryRevision = version;
-        saveRaw(ctx, latest);
+        const updated = patchAccountRaw(ctx, acc.id, version, (current) => ({
+          ...current,
+          cachedModels: rows,
+          modelsUpdatedAt: now,
+          discoveryRevision: version,
+        }));
+        if (!updated) return [];
         return rows.map(m => ({ ...m, source: m.source || 'live' }));
       })));
       const latest = listRaw(ctx);

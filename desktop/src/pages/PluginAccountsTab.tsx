@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { Badge, Button, Empty, Icon, Panel, Row, Select, Spinner, Tag } from '../components.js';
+import { formatCompactNumber } from '../format.js';
 
 async function callGate(action: string, args: any = {}) {
   const r = await (window as any).gate.call(action, args);
@@ -105,7 +106,7 @@ function accountTierMeta(raw?: unknown): { label: string; className: string } | 
 }
 
 export function AccountBenefits({ info, omitTier = false }: { info: any; omitTier?: boolean }) {
-  const amount = (n: number) => n.toLocaleString(undefined, { maximumFractionDigits: 6 });
+  const amount = (n: number) => formatCompactNumber(n) ?? String(n);
   const facts = [
     !omitTier && info.tier && '订阅 ' + info.tier,
     info.computeUnits != null && '剩余 ' + amount(info.computeUnits) + ' 计算单元',
@@ -114,7 +115,9 @@ export function AccountBenefits({ info, omitTier = false }: { info: any; omitTie
     info.tokens != null && '剩余 ' + amount(info.tokens) + ' tokens',
     info.expiresAt && '到期 ' + new Date(info.expiresAt).toLocaleDateString(),
     info.refreshAt && '额度刷新 ' + new Date(info.refreshAt).toLocaleDateString(),
-    ...(info.quotas || []).map((q: any) => q.label + ' 剩余 ' + q.remaining + '/' + q.total),
+    ...(info.quotas || []).map((q: any) =>
+      q.label + ' 剩余 ' + amount(Number(q.remaining)) + '/' + amount(Number(q.total)),
+    ),
     info.modelCount && '可见模型 ' + info.modelCount + ' 个',
   ].filter(Boolean);
   const resources = [
