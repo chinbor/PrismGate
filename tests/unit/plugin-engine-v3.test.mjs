@@ -197,7 +197,13 @@ test('1. SAST 静态安全扫描：高危拦截、中危告警与正常/官方�
     { 'index.mjs': '// do not call eval("x")\n/* new Function("y") */\nexport default () => ({ ok: true });' },
     {},
   );
-  assert.equal(commentOnly.level, 'pass');
+  assert.equal(commentOnly.level, 'warn');
+  assert.ok(commentOnly.findings.some((f) => f.code === 'UNDECLARED_PERMISSIONS'));
+  const declaredSafe = scanPluginSecurity(
+    { 'index.mjs': '// do not call eval("x")\n/* new Function("y") */\nexport default () => ({ ok: true });' },
+    { permissions: { filesystem: 'plugin-data' } },
+  );
+  assert.equal(declaredSafe.level, 'pass');
 
   // 中危：未声明外连域名 / 敏感环境变量 / filesystem: none 导入 fs / 超长编码载荷
   const netWarn = scanPluginSecurity(
@@ -230,12 +236,14 @@ test('1. SAST 静态安全扫描：高危拦截、中危告警与正常/官方�
 
   // 扫描临时官方协议包必须 pass
   const museInspected = inspect(resolve(fixtureRoot, 'muse'));
-  assert.equal(museInspected.security.level, 'pass');
-  assert.deepEqual(museInspected.security.findings, []);
+  assert.equal(museInspected.security.level, 'warn');
+  assert.ok(museInspected.security.findings.some((f) => f.code === 'UNDECLARED_PERMISSIONS'));
+  assert.ok(!museInspected.security.findings.some((f) => f.severity === 'high'));
 
   const colabInspected = inspect(resolve(fixtureRoot, 'colab'));
-  assert.equal(colabInspected.security.level, 'pass');
-  assert.deepEqual(colabInspected.security.findings, []);
+  assert.equal(colabInspected.security.level, 'warn');
+  assert.ok(colabInspected.security.findings.some((f) => f.code === 'UNDECLARED_PERMISSIONS'));
+  assert.ok(!colabInspected.security.findings.some((f) => f.severity === 'high'));
 });
 
 test('2. minHostVersion 协议兼容校验与网关安装拦截（含高危 SAST 拦截）', { timeout: 25000 }, async (t) => {

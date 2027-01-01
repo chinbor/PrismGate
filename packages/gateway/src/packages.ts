@@ -146,20 +146,9 @@ export const ids = discoverBuiltinIds();
 
 function validateRuntime(runtime: any) {
   check(runtime && typeof runtime === 'object' && runtime.type === 'openai-http', '不支持的插件运行时类型');
-  check(typeof runtime.baseUrl === 'string' && runtime.baseUrl.length <= 300, '运行时地址无效');
-  let parsed: URL;
-  try {
-    parsed = new URL(runtime.baseUrl);
-  } catch {
-    throw Error('运行时地址格式错误');
-  }
-  check(
-    ['http:', 'https:'].includes(parsed.protocol) && !parsed.username && !parsed.password,
-    '运行时地址不允许包含凭据',
-  );
   return {
     type: 'openai-http' as const,
-    baseUrl: parsed.origin + parsed.pathname.replace(/\/+$/, ''),
+    baseUrl: sdkValidation.validateHttpRuntimeUrl(runtime.baseUrl),
   };
 }
 
@@ -189,20 +178,7 @@ export function parsePluginPackage(p: any, builtin = false) {
   if (!builtin && pluginKind !== 'provider') {
     const codePlugin = pluginKind === 'middleware' || (pluginKind === 'panel' && m.entry !== undefined);
     const allowedExtensionKeys = new Set([
-      'id',
-      'version',
-      'minHostVersion',
-      'protocolVersion',
-      'name',
-      'pluginKind',
-      'configSchema',
-      'family',
-      'summary',
-      'notices',
-      'riskNote',
-      'usage',
-      'permissions',
-      'prerequisites',
+      ...sdkValidation.COMMON_MANIFEST_FIELDS,
       pluginKind,
       ...(codePlugin ? ['entry'] : []),
     ]);
@@ -219,8 +195,10 @@ export function parsePluginPackage(p: any, builtin = false) {
     const minHostVersion = sdkValidation.validateMinHostVersion(m.minHostVersion);
     const permissions = validatePermissions(m.permissions);
     const prerequisites = validatePrerequisites(m.prerequisites);
+    const declarative = sdkValidation.validateDeclarativeManifestFields(m);
     const common = {
       ...m,
+      ...declarative,
       pluginKind,
       ...(minHostVersion ? { minHostVersion } : {}),
       ...(permissions ? { permissions } : {}),
@@ -717,34 +695,10 @@ const SAFE_REPO_FULLNAME_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 
 async function fetchStaticMarketEntries() {
   const override = process.env.PRISMGATE_MARKET_URL;
-  if (override) {
-    const url = new URL(override);
-    check(url.protocol === 'https:' && !url.username && !url.password, '注册表须使用无凭据 HTTPS 地址');
-    return marketEntries(await json(url.href, { noCache: true }));
-  }
-  try {
-    return marketEntries(
-      await json('https://raw.githubusercontent.com/prismgate-dev/PrismGate/main/config/plugin-market.json', {
-        noCache: true,
-      }),
-    );
-  } catch {
-    return marketEntries(
-      await json('https://cdn.jsdelivr.net/gh/prismgate-dev/PrismGate@main/config/plugin-market.json', {
-        noCache: true,
-      }),
-    );
-  }
-}
-
-function readLocalOfficialMarketEntries() {
-  const localPath = path.resolve(root, '../config/plugin-market.json');
-  if (!fs.existsSync(localPath)) return [];
-  try {
-    return marketEntries(JSON.parse(fs.readFileSync(localPath, 'utf8'))).filter((x) => x.tier === 'official');
-  } catch {
-    return [];
-  }
+  if (!override) throw Error('未配置可用的静态市场地址');
+  const url = new URL(override);
+  check(url.protocol === 'https:' && !url.username && !url.password, '注册表须使用无凭据 HTTPS 地址');
+  return marketEntries(await json(url.href, { noCache: true }));
 }
 
 async function discoverOfficialFromGitHub() {
@@ -995,6 +949,16 @@ export function recordUninstalledPlugin(db: DatabaseSync, id: unknown) {
   );
 }
 
+export function clearUninstalledPlugin(db: DatabaseSync, id: unknown) {
+  const pluginId = normalizePluginId(id);
+  if (!pluginId) return;
+  const next = readUninstalledPlugins(db).filter((item) => item !== pluginId);
+  db.prepare('INSERT OR REPLACE INTO config(id,value) VALUES(?,?)').run(
+    UNINSTALLED_PLUGINS_KEY,
+    JSON.stringify(next),
+  );
+}
+
 export async function migrateLegacyOfficialPlugins({
   home, db, pluginHost, serialize = (install) => install(),
 }: MigrationOptions) {
@@ -1078,13 +1042,15 @@ export async function discover(kind: string) {
     } catch {
       // GitHub API 不可达或限流时自动回退静态官方清单
     }
-    try {
-      const fallback = (await fetchStaticMarketEntries()).filter((x) => x.tier === 'official');
-      if (fallback.length > 0) return fallback;
-    } catch {
-      // 远端静态市场不可达时回退本地随包静态清单
+    if (process.env.PRISMGATE_MARKET_URL) {
+      try {
+        const fallback = (await fetchStaticMarketEntries()).filter((x) => x.tier === 'official');
+        if (fallback.length > 0) return fallback;
+      } catch {
+        // 自定义市场地址不可达时返回空列表，不再请求已删除的 plugin-market.json
+      }
     }
-    return readLocalOfficialMarketEntries();
+    return [];
   }
   if (kind === 'topic') {
     if (!process.env.PRISMGATE_MARKET_URL) {
@@ -1174,11 +1140,14 @@ export async function discover(kind: string) {
     return entries.filter((item): item is NonNullable<typeof item> => item !== null);
   }
   check(kind === 'community');
-  try {
-    return await fetchStaticMarketEntries();
-  } catch {
-    return discover('official');
+  if (process.env.PRISMGATE_MARKET_URL) {
+    try {
+      return await fetchStaticMarketEntries();
+    } catch {
+      return discover('topic');
+    }
   }
+  return discover('topic');
 }
 async function bundled(input: any, load: (name: string) => Promise<string | undefined>) {
   const parsed = parsePluginPackage(input);

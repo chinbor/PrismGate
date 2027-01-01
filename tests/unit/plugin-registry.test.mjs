@@ -288,7 +288,7 @@ test('service RPC 端到端：安装官方热覆盖 → 校验 SHA-256 与 catal
       proc.kill();
       await exit;
     }
-    rmSync(home, { recursive: true, force: true, maxRetries: 4 });
+    rmSync(home, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
   });
 
   proc = spawn(process.execPath, [join(desktopDir, 'dist/service.cjs')], {
@@ -552,7 +552,7 @@ test('service RPC：社区同 ID 异源防劫持拦截，同源升级回滚保�
   t.after(async () => {
     if (proc.exitCode === null && !proc.signalCode) proc.kill();
     await exited;
-    rmSync(home, { recursive: true, force: true, maxRetries: 4 });
+    rmSync(home, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
   });
 
   let runtime;
@@ -709,7 +709,7 @@ test('service 启动自动清理已晋升内置插件的旧社区 plugins 表记
   t.after(async () => {
     if (proc.exitCode === null && !proc.signalCode) proc.kill();
     await exited;
-    rmSync(home, { recursive: true, force: true, maxRetries: 4 });
+    rmSync(home, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
   });
 
   let runtime;
@@ -818,7 +818,7 @@ test('官方插件多版本升级与「回滚到指定版本」全链路：v1.0.
   t.after(async () => {
     if (proc.exitCode === null && !proc.signalCode) proc.kill();
     await exited;
-    rmSync(home, { recursive: true, force: true, maxRetries: 4 });
+    rmSync(home, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
   });
 
   let runtime;
@@ -920,7 +920,7 @@ test('社区插件多版本升级、按 snapshotId 回滚指定版本、卸载�
   t.after(async () => {
     if (proc.exitCode === null && !proc.signalCode) proc.kill();
     await exited;
-    rmSync(home, { recursive: true, force: true, maxRetries: 4 });
+    rmSync(home, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
   });
 
   let runtime;
