@@ -2,7 +2,15 @@
 import { mkdirSync, writeFileSync, copyFileSync, watch } from 'node:fs';
 import { resolve, join } from 'node:path';
 import { parseArgs } from 'node:util';
-import { inspect, validate, validateCodePlugin, validatePanelPlugin, validateThemePlugin } from './check.mjs';
+import {
+  inspect,
+  validate,
+  validateCodePlugin,
+  validatePanelPlugin,
+  validateThemePlugin,
+  validateMiddlewarePlugin,
+  evaluateCheckResult,
+} from './check.mjs';
 import { serve } from './host.mjs';
 
 const {
@@ -13,6 +21,7 @@ const {
   options: {
     watch: { type: 'boolean' },
     strict: { type: 'boolean' },
+    security: { type: 'boolean' },
     ...Object.fromEntries(
       ['baseUrl', 'dir', 'name', 'family', 'port', 'template'].map((key) => [key, { type: 'string' }]),
     ),
@@ -25,40 +34,72 @@ const defaultIconSvg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 
 </svg>
 `;
 
+const TEMPLATES = ['http', 'web', 'theme', 'panel', 'panel-dynamic', 'dynamic-panel', 'middleware'];
+
+function copySdkCheckFiles(dir) {
+  copyFileSync(new URL('./check.mjs', import.meta.url), join(dir, 'check.mjs'));
+  copyFileSync(new URL('./validation.mjs', import.meta.url), join(dir, 'validation.mjs'));
+}
+
+function printSecurity(report, { security, strict }) {
+  if (!report) return;
+  if (report.level === 'block') {
+    console.error('静态安全扫描未通过（高危拦截）：');
+    for (const f of report.findings) {
+      console.error(`  [${f.severity.toUpperCase()}] ${f.code} (${f.file}): ${f.message}`);
+    }
+    return;
+  }
+  if (report.level === 'warn') {
+    console.warn('静态安全扫描存在警告：');
+    for (const f of report.findings) {
+      console.warn(`  [${f.severity.toUpperCase()}] ${f.code} (${f.file}): ${f.message}`);
+    }
+    return;
+  }
+  if (security || strict) console.log('静态安全扫描通过（pass）');
+}
+
 if (command === 'new') {
   const [id] = args;
   if (!id || !/^[a-z][a-z0-9-]{1,62}$/.test(id)) throw Error('请提供有效插件 ID（小写字母开头，含数字或连字符）');
-  const template = values.template || 'http';
-  if (!['http', 'web', 'theme', 'panel'].includes(template)) {
-    throw Error('模板仅支持 http、web、theme 或 panel');
+  const rawTemplate = values.template || 'http';
+  if (!TEMPLATES.includes(rawTemplate)) {
+    throw Error('模板仅支持 http、web、theme、panel、panel-dynamic 或 middleware');
   }
+  const template = rawTemplate === 'dynamic-panel' ? 'panel-dynamic' : rawTemplate;
   const dir = resolve(values.dir || id);
   const name = values.name || id;
   const family = values.family || name;
   const isWeb = template === 'web';
   const isTheme = template === 'theme';
   const isPanel = template === 'panel';
+  const isDynamicPanel = template === 'panel-dynamic';
+  const isMiddleware = template === 'middleware';
+  const isCode = isWeb || isDynamicPanel || isMiddleware;
 
   const pkg = {
     name: 'prismgate-plugin-' + id,
     version: '1.0.0',
     license: 'MIT',
     type: 'module',
-    ...(isWeb ? { main: './index.mjs' } : {}),
+    ...(isCode ? { main: './index.mjs' } : {}),
     files: isWeb
       ? ['prism-plugin.json', 'README.md', 'icon.svg', 'index.mjs']
-      : isTheme || isPanel
-        ? ['prism-plugin.json', 'README.md', 'CHANGELOG.md', 'icon.svg']
-        : ['prism-plugin.json', 'README.md', 'icon.svg'],
+      : isDynamicPanel || isMiddleware
+        ? ['prism-plugin.json', 'README.md', 'icon.svg', 'index.mjs']
+        : isTheme || isPanel
+          ? ['prism-plugin.json', 'README.md', 'CHANGELOG.md', 'icon.svg']
+          : ['prism-plugin.json', 'README.md', 'icon.svg'],
     keywords: ['prismgate-plugin'],
-    prismGate: isWeb
+    prismGate: isCode
       ? { manifest: './prism-plugin.json', entry: './index.mjs' }
       : { manifest: './prism-plugin.json' },
     scripts: {
       dev: 'node check.mjs --watch',
-      test: 'node check.mjs',
+      test: 'node check.mjs --security && node --test plugin.test.mjs',
       prepack: 'node check.mjs',
-      prepublishOnly: 'node check.mjs --strict',
+      prepublishOnly: 'node check.mjs --strict --security',
     },
   };
   let manifest;
@@ -96,9 +137,9 @@ if (command === 'new') {
         name,
         mode: 'dark',
         tokens: {
-          '--prism-bg': '#0f1117',
-          '--prism-surface': '#171a24',
-          '--prism-surface-elevated': '#1f2433',
+          '--prism-bg-base': '#0f1117',
+          '--prism-bg-surface': '#171a24',
+          '--prism-bg-raised': '#1f2433',
           '--prism-text': '#e6eaf2',
           '--prism-text-muted': '#9aa4ba',
           '--prism-accent': '#5374f7',
@@ -149,6 +190,47 @@ if (command === 'new') {
       },
     };
     validatePanelPlugin(pkg, manifest);
+  } else if (isDynamicPanel) {
+    manifest = {
+      id,
+      name,
+      family,
+      version: '1.0.0',
+      protocolVersion: 1,
+      pluginKind: 'panel',
+      entry: 'index.mjs',
+      summary: `${name} 动态工作台面板插件（panelQuery / panelAction）。`,
+      permissions: { filesystem: 'plugin-data', browser: false },
+      panel: {
+        label: name,
+        group: 'extensions',
+        order: 100,
+        refreshable: true,
+        schema: {
+          title: name,
+          subtitle: `${name} 动态面板`,
+          blocks: [{ type: 'notice', tone: 'info', text: '打开面板后由 panelQuery 刷新实时内容。' }],
+        },
+      },
+      contributes: {
+        commands: [{ id: 'refresh', title: '刷新面板', actionId: 'refresh', panelId: id }],
+      },
+    };
+    validatePanelPlugin(pkg, manifest);
+  } else if (isMiddleware) {
+    manifest = {
+      id,
+      name,
+      family,
+      version: '1.0.0',
+      protocolVersion: 1,
+      pluginKind: 'middleware',
+      entry: 'index.mjs',
+      summary: `${name} 请求中间件插件（pre-route / pre-generate / post-generate / on-task-error）。`,
+      permissions: { filesystem: 'plugin-data', browser: false },
+      middleware: { hooks: ['pre-route', 'on-task-error'], order: 100, timeoutMs: 1500 },
+    };
+    validateMiddlewarePlugin(pkg, manifest);
   } else {
     manifest = {
       id,
@@ -176,9 +258,11 @@ if (command === 'new') {
     join(dir, 'README.md'),
     isTheme
       ? `# ${name}\n\n${manifest.summary}\n\n## 使用方式\n\n1. 在 PrismGate 桌面端「产品插件 → 安装插件 → 本地文件夹」导入本目录。\n2. 前往「设置 → 外观主题」即可切换到 **${name}**。\n`
-      : isPanel
+      : isPanel || isDynamicPanel
         ? `# ${name}\n\n${manifest.summary}\n\n## 使用方式\n\n1. 在 PrismGate 桌面端「产品插件 → 安装插件 → 本地文件夹」导入本目录。\n2. 启用后左侧导航栏将自动出现 **${name}** 扩展面板。\n`
-        : `# ${name}\n\n${manifest.summary}\n\n## 快速开始\n\n1. 在 PrismGate 桌面端打开「产品插件 → 安装插件 → 本地文件夹」导入本目录。\n2. 配置账号后即可在「模型能力」页试运行或通过本地 \`/v1\` 接口调用。\n`,
+        : isMiddleware
+          ? `# ${name}\n\n${manifest.summary}\n\n## 使用方式\n\n1. 在 PrismGate 桌面端「产品插件 → 安装插件 → 本地文件夹」导入本目录。\n2. 启用后中间件会按声明的 hooks 参与请求处理。\n`
+          : `# ${name}\n\n${manifest.summary}\n\n## 快速开始\n\n1. 在 PrismGate 桌面端打开「产品插件 → 安装插件 → 本地文件夹」导入本目录。\n2. 配置账号后即可在「模型能力」页试运行或通过本地 \`/v1\` 接口调用。\n`,
     { flag: 'wx', encoding: 'utf8' },
   );
   if (isTheme || isPanel) {
@@ -191,88 +275,189 @@ if (command === 'new') {
   if (isWeb) {
     writeFileSync(
       join(dir, 'index.mjs'),
-      `import { webProvider } from '@prismgate/plugin-sdk';
-
-export default function createPlugin() {
-  return webProvider({
-    id: ${JSON.stringify(id)},
-    webUrl: 'https://example.com/',
-    requiredCookies: ['session_id'],
-    async discoverModels(ctx, account) {
-      if (ctx?.webFetch && account?.profileId) {
-        const res = await ctx.webFetch(account.profileId, 'https://example.com/api/models');
-        if (res.ok) {
-          const data = res.json();
-          if (Array.isArray(data?.models)) return data.models;
-        }
+      `export default ({ webProvider }) => webProvider({
+  id: ${JSON.stringify(id)},
+  webUrl: 'https://example.com/',
+  requiredCookies: ['session_id'],
+  async discoverModels(ctx, account) {
+    if (ctx?.webFetch && account?.profileId) {
+      const res = await ctx.webFetch(account.profileId, 'https://example.com/api/models');
+      if (res.ok) {
+        const data = res.json();
+        if (Array.isArray(data?.models)) return data.models;
       }
-      return [{ id: 'demo-model', title: 'Demo Model', category: 'text' }];
-    },
-    async execute(ctx, req) {
-      const prompt =
-        req?.body?.messages?.at(-1)?.content ||
-        req?.body?.prompt ||
-        req?.prompt ||
-        '';
-      if (ctx?.webFetch && req?.account?.profileId) {
-        const res = await ctx.webFetch(req.account.profileId, 'https://example.com/api/chat', {
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ model: req.model, prompt }),
-        });
-        if (res.ok) return { status: res.status, body: res.json() };
-      }
-      return {
-        status: 200,
-        body: { choices: [{ message: { role: 'assistant', content: 'Echo: ' + prompt } }] },
-      };
-    },
-  });
-}
-`,
-      { flag: 'wx', encoding: 'utf8' },
-    );
-    writeFileSync(
-      join(dir, 'index.test.mjs'),
-      `import test from 'node:test';
-import assert from 'node:assert/strict';
-import { createMockPluginContext, createMockWebFetch } from '@prismgate/plugin-sdk/testing';
-import createPlugin from './index.mjs';
-
-test(${JSON.stringify(id + ' 离线单测：models 与 execute')}, async () => {
-  const webFetch = createMockWebFetch({
-    'https://example.com/api/models': {
+    }
+    return [{ id: 'demo-model', title: 'Demo Model', category: 'text' }];
+  },
+  async execute(ctx, req) {
+    const prompt =
+      req?.body?.messages?.at(-1)?.content ||
+      req?.body?.prompt ||
+      req?.prompt ||
+      '';
+    if (ctx?.webFetch && req?.account?.profileId) {
+      const res = await ctx.webFetch(req.account.profileId, 'https://example.com/api/chat', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ model: req.model, prompt }),
+      });
+      if (res.ok) return { status: res.status, body: res.json() };
+    }
+    return {
       status: 200,
-      json: { models: [{ id: 'demo-model', title: 'Demo Model', category: 'text' }] },
-    },
-    'https://example.com/api/chat': {
-      status: 200,
-      json: { choices: [{ message: { role: 'assistant', content: 'Hello from mock' } }] },
-    },
-  });
-  const ctx = createMockPluginContext({
-    id: ${JSON.stringify(id)},
-    accounts: [{ id: 'acc-1', profileId: 'prof-1', label: 'Offline Tester' }],
-    webFetch,
-  });
-  const plugin = createPlugin();
-
-  const models = await plugin.models(ctx);
-  assert.equal(models.length, 1);
-  assert.equal(models[0].id, 'demo-model');
-
-  const res = await plugin.execute(ctx, {
-    model: 'demo-model',
-    accountId: 'acc-1',
-    body: { messages: [{ role: 'user', content: 'hi' }] },
-  });
-  assert.equal(res.status, 200);
-  assert.equal(res.body.choices[0].message.content, 'Hello from mock');
-  assert.equal(webFetch.calls.length, 2);
+      body: { choices: [{ message: { role: 'assistant', content: 'Echo: ' + prompt } }] },
+    };
+  },
 });
 `,
       { flag: 'wx', encoding: 'utf8' },
     );
+  }
+  if (isDynamicPanel) {
+    writeFileSync(
+      join(dir, 'index.mjs'),
+      `export function panelQuery() {
+  return {
+    title: ${JSON.stringify(name)},
+    blocks: [
+      { type: 'notice', tone: 'info', text: '动态面板已就绪。' },
+      { type: 'stats', items: [{ label: '状态', value: '就绪' }] },
+    ],
+  };
+}
+
+export function panelAction(ctx, { actionId }) {
+  ctx?.store?.save?.('lastAction', actionId);
+  return { ok: true, actionId };
+}
+`,
+      { flag: 'wx', encoding: 'utf8' },
+    );
+  }
+  if (isMiddleware) {
+    writeFileSync(
+      join(dir, 'index.mjs'),
+      `export function middleware(ctx, hook, payload) {
+  ctx?.store?.save?.('lastHook', hook);
+  return payload;
+}
+`,
+      { flag: 'wx', encoding: 'utf8' },
+    );
+  }
+
+  const testSource = isWeb
+    ? `import test from 'node:test';
+import assert from 'node:assert/strict';
+import { dirname } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import createPlugin from './index.mjs';
+import { inspect } from './check.mjs';
+
+const pluginDir = dirname(fileURLToPath(import.meta.url));
+
+function instantiate(entry) {
+  if (typeof entry !== 'function') return entry;
+  return entry({
+    webProvider(spec) {
+      return {
+        id: spec.id,
+        async models(ctx) {
+          const account = { profileId: 'prof-1' };
+          return spec.discoverModels ? spec.discoverModels(ctx, account) : [];
+        },
+        async execute(ctx, req) {
+          return spec.execute(ctx, { ...req, account: { profileId: 'prof-1' } });
+        },
+      };
+    },
+    failoverError(options = {}) {
+      return { status: 429, retryable: true, ...options };
+    },
+  });
+}
+
+test(${JSON.stringify(id + ' 离线单测：清单、models 与 execute')}, async () => {
+  const inspected = inspect(pluginDir);
+  assert.equal(inspected.id, ${JSON.stringify(id)});
+  const calls = [];
+  const ctx = {
+    webFetch: async (profileId, url) => {
+      calls.push([profileId, url]);
+      if (String(url).includes('/api/models')) {
+        return { ok: true, status: 200, json: () => ({ models: [{ id: 'demo-model', title: 'Demo Model', category: 'text' }] }) };
+      }
+      return { ok: true, status: 200, json: () => ({ choices: [{ message: { role: 'assistant', content: 'Hello from mock' } }] }) };
+    },
+  };
+  const plugin = instantiate(createPlugin);
+  const models = await plugin.models(ctx);
+  assert.equal(models[0].id, 'demo-model');
+  const res = await plugin.execute(ctx, { model: 'demo-model', body: { messages: [{ role: 'user', content: 'hi' }] } });
+  assert.equal(res.status, 200);
+  assert.equal(res.body.choices[0].message.content, 'Hello from mock');
+  assert.equal(calls.length, 2);
+});
+`
+    : isDynamicPanel
+      ? `import test from 'node:test';
+import assert from 'node:assert/strict';
+import { dirname } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { inspect } from './check.mjs';
+import { panelQuery, panelAction } from './index.mjs';
+
+const pluginDir = dirname(fileURLToPath(import.meta.url));
+
+test(${JSON.stringify(id + ' 动态面板单测')}, async () => {
+  const inspected = inspect(pluginDir);
+  assert.equal(inspected.pluginKind, 'panel');
+  assert.equal(inspected.codePlugin, true);
+  const schema = await panelQuery();
+  assert.equal(schema.blocks[0].type, 'notice');
+  const store = new Map();
+  const result = await panelAction({ store: { save: (k, v) => store.set(k, v) } }, { actionId: 'refresh' });
+  assert.equal(result.ok, true);
+  assert.equal(store.get('lastAction'), 'refresh');
+});
+`
+      : isMiddleware
+        ? `import test from 'node:test';
+import assert from 'node:assert/strict';
+import { dirname } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { inspect } from './check.mjs';
+import { middleware } from './index.mjs';
+
+const pluginDir = dirname(fileURLToPath(import.meta.url));
+
+test(${JSON.stringify(id + ' 中间件单测')}, async () => {
+  const inspected = inspect(pluginDir);
+  assert.equal(inspected.pluginKind, 'middleware');
+  const store = new Map();
+  const payload = { request: { body: { marker: 1 } } };
+  const next = await middleware({ store: { save: (k, v) => store.set(k, v) } }, 'pre-route', payload);
+  assert.equal(next.request.body.marker, 1);
+  assert.equal(store.get('lastHook'), 'pre-route');
+});
+`
+        : `import test from 'node:test';
+import assert from 'node:assert/strict';
+import { dirname } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { inspect } from './check.mjs';
+
+const pluginDir = dirname(fileURLToPath(import.meta.url));
+
+test(${JSON.stringify(id + ' 清单校验')}, () => {
+  const inspected = inspect(pluginDir);
+  assert.equal(inspected.id, ${JSON.stringify(id)});
+});
+`;
+  writeFileSync(join(dir, 'plugin.test.mjs'), testSource, { flag: 'wx', encoding: 'utf8' });
+  if (isWeb) writeFileSync(join(dir, 'index.test.mjs'), testSource, { flag: 'wx', encoding: 'utf8' });
+
+  if (isWeb) {
     mkdirSync(join(dir, '.github', 'workflows'), { recursive: true });
     writeFileSync(
       join(dir, '.github', 'workflows', 'plugin-ci.yml'),
@@ -291,31 +476,33 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24
-      - name: Install dependencies
-        run: npm install --ignore-scripts
       - name: Validate manifest & security scan
         run: node check.mjs --strict --security
       - name: Run offline unit tests
-        run: node --test index.test.mjs
+        run: node --test plugin.test.mjs
 `,
       { flag: 'wx', encoding: 'utf8' },
     );
   }
-  copyFileSync(new URL('./check.mjs', import.meta.url), join(dir, 'check.mjs'));
+  copySdkCheckFiles(dir);
   console.log('已创建 ' + dir + '（模板：' + template + '），进入目录后运行 npm test 或在 PrismGate 中导入本地文件夹调试');
 } else if (command === 'check') {
   const targetDir = resolve(args[0] || process.cwd());
   const runOnce = () => {
     try {
       const m = inspect(targetDir, { marketStrict: Boolean(values.strict) });
+      evaluateCheckResult(m, { strict: Boolean(values.strict), security: Boolean(values.security) });
       const extra = m.bundleSha256
         ? ` [codePlugin · ${m.fileList.length} 文件 · sha256=${m.bundleSha256.slice(0, 12)}...]`
         : m.pluginKind === 'theme'
           ? ' [theme]'
           : m.pluginKind === 'panel'
-            ? ' [panel]'
-            : ' [openai-http]';
+            ? m.codePlugin ? ' [dynamic-panel]' : ' [panel]'
+            : m.pluginKind === 'middleware'
+              ? ' [middleware]'
+              : ' [openai-http]';
       console.log(`✔ ${m.id}@${m.version} 校验通过${extra}`);
+      printSecurity(m.security, { security: Boolean(values.security), strict: Boolean(values.strict) });
       process.exitCode = 0;
     } catch (e) {
       console.error('✖ 校验失败：' + (e instanceof SyntaxError ? '无效的 JSON' : e.message));
@@ -347,7 +534,7 @@ jobs:
   process.once('SIGINT', () => server.close());
 } else {
   console.error(
-    '用法:\n  prismgate new <id> [--template http|web|theme|panel] [--name 名称] [--baseUrl URL]\n  prismgate check [目录] [--strict] [--watch]\n  prismgate serve <目录...> [--port 端口] [--watch]',
+    '用法:\n  prismgate new <id> [--template http|web|theme|panel|panel-dynamic|middleware] [--name 名称] [--baseUrl URL]\n  prismgate check [目录] [--strict] [--security] [--watch]\n  prismgate serve <目录...> [--port 端口] [--watch]',
   );
   process.exitCode = 1;
 }

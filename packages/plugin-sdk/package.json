@@ -1,6 +1,12 @@
 {
   "name": "@prismgate/plugin-sdk",
   "version": "1.0.0",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/prismgate-dev/PrismGate.git",
+    "directory": "packages/plugin-sdk"
+  },
   "type": "module",
   "main": "./index.mjs",
   "types": "./index.d.ts",

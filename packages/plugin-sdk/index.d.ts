@@ -4,12 +4,23 @@ export type PluginKind = 'provider' | 'theme' | 'panel' | 'middleware';
 
 export type ThemeVariant = Record<string, string> | { tokens: Record<string, string> };
 
+export interface PluginThemeEffects {
+  preset: 'none' | 'particles' | 'aurora' | 'grid-pulse' | 'rain' | 'spotlight';
+  opacity?: number;
+  speed?: number;
+  density?: number;
+  interactive?: boolean;
+  colors?: string[];
+}
+
 export interface PluginThemeContribution {
   id: string;
   name: string;
   mode: 'dark' | 'light' | 'dual';
   tokens?: Record<string, string>;
   variants?: { dark: ThemeVariant; light: ThemeVariant };
+  css?: string;
+  effects?: PluginThemeEffects;
 }
 
 export type MiddlewareHook = 'pre-route' | 'pre-generate' | 'post-generate' | 'on-task-error';
@@ -75,6 +86,7 @@ export interface PluginPanelContribution {
   group?: 'workspace' | 'manage' | 'extensions';
   order?: number;
   refreshable?: boolean;
+  icon?: string;
   schema?: PluginPanelSchema;
 }
 
@@ -164,7 +176,17 @@ export interface PluginEvent {
 }
 export interface PluginContributions {
   views?: Array<{ id: string; title: string; icon?: string; placement?: string; order?: number }>;
-  commands?: Array<{ id: string; title: string; category?: string; shortcut?: string; description?: string }>;
+  commands?: Array<{
+    id: string;
+    title: string;
+    category?: string;
+    shortcut?: string;
+    description?: string;
+    keywords?: string[];
+    pageKey?: string;
+    panelId?: string;
+    actionId?: string;
+  }>;
   settings?: ConfigField[];
   events?: SystemEventName[];
   mediaResolvers?: string[];
@@ -220,6 +242,7 @@ export interface PluginManifest {
   identityMissingHint?: string;
   tiers?: PluginTier[];
   prerequisites?: PluginPrerequisite[];
+  panelIcon?: string;
   [key: string]: unknown;
 }
 
@@ -697,6 +720,22 @@ export interface FailoverErrorResponse {
 }
 
 export function failoverError(options?: FailoverErrorOptions): FailoverErrorResponse;
+export function evaluateEntitlement(input?: {
+  accountRequired?: boolean;
+  account?: Partial<StoredAccount> | Record<string, unknown>;
+  model?: Partial<ModelInfo> | Record<string, unknown>;
+  evidence?: boolean;
+  tiers?: PluginTier[] | string[];
+}): {
+  state: 'authorized' | 'denied' | 'unknown' | 'no_account_required';
+  accountId?: string;
+  tier: string | null;
+  requiredTier: string | null;
+  quotaState: QuotaState;
+  unavailableReason: string | null;
+  tiers?: unknown;
+};
+export function formatUnavailableReason(code?: string | null, detail?: unknown): string | null;
 export function createMockStore(initial?: Record<string, any>): MockStore;
 export function createMockWebFetch(routes?: MockWebFetchRoutes): MockWebFetchFn;
 export function createMockPluginContext(options?: MockPluginContextOptions): MockPluginContext;

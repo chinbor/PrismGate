@@ -2,9 +2,11 @@
 import { readConfig, updateAccount } from '../../plugin-sdk/context.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
-import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
+import { execFile, spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
+import { redactDiagnostics, redactText } from './redaction.js';
 import { createInterface } from 'node:readline';
 import { createHash, createHmac, randomUUID } from 'node:crypto';
+import { assertHostVersion } from './code-install.js';
 import { bundleDigest, safeFile, isCodeManifest } from './code-bundle.js';
 import { products, providerDirs, inspectProvider } from './packages.js';
 import {
@@ -34,23 +36,27 @@ const MAX_LOG_MESSAGE_LEN = 500;
 export function redactLogText(raw: string): string {
   const input = String(raw ?? '').replace(/\r\n/g, '\n').trim();
   if (!input) return '';
-  const redacted = input
-    .replace(/(\bauthorization\s*:\s*)([^\r\n]+)/gi, '$1***')
-    .replace(/(\bcookie\s*:\s*)([^\r\n]+)/gi, '$1***')
-    .replace(/\bBearer\s+[A-Za-z0-9._~+/=-]{4,}/gi, 'Bearer ***')
-    .replace(/\bsk-[A-Za-z0-9_-]{4,}/g, 'sk-***')
-    .replace(/\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g, '***@***');
+  let redacted = redactText(input);
+  if (/^[{\[]/.test(input)) {
+    // 结构化 stderr 中 Cookie 等字段也可能是对象或数组。
+    try { redacted = JSON.stringify(redactDiagnostics(JSON.parse(input))); }
+    catch { /* 非完整 JSON 仍使用文本清洗结果。 */ }
+  }
   if (redacted.length <= MAX_LOG_MESSAGE_LEN) return redacted;
   return redacted.slice(0, MAX_LOG_MESSAGE_LEN - 3) + '...';
 }
 
 type LogCallback = (entry: Omit<PluginLogEntry, 'ts'>) => void;
 
+// 单个请求自身最长 175 秒。注销前最多等 90 秒，给桌面端 180 秒的调用上限留出余量。
+const DRAIN_TIMEOUT_MS = 90_000;
+
 type Options = {
+  drainTimeoutMs?: number;
   pluginsRoot: string;
   home?: string;
   read: (key: string) => any;
-  save: (key: string, value: any) => void;
+  save: (key: string, value: any, source?: string) => void;
   onReload?: (id: string) => void;
   contributions?: () => ContributionSummary;
   onMiddleware?: (id: string, declaration?: { hooks: HookStage[]; order: number }) => void;
@@ -126,6 +132,9 @@ class PluginProcess {
   private draining = false;
   private stopped = false;
   private idle?: NodeJS.Timeout;
+  private drainDeadline?: NodeJS.Timeout;
+  private exitDeadline?: NodeJS.Timeout;
+  private finishExit!: () => void;
   protocolVersion = 1;
   capabilities = { streaming: false, cancel: false };
   power = false;
@@ -209,7 +218,21 @@ class PluginProcess {
       windowsHide: true,
       stdio: 'pipe',
     });
-    this.exited = new Promise((resolve) => this.child.once('close', () => resolve()));
+    // 后代可能继承 stdout/stderr。宿主只等待当前进程退出，绝不等待所有管道关闭。
+    this.exited = new Promise(resolve => {
+      let done = false;
+      this.finishExit = () => {
+        if (done) return;
+        done = true;
+        clearTimeout(this.exitDeadline);
+        this.child.stdin.destroy();
+        this.child.stdout.destroy();
+        this.child.stderr.destroy();
+        onClose();
+        resolve();
+      };
+    });
+    const save = (key: string, value: unknown) => opts.save(key, value, eventOnly ? id : undefined);
     createInterface({ input: this.child.stderr }).on('line', (line) => {
       const trimmed = line.trim();
       if (!trimmed) return;
@@ -229,7 +252,7 @@ class PluginProcess {
       });
       this.close();
     });
-    this.child.once('close', (code, signal) => {
+    this.child.once('exit', (code, signal) => {
       const unexpected = !this.stopped && !this.draining;
       if (unexpected) {
         this.onLog?.({
@@ -239,7 +262,7 @@ class PluginProcess {
         });
       }
       this.close();
-      onClose();
+      this.finishExit();
     });
     const limit = this.shared ? 256 * 1024 : 64 * 1024 * 1024;
     let pendingBytes = 0;
@@ -266,7 +289,7 @@ class PluginProcess {
         if (!this.shared && msg.method === 'storage') {
           const { key, op, value } = msg.params;
           if (op === 'account-update') {
-            const ok = !extension && key === 'ext-accounts/' + id && updateAccount(opts, key, value);
+            const ok = !extension && key === 'ext-accounts/' + id && updateAccount({ read: opts.read, save }, key, value);
             this.send({ id: msg.id, result: ok });
             return;
           }
@@ -281,7 +304,7 @@ class PluginProcess {
             return;
           }
           const scoped = !extension && key === 'ext-accounts/' + id ? key : 'plugin/' + id + '/' + key;
-          const result = op === 'read' ? opts.read(scoped) : opts.save(scoped, value);
+          const result = op === 'read' ? opts.read(scoped) : save(scoped, value);
           this.send({ id: msg.id, result: result ?? null });
           return;
         }
@@ -295,7 +318,7 @@ class PluginProcess {
         if (msg.method === 'stream/end' && msg.id === undefined) {
           const { runId, status, error } = msg.params || {};
           if (typeof runId === 'string') {
-            this.streamListeners.get(runId)?.onEnd?.(status, error);
+            this.streamListeners.get(runId)?.onEnd?.(status, error && redactText(error));
           }
           return;
         }
@@ -308,7 +331,7 @@ class PluginProcess {
         this.jobs.delete(msg.id);
         const durationMs = Math.max(0, Date.now() - job.startedAt);
         if (msg.error) {
-          const errMsg = msg.error.message || '插件调用失败';
+          const errMsg = redactLogText(msg.error.message || '插件调用失败');
           this.onLog?.({
             level: 'error',
             source: 'rpc',
@@ -377,7 +400,7 @@ class PluginProcess {
     return this.capabilities.cancel;
   }
   notify(method: string, params: Record<string, unknown> = {}) {
-    if (this.stopped) return false;
+    if (this.stopped || this.draining) return false;
     try {
       this.send({ method, params });
       return true;
@@ -505,32 +528,58 @@ class PluginProcess {
           durationMs,
           message: `RPC ${action} 发送失败 (${durationMs}ms)：${(e as Error)?.message || String(e)}`,
         });
-        reject(e);
+        reject(Error(redactLogText((e as Error)?.message || '插件调用失败')));
       }
     });
   }
   get alive() {
     return !this.stopped;
   }
-  drain() {
+  // 不传时限时由各请求自身的超时兜底，热重载期间新请求已转到新进程。
+  drain(timeoutMs?: number) {
+    if (this.stopped || this.draining) return;
     this.draining = true;
-    if (!this.jobs.size) this.close();
+    clearTimeout(this.idle);
+    if (!this.jobs.size) return this.close();
+    if (timeoutMs === undefined) return;
+    this.drainDeadline = setTimeout(() => {
+      this.onLog?.({ level: 'warn', source: 'lifecycle',
+        message: `插件排空超时，仍有 ${this.jobs.size} 个请求未确认，请核对任务状态` });
+      this.close();
+    }, timeoutMs);
   }
   close() {
     if (this.stopped) return;
     this.stopped = true;
+    clearTimeout(this.drainDeadline);
     clearTimeout(this.idle);
     for (const job of this.jobs.values()) {
       clearTimeout(job.timer);
       job.reject(Error('插件进程已退出，请先确认任务状态'));
     }
     this.jobs.clear();
-    this.child.kill('SIGKILL');
+    const child = this.child;
+    if (!child.pid || child.exitCode !== null || child.signalCode !== null) return this.finishExit();
+    this.exitDeadline = setTimeout(() => {
+      this.onLog?.({ level: 'error', source: 'lifecycle', message: '插件进程退出等待超时' });
+      child.unref();
+      this.finishExit();
+    }, 2500);
+    const kill = () => {
+      if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+    };
+    if (process.platform !== 'win32') return kill();
+    // 先结束进程树，不能先杀父进程再尝试查找后代。
+    const taskkill = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'taskkill.exe');
+    execFile(taskkill, ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true, timeout: 1500 }, error => {
+      if (error) kill();
+    });
   }
 }
 
 export class PluginHost {
   scheduler?: AccountScheduler;
+  private retiring = new Set<string>();
   private loaded = new Map<string, PluginProcess>();
   private eventProcesses = new Map<string, PluginProcess>();
   private processes = new Set<PluginProcess>();
@@ -671,16 +720,24 @@ export class PluginHost {
     await Promise.all(previous.map((t) => t.exited));
     await this.loading.get(id)?.catch(() => {});
   }
-  async unregisterExternal(id: string) {
-    const wasExternal = this.external.delete(id);
-    if (wasExternal) this.opts.onMiddleware?.(id);
-    if (wasExternal) providerDirs.delete(id);
-    this.loaded.delete(id);
-    const threads = [...this.processes].filter(t => t.id === id);
-    if (!wasExternal && threads.length === 0) return;
-    for (const t of threads) t.close();
-    await Promise.all(threads.map(t => t.exited));
-    await this.loading.get(id)?.catch(() => {});
+  async unregisterExternal(id: string, options?: { drain?: boolean }) {
+    this.retiring.add(id);
+    try {
+      const threads = [...this.processes].filter(t => t.id === id);
+      for (const t of threads) {
+        if (options?.drain) t.drain(this.opts.drainTimeoutMs ?? DRAIN_TIMEOUT_MS);
+        else t.close();
+      }
+      await Promise.all(threads.map(t => t.exited));
+      await this.loading.get(id)?.catch(() => {});
+      if (this.external.delete(id)) {
+        this.opts.onMiddleware?.(id);
+        providerDirs.delete(id);
+      }
+      this.loaded.delete(id);
+    } finally {
+      this.retiring.delete(id);
+    }
   }
   fingerprint(id: string) {
     if (!products.some((p) => p.id === id && p.adapter === 'node-stdio')) throw Error('未知共享插件');
@@ -721,6 +778,7 @@ export class PluginHost {
     return true;
   }
   private async start(id: string, eventType?: PluginEvent['type']) {
+    if (this.retiring.has(id)) throw Error('插件正在排空');
     const external = this.external.get(id);
     const product = external?.manifest ?? (this.has(id) ? products.find((p) => p.id === id) : undefined);
     if (this.closed || !product) throw Error('未知或已停用的插件');
@@ -785,6 +843,7 @@ export class PluginHost {
             (manifest.accountDriver ?? 'web') !== product.accountDriver))
         throw Error('社区插件清单无效');
     }
+    assertHostVersion(manifest);
     manifest.service = product.service;
     manifest.accountDriver ??= product.accountDriver;
     if (eventType && (shared || !Array.isArray(manifest.contributes?.events) ||
@@ -832,6 +891,7 @@ export class PluginHost {
     return thread;
   }
   loadOne(id: string, reload = false): Promise<PluginProcess> {
+    if (this.retiring.has(id)) return Promise.reject(Error('插件正在排空'));
     if (reload) this.eventProcesses.get(id)?.close();
     const active = this.loaded.get(id);
     if (active?.alive && !reload) return Promise.resolve(active);
