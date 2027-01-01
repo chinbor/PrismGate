@@ -384,8 +384,8 @@ test('启动清理终态与孤儿检查点，恢复已受理任务，缺检查�
   assert.equal(checkpointMod.recoverProviderModel('demo', 'org/clip'), 'org/clip');
 });
 
-const leak = 'apiKey=FAKE1 {"access_token":"FAKE2","refresh_token":"FAKE3","cookie":"FAKE4","authorization":"FAKE5"} ' +
-  'https://example.invalid/?api_key=FAKE6&token=FAKE7 pgk-FAKE8 pgp1.demo.FAKE9 Bearer FAKE10\nCookie: sid=FAKE11; b=FAKE12';
+const leak = 'apiKey=FAKE1 {"access_token":"FAKE2","refresh_token":"FAKE3","cookie":"FAKE4","authorization":"FAKE5","oauth_token":"FAKE13","access_key":"FAKE14"} ' +
+  'https://example.invalid/?api_key=FAKE6&token=FAKE7 pgk-FAKE8 pgp1.demo.FAKE9 Bearer FAKE10\nCookie: sid=FAKE11; b=FAKE12 Cookie=sid=FAKE15; session=FAKE16';
 test('日志和插件错误体递归脱敏，保留模型和 token 用量', async t => {
   const { run } = jobsFixture(t, () => refused({ error: { message: leak, nested: [{ apiKey: 'FAKE', 'X-Api-Key': 'FAKE' }] },
     model: 'org/token-model', usage: { total_tokens: 123, tokens: 456 } }));

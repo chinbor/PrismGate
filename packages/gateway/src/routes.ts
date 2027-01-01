@@ -599,16 +599,24 @@ export function router(run: Run, read: (id: string) => any, save: (id: string, v
       const endpoint = '/v1/' + url;
       if (asyncKinds.has(kind))
         app.get(endpoint + '/:task', async (req: any, reply) => {
-          const result = await run('execute', {
-            port: req.raw.socket.localPort,
-            kind,
-            task: req.params.task,
-            principal: req.principal,
-          }).catch(() => ({ status: 502, body: { error: '暂未获取到上游状态，请稍后重试' } }));
-          return reply.code(result.status).send(result.status >= 400 ? redactDiagnostics(result.body) : result.body);
+          (run as any).hold?.();
+          try {
+            const result = await run('execute', {
+              port: req.raw.socket.localPort,
+              kind,
+              task: req.params.task,
+              principal: req.principal,
+            }).catch(() => ({ status: 502, body: { error: '暂未获取到上游状态，请稍后重试' } }));
+            return reply.code(result.status).send(result.status >= 400 ? redactDiagnostics(result.body) : result.body);
+          } finally {
+            (run as any).release?.();
+          }
         });
       app.post(endpoint, async (req: any, reply) => {
         const body = req.body;
+        (run as any).hold?.();
+        try {
+        if ((run as any).closing?.()) return reply.code(503).send({ error: '网关正在停止，请稍后重试' });
         if (routesDisabled(body?.model)) return reply.code(403).send({ error: disabledError });
         if (typeof body?.model !== 'string') return reply.code(400).send({ error: '请指定模型' });
         const requestId = req.headers['idempotency-key'] || '';
@@ -686,6 +694,9 @@ export function router(run: Run, read: (id: string) => any, save: (id: string, v
             return;
           }
           return reply.code(502).send({ error: '执行失败，请先确认任务状态' });
+        }
+        } finally {
+          (run as any).release?.();
         }
       });
     }

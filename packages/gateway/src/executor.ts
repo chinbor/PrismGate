@@ -247,8 +247,11 @@ function safeRejection(status: number, result: any, retry: number) {
 
 // 错误体也可能含已受理的任务号。读不全、格式损坏或超限时保守地禁止重发。
 async function rejectionDetail(response: Response) {
+  const headerRemote = ['x-task-id', 'x-job-id', 'x-remote-id', 'location']
+    .map(name => response.headers.get(name)?.trim())
+    .find(value => value);
   const reader = response.body?.getReader();
-  if (!reader) return {};
+  if (!reader) return headerRemote ? { remote: headerRemote, uncertain: true } : {};
   try {
     const chunks: Uint8Array[] = [];
     let bytes = 0;
@@ -259,9 +262,13 @@ async function rejectionDetail(response: Response) {
       chunks.push(value);
     }
     const text = Buffer.concat(chunks).toString('utf8').trim();
-    if (!text) return {};
-    if (/^[{\[]/.test(text) || response.headers.get('content-type')?.includes('json')) return JSON.parse(text);
-    return { message: text, uncertain: /unknown|accepted|task[_ ]?id|data:|已受理|结果未知/i.test(text) };
+    const headerEvidence = headerRemote ? { remote: headerRemote, uncertain: true } : {};
+    if (!text) return headerEvidence;
+    if (/^[{\[]/.test(text) || response.headers.get('content-type')?.includes('json')) {
+      const parsed = JSON.parse(text);
+      return headerRemote ? { ...(parsed && typeof parsed === 'object' ? parsed : { message: parsed }), ...headerEvidence } : parsed;
+    }
+    return { message: text, uncertain: Boolean(headerRemote) || /unknown|accepted|task[_ ]?id|data:|已受理|结果未知/i.test(text), ...headerEvidence };
   } catch {
     return { uncertain: true };
   } finally {

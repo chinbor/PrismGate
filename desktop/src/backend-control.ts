@@ -76,13 +76,13 @@ export async function stopVerifiedBackend(
   opts?: { ifIdle?: boolean },
 ): Promise<{ pid: number; busy: number }> {
   const ping = await pingRuntime(home);
-  if (!ping.ok) return { pid: 0, busy: 0 };
+  if (!ping.ok) return { pid: 0, busy: opts?.ifIdle ? 1 : 0 };
 
   let runtime: RuntimeInfo;
   try {
     runtime = readRuntimeInfo(home);
   } catch {
-    return { pid: 0, busy: 0 };
+    return { pid: 0, busy: opts?.ifIdle ? 1 : 0 };
   }
 
   let shutdownResult: any = null;
