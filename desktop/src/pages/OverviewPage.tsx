@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { Button, CodeBar, EmptyState, Panel, StatCard } from '../components.js';
+import { formatCompactNumber, formatExactNumber } from '../format.js';
 
 export type AccountQuotaItem = {
   accountId?: string;
@@ -60,7 +61,6 @@ export type OverviewPageProps = {
   quotasLoading?: boolean;
   onOpenPlayground?: () => void;
   onOpenDiagnostics?: () => void;
-  onOpenPlugin?: (pluginId: string) => void;
   onOpenTasks?: () => void;
 };
 
@@ -102,9 +102,7 @@ function RecentCalls({ series }: { series: NonNullable<OverviewPageProps['dailyS
 }
 
 function formatMetricNumber(value?: number | null): string | null {
-  if (value == null || !Number.isFinite(value)) return null;
-  if (Number.isInteger(value)) return value.toLocaleString();
-  return Number(value.toFixed(2)).toLocaleString(undefined, { maximumFractionDigits: 2 });
+  return formatCompactNumber(value);
 }
 
 function entryHasQuotaData(entry: OverviewQuotaEntry): boolean {
@@ -209,20 +207,23 @@ function buildCompactPills(entry: OverviewQuotaEntry): Array<{
   key: string;
   label: string;
   value: string;
+  title?: string;
   pct?: number;
 }> {
   const accounts = Array.isArray(entry.accounts) && entry.accounts.length > 0 ? entry.accounts : [entry];
-  const pills: Array<{ key: string; label: string; value: string; pct?: number }> = [];
+  const pills: Array<{ key: string; label: string; value: string; title?: string; pct?: number }> = [];
 
   const totalCredits = accounts.reduce(
     (sum, item) => (typeof item.credits === 'number' && Number.isFinite(item.credits) ? sum + item.credits : sum),
     0,
   );
   if (accounts.some((item) => typeof item.credits === 'number' && Number.isFinite(item.credits))) {
+    const exact = formatExactNumber(totalCredits);
     pills.push({
       key: 'credits',
       label: entry.pluginId === 'autodl' ? '余额' : '积分',
       value: entry.pluginId === 'autodl' ? `¥${formatMetricNumber(totalCredits) ?? '0'}` : (formatMetricNumber(totalCredits) ?? '0'),
+      title: exact ? (entry.pluginId === 'autodl' ? `¥${exact}` : exact) : undefined,
     });
   }
 
@@ -235,6 +236,7 @@ function buildCompactPills(entry: OverviewQuotaEntry): Array<{
       key: 'tokens',
       label: 'Tokens',
       value: formatMetricNumber(totalTokens) ?? '0',
+      title: formatExactNumber(totalTokens),
     });
   }
 
@@ -244,10 +246,12 @@ function buildCompactPills(entry: OverviewQuotaEntry): Array<{
     0,
   );
   if (accounts.some((item) => typeof item.computeUnits === 'number' && Number.isFinite(item.computeUnits))) {
+    const exact = formatExactNumber(totalUnits);
     pills.push({
       key: 'units',
       label: '算力',
       value: `${formatMetricNumber(totalUnits) ?? '0'} CU`,
+      title: exact ? `${exact} CU` : undefined,
     });
   }
 
@@ -304,12 +308,10 @@ function QuotaRow({
   entry,
   expanded,
   onToggle,
-  onOpenPlugin,
 }: {
   entry: OverviewQuotaEntry;
   expanded: boolean;
   onToggle: () => void;
-  onOpenPlugin?: (pluginId: string) => void;
 }) {
   const accounts = Array.isArray(entry.accounts) && entry.accounts.length > 0 ? entry.accounts : [entry];
   const count = entry.accountCount ?? accounts.length;
@@ -354,6 +356,7 @@ function QuotaRow({
             pills.map((pill) => (
               <span
                 key={pill.key}
+                title={pill.title}
                 className="inline-flex items-center gap-1.5 h-6 px-2 rounded-control border border-edge/80 bg-base/65 text-[11.5px] text-soft max-w-full"
               >
                 <span className="text-muted shrink-0">{pill.label}</span>
@@ -370,25 +373,12 @@ function QuotaRow({
             ))
           ) : (
             <span className="text-[11.5px] text-muted truncate">
-              {entry.note || '已登录 · 暂未同步到可核实额度，前往插件页刷新可获取'}
+              {entry.note || '已登录 · 暂未同步到可核实额度，刷新账号后可获取'}
             </span>
           )}
         </div>
 
         <div className="flex items-center gap-1.5 shrink-0 ml-auto">
-          {onOpenPlugin && (
-            <Button
-              size="sm"
-              variant="ghost"
-              className="!h-6 !min-h-6 !px-2 text-[11px] text-soft hover:text-ink"
-              onClick={(e) => {
-                e.stopPropagation();
-                onOpenPlugin(entry.pluginId);
-              }}
-            >
-              前往 ↗
-            </Button>
-          )}
           <span className="text-[11px] text-muted select-none px-1">
             {expanded ? '收起 ▴' : '明细 ▾'}
           </span>
@@ -433,7 +423,6 @@ export function OverviewPage({
   quotasLoading = false,
   onOpenPlayground,
   onOpenDiagnostics,
-  onOpenPlugin,
   onOpenTasks,
 }: OverviewPageProps) {
   const [quotaFilter, setQuotaFilter] = useState<'all' | 'ready' | 'pending'>('all');
@@ -604,7 +593,6 @@ export function OverviewPage({
                 entry={entry}
                 expanded={Boolean(expandedQuotas[entry.pluginId])}
                 onToggle={() => toggleQuota(entry.pluginId)}
-                onOpenPlugin={onOpenPlugin}
               />
             ))}
             {hasOverflow && (

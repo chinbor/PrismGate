@@ -336,8 +336,9 @@ export function assertFailoverContract(response, expected = {}) {
   if (response.retryable !== true && response.body?.retryable !== true) {
     throw new Error('故障转移响应必须显式声明 retryable: true');
   }
-  if (expected.scope && response.cooldownScope !== expected.scope) {
-    throw new Error(`期望 cooldownScope 为 ${expected.scope}，实际为 ${response.cooldownScope}`);
+  const expectedScope = expected.cooldownScope ?? expected.scope;
+  if (expectedScope && response.cooldownScope !== expectedScope) {
+    throw new Error(`期望 cooldownScope 为 ${expectedScope}，实际为 ${response.cooldownScope}`);
   }
   if (
     response.cooldownScope !== undefined &&
@@ -351,10 +352,6 @@ export function assertFailoverContract(response, expected = {}) {
     (!Number.isFinite(response.retryAfterMs) || response.retryAfterMs <= 0)
   ) {
     throw new Error(`retryAfterMs 必须为正数，实际为 ${response.retryAfterMs}`);
-  }
-  const msg = [response.body?.code, response.body?.error, response.body?.message].join(' ');
-  if (/insufficient_quota|quota_exhausted|quota_exceeded|billing|余额不足|额度已用尽/i.test(msg)) {
-    throw new Error('可换号故障转移错误体不得包含计费欠费关键字（会被宿主拦截不换号）: ' + msg);
   }
   return response;
 }

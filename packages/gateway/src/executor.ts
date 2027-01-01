@@ -219,22 +219,30 @@ function streamHistory(send: (data: Buffer) => void) {
 
 // 只在上游明确拒绝本次提交时换号。任意受理、输出或不确定信号优先于 HTTP 状态。
 function uncertainSubmission(result: any) {
+  if (result?.submissionState === 'rejected' || result?.body?.submissionState === 'rejected') return false;
   return [result, result?.body, result?.error, result?.body?.error].some(value => value && (
     value.accepted || value.submitted || value.remote || value.remoteId || value.task_id || value.taskId || value.id ||
     value.chunks?.length || value.streamStarted || value.unknown || value.uncertain ||
     [value.state, value.status, value.submissionState, value.submission, value.code, value.message,
       typeof value === 'string' ? value : ''].some(state =>
+      typeof state === 'string' &&
       /unknown|uncertain|accepted|submitted|pending|queued|running|processing|completed|succeeded|已受理|结果未知/i.test(state))));
 }
 
 function safeRejection(status: number, result: any, retry: number) {
   const body = result?.body ?? result;
   if (result?.retryable === false || body?.retryable === false || body?.error?.retryable === false ||
-      result?.markSessionFailure || verificationRequired(result) || verificationRequired(body)) return false;
+      result?.markSessionFailure || body?.markSessionFailure) return false;
+  const explicitRetryable = result?.retryable === true || body?.retryable === true || body?.error?.retryable === true;
+  if ((status === 429 || status === 403) && explicitRetryable &&
+      result?.verification !== true && body?.verification !== true) {
+    return true;
+  }
+  if (verificationRequired(result) || verificationRequired(body)) return false;
   const reason = [result?.code, body?.code, body?.error?.code, body?.error?.type, body?.error?.message,
     body?.message, typeof body?.error === 'string' ? body.error : '', typeof body === 'string' ? body : ''].join(' ').trim();
   if (/insufficient_quota|quota_exhausted|quota_exceeded|billing|余额不足|额度已用尽/i.test(reason)) return false;
-  if (status === 429) return !reason || result?.retryable === true || body?.retryable === true || retry > 0 ||
+  if (status === 429) return !reason || retry > 0 ||
     /rate[ _-]?limit|too.many.requests|throttl|限流|请求过于频繁/i.test(reason);
   return status === 403 && /unauthorized|forbidden|access.denied|permission|account.(?:restricted|blocked)|model.(?:denied|not.allowed)|无权|权限|账号受限/i.test(reason);
 }
@@ -666,6 +674,11 @@ export function executor(home: string, host: PluginHost, read: (id: string) => a
       return { status: 403, body: { code: 'ACCOUNT_MISMATCH', error: '实际执行账号与已选账号不一致' } };
     if (prior && (prior.origin !== ep.baseUrl || !prior.remote)) return missing;
     const rawModel = a.model || prior?.model;
+    const providerModel = rawModel
+      ? rawModel.startsWith(product + '/')
+        ? rawModel.slice(product.length + 1)
+        : rawModel
+      : undefined;
     const modelId =
       product && rawModel
         ? rawModel.startsWith(product + '/')
@@ -719,16 +732,18 @@ export function executor(home: string, host: PluginHost, read: (id: string) => a
     }
 
     function failure(status: number, detail: any = {}, retry?: number) {
-      const verification = detail?.markSessionFailure === 'verification' ||
-        (status === 403 && (verificationRequired(detail) || verificationRequired(detail?.body)));
+      const explicitRetryable = detail?.retryable === true || detail?.body?.retryable === true;
+      const verification = detail?.markSessionFailure === 'verification' || detail?.verification === true ||
+        (!explicitRetryable && status === 403 && (verificationRequired(detail) || verificationRequired(detail?.body)));
       const expired = status === 401 || detail?.markSessionFailure === 'expired';
       const denied = status === 403 && !verification && !expired;
+      const scope = detail?.cooldownScope ?? detail?.scope;
       if (accountId) {
         if (verification || expired) scheduler.block(product, accountId, verification ? 'verification' : 'expired');
-        else if (status === 429 && detail?.cooldownScope === 'account') scheduler.block(product, accountId, 'cooldown', retry);
+        else if ((status === 429 || denied) && scope === 'account') scheduler.block(product, accountId, 'cooldown', retry);
         else if (status >= 500) scheduler.block(product, accountId, 'backoff');
       }
-      const retryAfterMs = denied ? 300_000 : status === 429 ? retry : undefined;
+      const retryAfterMs = denied ? (retry ?? 300_000) : status === 429 ? retry : undefined;
       if (healthTarget && (denied || status === 429 || status >= 500)) {
         health.recordFailure(healthTarget, { status, retryAfterMs, reason: denied ? 'ACCOUNT_MODEL_UNAUTHORIZED' : undefined });
       }
@@ -773,12 +788,12 @@ export function executor(home: string, host: PluginHost, read: (id: string) => a
         attempt.inserted = true;
       }
       if (ep.mode === 'web' || ep.mode === 'stdio') {
-        if (ep.mode === 'stdio') db.prepare("UPDATE jobs SET status='running' WHERE id=?").run(id);
+        // 保持 status='submitting' 直到插件明确受理或返回结果，避免 stdio 插件拒单换号时 409 或遗留 running 僵尸任务。
         const nativeRes = await host.callPlugin(product, 'execute', {
           kind,
-          model: a.model,
+          model: a.model || providerModel,
           runId: id,
-          body: task ? undefined : { ...body, model: a.model },
+          body: task ? undefined : { ...body, model: a.model || providerModel },
           accountId: ep.accountId,
           profileId: ep.profileId,
           webRevision: ep.mode === 'web' ? ep.revision : undefined,

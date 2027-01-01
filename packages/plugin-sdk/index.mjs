@@ -52,13 +52,17 @@ export function definePlugin(plugin) {
  */
 export function failoverError({
   status = 429,
-  scope = 'model',
+  scope,
+  cooldownScope,
   retryAfterMs = 300_000,
   code,
   error = '当前账号触发频率或配额限制，将自动切换其他可用账号',
 } = {}) {
+  if (scope !== undefined && cooldownScope !== undefined && scope !== cooldownScope) {
+    throw new Error(`failoverError 参数冲突：scope(${scope}) 与 cooldownScope(${cooldownScope}) 不一致`);
+  }
   const httpStatus = status === 403 ? 403 : 429;
-  const cooldownScope = scope === 'account' ? 'account' : 'model';
+  const resolvedScope = (cooldownScope ?? scope) === 'account' ? 'account' : 'model';
   const delay = Number.isFinite(retryAfterMs) && retryAfterMs > 0 ? Math.round(retryAfterMs) : 60_000;
   const errCode =
     typeof code === 'string' && code.trim()
@@ -69,7 +73,7 @@ export function failoverError({
   return {
     status: httpStatus,
     retryable: true,
-    cooldownScope,
+    cooldownScope: resolvedScope,
     retryAfterMs: delay,
     body: {
       code: errCode,

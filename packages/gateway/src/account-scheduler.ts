@@ -38,9 +38,10 @@ export function meetsTier(actual: unknown, required: unknown) {
 }
 
 export function verificationRequired(value: any) {
-  return value?.markSessionFailure === 'verification' || value?.verification === true ||
-    /verif(?:y|ication)|captcha|challenge|checkpoint|2fa|risk[_ -]?control|人机验证|身份验证|安全验证|风控/i.test(
-      [value?.code, value?.error?.code, value?.error?.message, value?.error, value?.message].join(' '));
+  if (value?.markSessionFailure === 'verification' || value?.verification === true) return true;
+  if (value?.retryable === true || value?.body?.retryable === true) return false;
+  return /verif(?:y|ication)|captcha|challenge|checkpoint|2fa|risk[_ -]?control|人机验证|身份验证|安全验证|风控/i.test(
+    [value?.code, value?.error?.code, value?.error?.message, value?.error, value?.message].join(' '));
 }
 
 export class AccountScheduler {
