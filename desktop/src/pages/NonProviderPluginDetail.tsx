@@ -1,10 +1,10 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Badge, Button, ColorInput, EmptyState, Input, Notice, Panel, Range, Select, Switch, Tabs, Tag } from '../components.js';
 import { MarkdownView } from './MarkdownView.js';
+import { PluginLogsPanel } from './PluginLogsPanel.js';
 import type { RegisteredPanelItem } from './DeclarativePanelView.js';
 import { readThemeCss, themeDefaultPreset, themeHasCustomCss } from '../ThemeEffectsCanvas.js';
 
-const DETAIL_TABS = ['功能与概览', '使用说明', '独立配置'] as const;
 const MIDDLEWARE_STAGES = [
   { id: 'pre-route', label: 'pre-route', hint: '路由前改写' },
   { id: 'pre-generate', label: 'pre-generate', hint: '生成前处理' },
@@ -65,6 +65,8 @@ export type NonProviderPluginDetailProps = {
   onOpenPanel: (panelId: string) => void;
   onLoadConfig: () => Promise<any>;
   onSaveConfig: (config: Record<string, unknown>, reset?: boolean) => Promise<any>;
+  onLoadLogs?: () => Promise<{ watching?: boolean; logs: any[] } | null>;
+  onClearLogs?: () => Promise<void>;
   onCatalogRefresh: () => Promise<any>;
   onToast: (msg: string) => void;
   onCopy: (text: string, label?: string) => void;
@@ -317,6 +319,8 @@ export function NonProviderPluginDetail({
   onOpenPanel,
   onLoadConfig,
   onSaveConfig,
+  onLoadLogs,
+  onClearLogs,
   onCatalogRefresh,
   onToast,
   onCopy,
@@ -424,11 +428,28 @@ export function NonProviderPluginDetail({
     }
   };
 
+  const hasConfigTab =
+    kind === 'theme' ||
+    schema.length > 0 ||
+    (Array.isArray(pack?.configSchema) && pack.configSchema.length > 0);
+  const hasLogsTab = Boolean(
+    onLoadLogs &&
+      (pack?.codePlugin || ext?.current?.codePlugin || kind === 'panel' || kind === 'middleware'),
+  );
+  const detailTabDefs = [
+    { key: 'overview', label: '功能与概览' },
+    ...(hasConfigTab ? [{ key: 'config', label: '独立配置' }] : []),
+    ...(hasLogsTab ? [{ key: 'logs', label: '运行日志' }] : []),
+    { key: 'usage', label: '使用说明' },
+  ] as const;
+  const safeTab = Math.min(tab, detailTabDefs.length - 1);
+  const activeTabKey = detailTabDefs[safeTab]?.key || 'overview';
+
   return (
     <div className="pad min-w-0 flex flex-col gap-4 lg:gap-5">
-      <Tabs items={[...DETAIL_TABS]} index={tab} on={setTab} />
+      <Tabs items={detailTabDefs.map((t) => t.label)} index={safeTab} on={setTab} />
 
-      {tab === 0 && (
+      {activeTabKey === 'overview' && (
         <>
           <Panel className="mb-0">
             <div className="flex items-start justify-between flex-wrap gap-3">
@@ -438,7 +459,7 @@ export function NonProviderPluginDetail({
                   <div className="flex items-center flex-wrap gap-2">
                     <b className="text-[15px] font-semibold text-ink tracking-tight">{pack?.name || pack?.id}</b>
                     {pack?.version && <span className="text-[11px] font-mono text-muted">v{pack.version}</span>}
-                    <Tag accent className="h-5 px-1.5 text-[10.5px] leading-none">
+                    <Tag className="h-5 px-1.5 text-[10.5px] leading-none">
                       {pluginKindLabel(kind)}
                     </Tag>
                     <Badge good={enabled} value={enabled ? '已启用' : '已停用'} />
@@ -517,7 +538,7 @@ export function NonProviderPluginDetail({
                   {theme?.mode === 'dual' ? '双模式' : theme?.mode === 'light' ? '浅色' : '深色'}
                 </Tag>
                 {themeDefaultPreset(theme) && (
-                  <Tag accent className="h-6 leading-none">
+                  <Tag className="h-6 leading-none">
                     特效 · {themeDefaultPreset(theme)}
                   </Tag>
                 )}
@@ -626,7 +647,7 @@ export function NonProviderPluginDetail({
         </>
       )}
 
-      {tab === 1 && (
+      {activeTabKey === 'usage' && (
         <>
           {(usage.summary || steps.length > 0 || usage.note) && (
             <Panel className="mb-0">
@@ -656,7 +677,16 @@ export function NonProviderPluginDetail({
         </>
       )}
 
-      {tab === 2 && (
+      {activeTabKey === 'logs' && onLoadLogs && (
+        <PluginLogsPanel
+          pluginId={String(pack?.id || ext?.current?.id || '')}
+          isDevMount={Boolean(pack?.devMount || ext?.devMount)}
+          onLoadLogs={onLoadLogs}
+          onClearLogs={onClearLogs}
+        />
+      )}
+
+      {activeTabKey === 'config' && (
         <Panel className="mb-0">
           <div className="flex items-center justify-between gap-2 mb-3">
             <div className="panel-title !mb-0">独立配置</div>
