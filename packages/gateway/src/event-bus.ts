@@ -34,12 +34,12 @@ export class PluginEventBus {
   }
 
   /** 先复制脱敏快照，下一轮再查当前启用状态。调用方无需等待订阅者。 */
-  publish(type: SystemEventName, payload: Record<string, unknown>): void {
+  publish(type: SystemEventName, payload: Record<string, unknown>, source?: string): void {
     if (!SYSTEM_EVENTS.includes(type)) return;
     const event = { type, timestamp: Date.now(), payload: sanitize(payload) as Record<string, unknown> };
     setImmediate(() => {
       for (const { id, manifest, enabled, layer } of this.options.entries()) {
-        if (!enabled || manifest.adapter === 'node-stdio' || manifest.runtime ||
+        if (id === source || !enabled || manifest.adapter === 'node-stdio' || manifest.runtime ||
             !(manifest.codePlugin === true || (layer === 'builtin' && manifest.entry)) ||
             !Array.isArray(manifest.contributes?.events) || !manifest.contributes.events.includes(type)) continue;
         void this.dispatch(id, structuredClone(event));

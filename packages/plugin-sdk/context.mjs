@@ -1,5 +1,40 @@
 import { createHash, randomUUID } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import { resolvePluginConfig } from './validation.mjs';
+
+// 宿主与 SDK 共用同一条拒单判定。无法完整检查的响应保守处理，禁止重提。
+export function submissionEvidence(response) {
+  let budget = 512;
+  let blocked = false;
+  const marker = /unknown|uncertain|accepted|submitted|pending|queued|running|processing|in[_ -]?progress|completed|succeeded|^(?:success|done|finished)$|已受理|结果未知/i;
+  function visit(node, parent, depth) {
+    if (depth > 12) return true;
+    for (const key in node) {
+      if (!Object.hasOwn(node, key)) continue;
+      if (--budget < 0 || key.length > 256) return true;
+      const field = key.toLowerCase().replace(/[_-]/g, '');
+      const value = node[key];
+      if ((field === 'retryable' && value === false) || (field === 'marksessionfailure' && value) ||
+          (field === 'verification' && value === true)) blocked = true;
+      if (value == null || value === false || value === '' || (Array.isArray(value) && !value.length)) continue;
+      if (/^(accepted|submitted|remote|remoteid|remotetaskid|taskid|jobid|operationid|streamstarted|unknown|uncertain)$/.test(field))
+        return true;
+      // 裸 id 仅在任务/响应信封内有意义。request.id、trace.id 以及请求头不表示已建单。
+      if (field === 'id' && /^(root|body|data|result|task|job|operation|response)$/.test(parent)) return true;
+      if (/^(chunks|choices|outputs?|outputtext|images?|videos?|audios?|media|b64json|(?:image|video|audio|media|output)urls?)$/.test(field))
+        return true;
+      if (/^(data|result|body|root)$/.test(parent) && /^(url|text|transcript|transcription)$/.test(field)) return true;
+      if (Array.isArray(node) && parent === 'data' && typeof value === 'string') return true;
+      if (typeof value === 'string' && /^(state|status|submissionstate|submission|code|message|error|body)$/.test(field)
+          && (value.length > 16384 || marker.test(value))) return true;
+      if (typeof value === 'object' && visit(value, Array.isArray(node) ? parent : field, depth + 1)) return true;
+    }
+    return false;
+  }
+  const uncertain = response != null && typeof response === 'object' ? visit(response, 'root', 0)
+    : typeof response === 'string' && (response.length > 16384 || marker.test(response));
+  return { uncertain, blocked };
+}
 
 // 没有 revision 的历史记录也能参与条件更新，读取时不改写数据库。
 function revision(row) {
@@ -14,6 +49,7 @@ export function updateAccount(store, key, { accountId, expectedRevision, patch }
   if (!Array.isArray(rows)) return false;
   const index = rows.findIndex(row => row?.id === accountId);
   if (index < 0 || revision(rows[index]) !== expectedRevision) return false;
+  if (isDeepStrictEqual(rows[index], { ...rows[index], ...patch })) return true;
   const next = rows.slice();
   next[index] = { ...rows[index], ...patch, revision: randomUUID() };
   store.save(key, next);
@@ -64,7 +100,12 @@ async function runEventProcess() {
     let worker;
     process.stdin.on('end', () => process.exit(0));
     createInterface({ input: process.stdin }).on('line', line => {
-      const { id, method, params, result } = JSON.parse(line);
+      let frame;
+      try { frame = JSON.parse(line); }
+      catch { return send({ id: null, error: { code: -32700, message: 'JSON 解析失败' } }); }
+      if (frame?.jsonrpc !== '2.0' || (frame.method === 'initialize' && !frame.params?.manifest))
+        return send({ id: null, error: { code: -32600, message: '无效请求' } });
+      const { id, method, params, result } = frame;
       if (method === 'initialize' && !worker) {
         worker = new Worker(process.argv[1], { workerData: params, stdout: true });
         worker.stdout.resume();
@@ -83,7 +124,8 @@ async function runEventProcess() {
         reply.close();
         Atomics.store(signal, 0, 1);
         Atomics.notify(signal, 0);
-      } else if (method === 'onEvent') worker.postMessage({ id, ...params });
+      } else if (method === 'onEvent' && worker) worker.postMessage({ id, ...params });
+      else if (id !== undefined) send({ id, error: { code: -32601, message: '不支持该操作' } });
     });
     return;
   }
