@@ -577,6 +577,7 @@ export function executor(home: string, host: PluginHost, read: (id: string) => a
   function finish(id: string, status: string, result: any, report?: TaskReporter, failure?: number,
     checkpoint?: { product: string; accountId: string; providerModel?: string; origin: string; kind: string; remote?: string }) {
     const remote = checkpoint?.remote;
+    const previous = (db.prepare('SELECT status FROM jobs WHERE id=?').get(id) as { status?: string } | undefined)?.status;
     const changed = transaction(() => {
       const { changes } = db.prepare(`UPDATE jobs SET status=?,result=?,updated=?,failure=?,remote=coalesce(?,remote)
         WHERE id=? AND status IN ('submitting','queued','running','processing','unknown')`)
@@ -587,7 +588,9 @@ export function executor(home: string, host: PluginHost, read: (id: string) => a
       } else clearTaskCheckpoint(db, id);
       return true;
     });
-    if (changed && status !== 'processing') report?.(id, status === 'succeeded' ? 'task.finished' : 'task.failed');
+    if (changed && status === 'succeeded') report?.(id, 'task.finished');
+    else if (changed && status !== 'processing' && !(status === 'unknown' && previous === 'unknown'))
+      report?.(id, 'task.failed');
   }
   const claim = db.prepare('SELECT kind,task FROM request_claims WHERE owner=? AND request=?');
   async function notifyCancel(job: any, id: string) {
