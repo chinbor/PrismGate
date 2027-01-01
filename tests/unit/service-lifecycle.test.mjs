@@ -275,6 +275,51 @@ test('ping 不通时不结束 runtime.json 里被复用的 PID', { timeout: 2000
   }
 });
 
+test('空闲才停止的请求没有得到明确答复时，不强制结束后台', { timeout: 30000 }, async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'pg-unknown-stop-'));
+  // 模拟后台能响应 ping，但停止请求报错：此时无法判断是否有生成任务在执行。
+  const backend = spawn(process.execPath, ['-e', `
+    const server = require('node:http').createServer((req, res) => {
+      let text = '';
+      req.on('data', chunk => { text += chunk; });
+      req.on('end', () => {
+        const ping = JSON.parse(text).action === 'ping';
+        res.setHeader('Content-Type', 'application/json');
+        res.end(JSON.stringify(ping
+          ? { data: { protocol: 'prismgate-service-ipc-v4', version: '3.0.0-beta.1', pid: process.pid } }
+          : { error: '服务尚未就绪' }));
+      });
+    });
+    server.listen(0, '127.0.0.1', () => console.log(server.address().port));
+  `], { stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true });
+  try {
+    const [line] = await once(backend.stdout, 'data');
+    fs.writeFileSync(
+      path.join(home, 'runtime.json'),
+      JSON.stringify({ port: Number(String(line).trim()), token: 'test-token', pid: backend.pid }),
+    );
+    const controlBuild = await build({
+      entryPoints: [path.resolve(root, 'desktop/src/backend-control.ts')],
+      bundle: true,
+      write: false,
+      format: 'esm',
+      platform: 'node',
+    });
+    const control = await import(
+      'data:text/javascript;base64,' + Buffer.from(controlBuild.outputFiles[0].text).toString('base64')
+    );
+    const stopped = await control.stopVerifiedBackend(home, { ifIdle: true });
+    assert.equal(stopped.pid, backend.pid, '必须返回仍存活的 PID，更新入口据此中止');
+    assert.equal(control.isPidAlive(backend.pid), true);
+    // 不要求空闲的停止（例如启动时替换旧版后台）仍可强制结束已验证的进程。
+    await control.stopVerifiedBackend(home);
+    assert.equal(control.isPidAlive(backend.pid), false);
+  } finally {
+    await stopChild(backend);
+    fs.rmSync(home, { recursive: true, force: true, maxRetries: 5 });
+  }
+});
+
 test('listMcpClientsUsingRuntimeNode 能发现占用安装目录 node.exe 的 mcp.mjs 进程', { timeout: 20000 }, async () => {
   if (process.platform !== 'win32') return;
   const updater = await loadUpdater();

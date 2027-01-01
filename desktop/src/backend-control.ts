@@ -106,7 +106,8 @@ export async function stopVerifiedBackend(
   const unknownShutdown = Boolean(shutdownResult?.error) || shutdownResult?.data?.ok !== true;
   if (ping.pid > 0) {
     const exited = await waitForPidExit(ping.pid, unknownShutdown ? 1500 : 15000);
-    if (!exited) {
+    // 要求空闲才停止时，没有明确答复就可能仍在生成。保留进程，由调用方按 PID 存活中止更新。
+    if (!exited && !(opts?.ifIdle && unknownShutdown)) {
       try {
         process.kill(ping.pid);
       } catch {}
