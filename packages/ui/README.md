@@ -1,14 +1,18 @@
-# @prismgate/ui
+# `@prismgate/ui`
 
-可复用的双主题（深色 Dark / 浅色 Light / 跟随系统 System）React + Tailwind v4 标准 UI 组件库。
+PrismGate 桌面使用的 React 组件和主题工具。包版本是 `1.0.0`，不跟随应用的 `3.0.0-beta.1`。
 
-## 特性
+## 内容
 
-- **双主题 Design Tokens**：通过 `data-theme="dark" | "light"` 驱动全部语义变量（背景层次、边框、文字、主色、状态色、代码块、遮罩与滚动条），无硬编码深色假设。
-- **零业务耦合**：不依赖 Electron、PrismGate 后台或具体产品列表，可直接复用于 PrismCanvas 等其他桌面或 Web 项目。
-- **模块化组件**：
-  - `theme.ts`：`THEMES`、`normalizeThemeMode`、`resolveTheme`、`applyTheme`、`getStoredTheme`、`setStoredTheme`、`subscribeSystemTheme`
-  - `primitives.tsx`：`Icon`、`Logo`、`Tag`、`Badge`、`Button`、`NavItem`、`Tabs`、`StatCard`、`CodeBar`、`Toast`
-  - `layout.tsx`：`Row`、`Panel`、`PageHeader`、`Group`、`Toolbar`、`Empty`、`Notice`、`InfoBar`
-  - `forms.tsx`：`Field`、`Select`、`SearchBox`、`ThemeSwitcher`
-  - `overlay.tsx`：`Modal`
+- `theme.ts` / `theme.css`：`dark`、`light`、`system` 三种模式，以及主题读写
+- `primitives.tsx`：按钮、标签、图标、提示等基础控件
+- `layout.tsx`：页面标题、面板、空状态、工具栏
+- `forms.tsx`：输入、选择、开关、主题切换
+- `overlay.tsx`：对话框
+- `pagination.tsx`：分页
+- `icons.ts`：图标路径
+- `index.ts`：上述导出
+
+主题通过 `data-theme` 切换语义变量。该包不依赖 Electron 或后台服务。
+
+桌面入口从 `desktop/src/components.tsx` 再导出这些组件。插件界面扩展见 [插件开发指南](../../docs/plugin-development.md)。
