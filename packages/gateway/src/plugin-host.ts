@@ -806,9 +806,17 @@ export class PluginHost {
       providerDirs.set(id, dir);
       return;
     }
+    const expectedDir = this.opts.home
+      ? path.resolve(
+          fs.existsSync(this.opts.home) ? fs.realpathSync(this.opts.home) : this.opts.home,
+          'installed-plugins',
+          id,
+        )
+      : '';
+    const actualDir = fs.existsSync(dir) ? fs.realpathSync(dir) : path.resolve(dir);
     if (!manifest.codePlugin || !isCodeManifest(manifest) || !/^[a-z][a-z0-9-]{1,62}$/.test(id) ||
         products.some((p) => p.id === id) || this.has(id) || !this.opts.home ||
-        path.resolve(dir) !== path.resolve(this.opts.home, 'installed-plugins', id))
+        actualDir !== expectedDir)
       throw Error('社区插件标识或目录无效');
     this.external.set(id, { manifest, dir });
     this.opts.onMiddleware?.(id, manifest.middleware);
