@@ -1,4 +1,5 @@
 import { Button, Field } from '../components.js';
+import { formatAccountPromptText, resolveAccountPrompt } from '../compat/legacyPluginUi.js';
 
 export type AccountModalsProps = {
   modal: string;
@@ -23,7 +24,7 @@ export const ACCOUNT_MODAL_NAMES = new Set([
   '账号备注',
   '新建网页会话',
   '配置 API Key 账号',
-  '添加 Google 账号',
+  '添加账号',
   '登录进度',
 ]);
 
@@ -175,14 +176,15 @@ export function AccountModals({
     );
   }
 
-  if (modal === '添加 Google 账号') {
+  if (modal === '添加账号') {
+    const prompt = resolveAccountPrompt(target);
     return (
       <>
         <Field
-          label="Google 邮箱"
+          label={prompt?.identifierLabel || '账号标识'}
           value={spec}
           onChange={(e) => setSpec(e.target.value)}
-          placeholder="example@gmail.com"
+          placeholder={prompt?.identifierPlaceholder || ''}
         />
         <div className="dialog-footer">
           <Button variant="ghost" onClick={close}>
@@ -243,14 +245,14 @@ export function AccountModals({
             提交授权码
           </Button>
         )}
-        {target.family === 'Google' && !state(target)?.guides?.length && (
+        {resolveAccountPrompt(target) && !state(target)?.guides?.length && (
           <Button
             variant="primary"
             loading={loading}
             disabled={loading}
             onClick={() => mutate('sync', { product: target.id, id: info.id })}
           >
-            已登录，同步到 {target.name}
+            {formatAccountPromptText(resolveAccountPrompt(target)!.syncLabel, target.name)}
           </Button>
         )}
       </div>

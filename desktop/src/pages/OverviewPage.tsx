@@ -1,6 +1,13 @@
 import React, { useState } from 'react';
 import { Button, CodeBar, EmptyState, Panel, StatCard } from '../components.js';
 import { formatCompactNumber, formatExactNumber } from '../format.js';
+import {
+  formatCreditsAmount,
+  isPercentQuota,
+  normalizeMetrics,
+  resolveCreditsDisplay,
+  type DeclarativeMetric,
+} from '../compat/legacyPluginUi.js';
 
 export type AccountQuotaItem = {
   accountId?: string;
@@ -8,12 +15,16 @@ export type AccountQuotaItem = {
   tier?: string | null;
   quotaState?: string;
   credits?: number | null;
+  creditsLabel?: string;
+  creditsUnit?: string;
+  creditsCurrency?: string;
   tokens?: number | null;
   computeUnits?: number | null;
   unitsPerHour?: number | null;
   runtimeCount?: number | null;
   eligibleGpus?: string[];
-  quotas?: Array<{ label: string; remaining: number; total: number }>;
+  quotas?: Array<{ label: string; remaining: number; total: number; unit?: string }>;
+  metrics?: DeclarativeMetric[];
   note?: string;
   hasQuotaData?: boolean;
 };
@@ -117,7 +128,8 @@ function entryHasQuotaData(entry: OverviewQuotaEntry): boolean {
         item.unitsPerHour != null ||
         item.runtimeCount != null ||
         item.eligibleGpus?.length ||
-        item.quotas?.length,
+        item.quotas?.length ||
+        item.metrics?.length,
     ),
   );
 }
@@ -140,17 +152,37 @@ function rowTone(entry: OverviewQuotaEntry): 'ok' | 'warn' | 'danger' | 'muted' 
   return anyLow ? 'warn' : 'ok';
 }
 
-function QuotaAccountDetail({ item, showLabel }: { item: AccountQuotaItem; showLabel: boolean }) {
+function QuotaAccountDetail({
+  item,
+  showLabel,
+  creditsSource,
+}: {
+  item: AccountQuotaItem;
+  showLabel: boolean;
+  creditsSource: AccountQuotaItem;
+}) {
   const unitsPerHourText = formatMetricNumber(item.unitsPerHour);
-  const metrics = [
-    ['订阅档位', item.tier],
-    ['余额 / 积分', formatMetricNumber(item.credits)],
-    ['可用 Tokens', formatMetricNumber(item.tokens)],
-    ['计算单元', formatMetricNumber(item.computeUnits)],
-    ['每小时消耗', unitsPerHourText == null ? null : `${unitsPerHourText} 单元/小时`],
-    ['在线实例', item.runtimeCount],
-    ['可用 GPU', item.eligibleGpus?.join('、')],
-  ].filter(([, value]) => value != null && value !== '');
+  const creditsDisplay = resolveCreditsDisplay({ ...creditsSource, ...item });
+  const declaredMetrics = normalizeMetrics(item.metrics);
+  const metrics = (
+    declaredMetrics.length > 0
+      ? declaredMetrics.map((metric) => [
+          metric.label,
+          `${metric.value}${metric.unit ? ` ${metric.unit}` : ''}`,
+        ])
+      : [
+          ['订阅档位', item.tier],
+          [
+            creditsDisplay.label,
+            item.credits == null ? null : formatCreditsAmount(item.credits, creditsDisplay, formatMetricNumber),
+          ],
+          ['可用 Tokens', formatMetricNumber(item.tokens)],
+          ['计算单元', formatMetricNumber(item.computeUnits)],
+          ['每小时消耗', unitsPerHourText == null ? null : `${unitsPerHourText} 单元/小时`],
+          ['在线实例', item.runtimeCount],
+          ['可用 GPU', item.eligibleGpus?.join('、')],
+        ]
+  ).filter(([, value]) => value != null && value !== '');
 
   return (
     <div className="min-w-0 flex flex-col gap-1.5 rounded-control border border-edge/70 bg-base/55 p-2.5">
@@ -171,14 +203,18 @@ function QuotaAccountDetail({ item, showLabel }: { item: AccountQuotaItem; showL
       )}
       {item.quotas && item.quotas.length > 0 && (
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 mt-0.5">
-          {item.quotas.map(({ label, remaining, total }, index) => {
+          {item.quotas.map((quota, index) => {
+            const { label, remaining, total } = quota;
             const pct = total > 0 ? Math.min(100, Math.max(0, (100 * remaining) / total)) : 0;
+            const percent = isPercentQuota(quota);
             return (
               <div key={`${label}-${index}`} className="min-w-0">
                 <div className="flex items-center justify-between gap-2 text-[11px] text-soft">
                   <span className="truncate">{label}</span>
                   <span className="font-mono tabular-nums shrink-0">
-                    {formatMetricNumber(remaining) ?? remaining} / {formatMetricNumber(total) ?? total}
+                    {percent
+                      ? `${formatMetricNumber(remaining) ?? remaining}%`
+                      : `${formatMetricNumber(remaining) ?? remaining} / ${formatMetricNumber(total) ?? total}`}
                   </span>
                 </div>
                 {total > 0 && (
@@ -212,18 +248,37 @@ function buildCompactPills(entry: OverviewQuotaEntry): Array<{
 }> {
   const accounts = Array.isArray(entry.accounts) && entry.accounts.length > 0 ? entry.accounts : [entry];
   const pills: Array<{ key: string; label: string; value: string; title?: string; pct?: number }> = [];
+  const creditsDisplay = resolveCreditsDisplay(entry);
+  const declaredMetrics = [
+    ...normalizeMetrics(entry.metrics),
+    ...accounts.flatMap((item) => normalizeMetrics(item.metrics)),
+  ];
+  const seenMetricKeys = new Set<string>();
+  for (const metric of declaredMetrics) {
+    if (seenMetricKeys.has(metric.key) || pills.length >= 3) continue;
+    seenMetricKeys.add(metric.key);
+    pills.push({
+      key: `m-${metric.key}`,
+      label: metric.label,
+      value: `${metric.value}${metric.unit ? ` ${metric.unit}` : ''}`,
+      pct: metric.pct,
+    });
+  }
 
   const totalCredits = accounts.reduce(
     (sum, item) => (typeof item.credits === 'number' && Number.isFinite(item.credits) ? sum + item.credits : sum),
     0,
   );
-  if (accounts.some((item) => typeof item.credits === 'number' && Number.isFinite(item.credits))) {
+  if (
+    pills.length < 3 &&
+    accounts.some((item) => typeof item.credits === 'number' && Number.isFinite(item.credits))
+  ) {
     const exact = formatExactNumber(totalCredits);
     pills.push({
       key: 'credits',
-      label: entry.pluginId === 'autodl' ? '余额' : '积分',
-      value: entry.pluginId === 'autodl' ? `¥${formatMetricNumber(totalCredits) ?? '0'}` : (formatMetricNumber(totalCredits) ?? '0'),
-      title: exact ? (entry.pluginId === 'autodl' ? `¥${exact}` : exact) : undefined,
+      label: creditsDisplay.label,
+      value: formatCreditsAmount(totalCredits, creditsDisplay, formatMetricNumber),
+      title: exact ? formatCreditsAmount(totalCredits, creditsDisplay, (n) => (n == null ? null : String(n))) : undefined,
     });
   }
 
@@ -256,12 +311,13 @@ function buildCompactPills(entry: OverviewQuotaEntry): Array<{
   }
 
   // Merge same-label quotas across accounts so multi-account pools show aggregate remaining/total
-  const mergedQuotas = new Map<string, { remaining: number; total: number }>();
+  const mergedQuotas = new Map<string, { remaining: number; total: number; unit?: string; label: string }>();
   for (const acc of accounts) {
     for (const q of acc.quotas || []) {
-      const prev = mergedQuotas.get(q.label) || { remaining: 0, total: 0 };
+      const prev = mergedQuotas.get(q.label) || { remaining: 0, total: 0, unit: q.unit, label: q.label };
       prev.remaining += Number(q.remaining) || 0;
       prev.total += Number(q.total) || 0;
+      if (!prev.unit && q.unit) prev.unit = q.unit;
       mergedQuotas.set(q.label, prev);
     }
   }
@@ -270,7 +326,7 @@ function buildCompactPills(entry: OverviewQuotaEntry): Array<{
     pills.push({
       key: `q-${label}`,
       label,
-      value: q.total === 100 && label.includes('百分比')
+      value: isPercentQuota(q)
         ? `${formatMetricNumber(q.remaining) ?? q.remaining}%`
         : `${formatMetricNumber(q.remaining) ?? q.remaining}/${formatMetricNumber(q.total) ?? q.total}`,
       pct,
@@ -389,7 +445,12 @@ function QuotaRow({
         <div className="px-4 pb-3 pt-1 bg-raised/25 border-t border-edge/50">
           <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
             {accounts.map((acc, idx) => (
-              <QuotaAccountDetail key={acc.accountId || idx} item={acc} showLabel={accounts.length > 1 || Boolean(acc.label)} />
+              <QuotaAccountDetail
+                key={acc.accountId || idx}
+                item={acc}
+                creditsSource={entry}
+                showLabel={accounts.length > 1 || Boolean(acc.label)}
+              />
             ))}
           </div>
         </div>

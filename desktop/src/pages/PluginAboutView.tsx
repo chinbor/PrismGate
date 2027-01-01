@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Badge, Button, Panel, Tag } from '../components.js';
 import { MarkdownView } from './MarkdownView.js';
+import { shouldShowUsageGuide } from '../compat/legacyPluginUi.js';
 
 const driverLabel = (driver?: string) => {
   switch (driver) {
@@ -10,10 +11,12 @@ const driverLabel = (driver?: string) => {
       return '网页订阅 + API Key';
     case 'api-key':
       return 'API Key';
+    case 'device-oauth':
+      return '设备授权';
     case 'none':
       return '无需账号';
     default:
-      return driver || '内置驱动';
+      return '自定义账号驱动';
   }
 };
 
@@ -199,8 +202,8 @@ export function PluginAboutView({
       : !pack.readme && Array.isArray(serviceState?.usage?.steps)
         ? serviceState.usage.steps
         : [];
-  const guides: any[] = (Array.isArray(serviceState?.guides) ? serviceState.guides : []).filter(
-    (g: any) => Boolean(g?.localFile) || !/登录|授权|oauth|login|auth/i.test(`${g?.id || ''} ${g?.title || ''}`),
+  const guides: any[] = (Array.isArray(serviceState?.guides) ? serviceState.guides : []).filter((g: any) =>
+    shouldShowUsageGuide(g),
   );
 
   const npmUrl =
