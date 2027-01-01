@@ -59,6 +59,7 @@ import { usePlaygroundPageState, PlaygroundPage } from '../../plugins/core-playg
 import { type ClientTabKey, McpPage } from '../../plugins/core-mcp/McpPage.js';
 import { defaultPromptForModel, type ModelTestInfo } from './modals/ModelTestModal.js';
 import { type CorePluginItem, resolveCorePlugins, resolveWorkbenchState, resolveWorkspaceProfiles } from './workbench/kernel.js';
+import { normalizeMetrics, resolveAccountPrompt } from './compat/legacyPluginUi.js';
 declare global {
   interface Window {
     gate: {
@@ -434,15 +435,6 @@ function PanelGlyph({ name }: { name: string }) {
 
 function inferPanelGlyphName(panel: RegisteredPanelItem): string {
   if (panel.panelIcon && panel.panelIcon.trim()) return panel.panelIcon.trim().toLowerCase();
-  const text = `${panel.id || ''} ${panel.pluginId || ''} ${panel.label || ''}`.toLowerCase();
-  if (/radar|雷达|quota|配额/.test(text)) return 'radar';
-  if (/alert|bell|通知|告警|webhook/.test(text)) return 'bell';
-  if (/chart|stat|metric|分析|统计/.test(text)) return 'chart';
-  if (/gauge|monitor|监控|仪表/.test(text)) return 'gauge';
-  if (/shield|sec|安全|审计/.test(text)) return 'shield';
-  if (/term|cli|shell|终端/.test(text)) return 'terminal';
-  if (/cpu|gpu|算力/.test(text)) return 'cpu';
-  if (/db|data|store|存储/.test(text)) return 'database';
   return 'puzzle';
 }
 
@@ -1261,11 +1253,25 @@ function App() {
         })
         .catch(() => {});
       const activeList = [
-        ...products.map((x) => ({ id: x.id, name: x.name || x.id })),
+        ...products.map((x) => ({
+          id: x.id,
+          name: x.name || x.id,
+          creditsLabel: x.creditsLabel,
+          creditsUnit: x.creditsUnit,
+          creditsCurrency: x.creditsCurrency,
+          metrics: x.metrics,
+        })),
         ...enabledExtensions
           .map((e: any) => e?.current)
           .filter((c: any) => c?.id && !products.some((p) => p.id === c.id))
-          .map((c: any) => ({ id: c.id, name: c.name || c.id })),
+          .map((c: any) => ({
+            id: c.id,
+            name: c.name || c.id,
+            creditsLabel: c.creditsLabel,
+            creditsUnit: c.creditsUnit,
+            creditsCurrency: c.creditsCurrency,
+            metrics: c.metrics,
+          })),
       ];
       setOverviewQuotasLoading(true);
       Promise.all(
@@ -1284,7 +1290,8 @@ function App() {
                   typeof info.computeUnits === 'number' ||
                   typeof info.runtimeCount === 'number' ||
                   (Array.isArray(info.eligibleGpus) && info.eligibleGpus.length > 0) ||
-                  (Array.isArray(info.quotas) && info.quotas.length > 0),
+                  (Array.isArray(info.quotas) && info.quotas.length > 0) ||
+                  normalizeMetrics(info.metrics).length > 0,
               );
               return {
                 accountId: String(a.id || a.profileId || idx),
@@ -1292,12 +1299,16 @@ function App() {
                 tier: info.tier ?? null,
                 quotaState: typeof info.quotaState === 'string' ? info.quotaState : undefined,
                 credits: typeof info.credits === 'number' ? info.credits : null,
+                creditsLabel: typeof info.creditsLabel === 'string' ? info.creditsLabel : item.creditsLabel,
+                creditsUnit: typeof info.creditsUnit === 'string' ? info.creditsUnit : item.creditsUnit,
+                creditsCurrency: typeof info.creditsCurrency === 'string' ? info.creditsCurrency : item.creditsCurrency,
                 tokens: typeof info.tokens === 'number' ? info.tokens : null,
                 computeUnits: typeof info.computeUnits === 'number' ? info.computeUnits : null,
                 unitsPerHour: typeof info.unitsPerHour === 'number' ? info.unitsPerHour : null,
                 runtimeCount: typeof info.runtimeCount === 'number' ? info.runtimeCount : null,
                 eligibleGpus: Array.isArray(info.eligibleGpus) ? info.eligibleGpus : undefined,
                 quotas: Array.isArray(info.quotas) ? info.quotas : undefined,
+                metrics: normalizeMetrics(info.metrics),
                 note: typeof info.note === 'string' ? info.note : undefined,
                 hasQuotaData,
               };
@@ -1307,6 +1318,10 @@ function App() {
             return {
               pluginId: item.id,
               pluginName: item.name,
+              creditsLabel: item.creditsLabel || first.creditsLabel,
+              creditsUnit: item.creditsUnit || first.creditsUnit,
+              creditsCurrency: item.creditsCurrency || first.creditsCurrency,
+              metrics: normalizeMetrics(item.metrics).length ? normalizeMetrics(item.metrics) : first.metrics,
               accountCount: mapped.length,
               hasQuotaData: hasAnyQuota,
               tier: first.tier,
@@ -1635,9 +1650,9 @@ function App() {
       M('配置 API Key 账号');
       return;
     }
-    if (target.family === 'Google' && !id) {
+    if (resolveAccountPrompt(target) && !id) {
       V('');
-      M('添加 Google 账号');
+      M('添加账号');
     } else mutate('login', { product: target.id, id });
   }
   function mediaPreview(url: string, kind: 'image' | 'audio' | 'video', alt = '') {

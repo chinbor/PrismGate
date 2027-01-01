@@ -1,6 +1,13 @@
 import React, { useEffect, useState } from 'react';
 import { Badge, Button, Empty, Icon, Panel, Row, Select, Spinner, Tag } from '../components.js';
 import { formatCompactNumber } from '../format.js';
+import {
+  formatCreditsAmount,
+  isPercentQuota,
+  normalizeMetrics,
+  resolveCreditsDisplay,
+  resolveIdentityMissingHint,
+} from '../compat/legacyPluginUi.js';
 
 async function callGate(action: string, args: any = {}) {
   const r = await (window as any).gate.call(action, args);
@@ -105,18 +112,34 @@ function accountTierMeta(raw?: unknown): { label: string; className: string } | 
   return { label: trimmed, className: 'bg-accent/10 text-accent-bright border-accent/25' };
 }
 
-export function AccountBenefits({ info, omitTier = false }: { info: any; omitTier?: boolean }) {
+export function AccountBenefits({
+  info,
+  omitTier = false,
+  plugin,
+}: {
+  info: any;
+  omitTier?: boolean;
+  plugin?: any;
+}) {
   const amount = (n: number) => formatCompactNumber(n) ?? String(n);
+  const creditsDisplay = resolveCreditsDisplay({ ...plugin, ...info });
+  const declaredMetrics = normalizeMetrics(info.metrics);
   const facts = [
     !omitTier && info.tier && '订阅 ' + info.tier,
+    ...declaredMetrics.map(
+      (metric) => `${metric.label} ${metric.value}${metric.unit ? ` ${metric.unit}` : ''}`,
+    ),
     info.computeUnits != null && '剩余 ' + amount(info.computeUnits) + ' 计算单元',
     info.unitsPerHour != null && '消耗 ' + amount(info.unitsPerHour) + ' 单元/小时',
-    info.credits != null && '剩余 ' + amount(info.credits) + ' 积分',
+    info.credits != null &&
+      '剩余 ' + formatCreditsAmount(info.credits, creditsDisplay, (n) => (n == null ? null : amount(n))) + ' ' + creditsDisplay.label,
     info.tokens != null && '剩余 ' + amount(info.tokens) + ' tokens',
     info.expiresAt && '到期 ' + new Date(info.expiresAt).toLocaleDateString(),
     info.refreshAt && '额度刷新 ' + new Date(info.refreshAt).toLocaleDateString(),
     ...(info.quotas || []).map((q: any) =>
-      q.label + ' 剩余 ' + amount(Number(q.remaining)) + '/' + amount(Number(q.total)),
+      isPercentQuota(q)
+        ? q.label + ' 剩余 ' + amount(Number(q.remaining)) + '%'
+        : q.label + ' 剩余 ' + amount(Number(q.remaining)) + '/' + amount(Number(q.total)),
     ),
     info.modelCount && '可见模型 ' + info.modelCount + ' 个',
   ].filter(Boolean);
@@ -319,13 +342,13 @@ export function PluginAccountsTab({
                     </span>
                     {x.alias && <small className="block mt-0.5 text-soft">{identity || x.label}</small>}
                     {x.identity === null && isWebAcc && x.enabled !== false && (
-                      <small className="block mt-0.5 text-muted">未识别当前邮箱，请打开产品网页确认账号后刷新</small>
+                      <small className="block mt-0.5 text-muted">{resolveIdentityMissingHint(target)}</small>
                     )}
                     {x.enabled !== false && x.statusReason && x.status !== 'ok' && (
                       <small className="block mt-1 text-warning">异常原因：{x.statusReason}</small>
                     )}
                     {x.accountInfo && (
-                      <AccountBenefits info={x.accountInfo} />
+                      <AccountBenefits info={x.accountInfo} plugin={target} />
                     )}
                     {!x.accountInfo && linkedProfile?.lastKeepaliveAt && (
                       <small className="block mt-1 text-[11px] font-mono text-muted">

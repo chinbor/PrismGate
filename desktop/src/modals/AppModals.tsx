@@ -3,6 +3,7 @@ import { Modal, Notice, Spinner } from '../components.js';
 import type { FetchMediaPreview } from '../pages/MediaPreview.js';
 import { compareSemver } from '../pages/PluginsPage.js';
 import { ACCOUNT_MODAL_NAMES, AccountModals } from './AccountModals.js';
+import { resolveAccountPrompt } from '../compat/legacyPluginUi.js';
 import { ConfirmInstallModal, InstallPluginModal, isSamePluginVersion } from './InstallPluginModal.js';
 import { ModelTestModal } from './ModelTestModal.js';
 import { ConfirmActionModal, QuickNavModal } from './QuickNavModal.js';
@@ -85,7 +86,9 @@ export function AppModals(props: AppModalsProps) {
         ? info?.name
           ? `版本回滚 · ${info.name}`
           : '版本回滚'
-        : modal;
+        : modal === '添加账号'
+          ? resolveAccountPrompt(props.target)?.title || '添加账号'
+          : modal;
   const modalSize =
     modal === '任务与作品详情' ||
     modal === '版本回滚' ||
