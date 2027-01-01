@@ -1014,7 +1014,9 @@ export function buildWindowsApplyScript(opts: WindowsApplyScriptOptions): string
     '',
     '  New-Item -ItemType Directory -Path $StagingDir -Force | Out-Null',
     '  New-Item -ItemType Directory -Path $BackupDir -Force | Out-Null',
-    '  Expand-Archive -LiteralPath $ZipPath -DestinationPath $StagingDir -Force',
+    // 不用 Expand-Archive：从 PowerShell 7 启动时会继承其模块目录，5.1 加载到不兼容的压缩模块后必然失败。
+    '  Add-Type -AssemblyName System.IO.Compression.FileSystem',
+    '  [System.IO.Compression.ZipFile]::ExtractToDirectory($ZipPath, $StagingDir)',
     '  $Items = @(Get-ChildItem -LiteralPath $StagingDir -Force | Where-Object { $ProtectedNames -notcontains $_.Name })',
     '  $BackedUp = New-Object System.Collections.Generic.List[string]',
     '  $Placed = New-Object System.Collections.Generic.List[string]',

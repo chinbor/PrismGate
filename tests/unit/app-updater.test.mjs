@@ -317,7 +317,7 @@ test('buildWindowsApplyScript 生成健壮的 PowerShell 脚本且绝不删除�
   assert.match(script, /Join-Path \$InstallDir/);
   assert.doesNotMatch(script, /GetTempPath/);
   // 解压与替换、回滚
-  assert.match(script, /Expand-Archive -LiteralPath \$ZipPath -DestinationPath \$StagingDir -Force/);
+  assert.match(script, /\[System\.IO\.Compression\.ZipFile\]::ExtractToDirectory\(\$ZipPath, \$StagingDir\)/);
   assert.match(script, /\$BackupDir/);
   assert.match(script, /catch \{/);
   // 拉起新版 exe
@@ -764,6 +764,50 @@ test('更新脚本在临时目录真实执行：同卷替换成功', { timeout: 
     assert.equal(fs.readFileSync(path.join(installDir, 'runtime', 'node.exe'), 'utf8'), 'new-node');
     assert.equal(fs.readFileSync(path.join(installDir, 'desktop', 'dist', 'service.cjs'), 'utf8'), 'new-service');
     assert.equal(fs.existsSync(path.join(installDir, 'runtime', 'runtime')), false);
+    assert.equal(fs.readFileSync(path.join(installDir, 'data', 'keep.txt'), 'utf8'), 'user-data');
+  } finally {
+    await cleanupDir(rootDir);
+  }
+});
+
+test('更新脚本不受继承的 PSModulePath 影响，不加载其他版本的压缩模块', { timeout: 60000 }, async () => {
+  if (process.platform !== 'win32') return;
+  const rootDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pg-apply-psmodule-'));
+  const installDir = path.join(rootDir, 'install');
+  const nextDir = path.join(rootDir, 'next');
+  const zipPath = path.join(rootDir, 'PrismGate-Desktop-v3.0.0-beta.1-windows-amd64.zip');
+  // 从 PowerShell 7 启动时，子进程会继承它的模块目录，5.1 可能加载到不兼容的同名模块。
+  const moduleRoot = path.join(rootDir, 'modules');
+  const moduleDir = path.join(moduleRoot, 'Microsoft.PowerShell.Archive');
+  fs.mkdirSync(moduleDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(moduleDir, 'Microsoft.PowerShell.Archive.psm1'),
+    "function Expand-Archive { throw 'incompatible archive module' }\r\nExport-ModuleMember -Function Expand-Archive\r\n",
+  );
+  writeFakeInstall(installDir, 'old');
+  writeFakeInstall(nextDir, 'new');
+  zipDir(nextDir, zipPath);
+  try {
+    await withDummyPid(async (pid) => {
+      const script = buildWindowsApplyScript({
+        pid,
+        zipPath,
+        installDir,
+        exePath: path.join(installDir, 'PrismGate.exe'),
+        logPath: path.join(rootDir, 'apply-update.log'),
+      });
+      const running = runApplyScript(script, rootDir, {
+        PSModulePath: [moduleRoot, process.env.PSModulePath].filter(Boolean).join(';'),
+      });
+      await wait(400);
+      try {
+        process.kill(pid);
+      } catch {}
+      const result = await running;
+      const logPath = path.join(rootDir, 'apply-update.log');
+      assert.equal(result.code, 0, fs.existsSync(logPath) ? fs.readFileSync(logPath, 'utf8') : result.stderr);
+    });
+    assert.equal(fs.readFileSync(path.join(installDir, 'runtime', 'node.exe'), 'utf8'), 'new-node');
     assert.equal(fs.readFileSync(path.join(installDir, 'data', 'keep.txt'), 'utf8'), 'user-data');
   } finally {
     await cleanupDir(rootDir);
