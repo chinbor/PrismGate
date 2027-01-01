@@ -3055,6 +3055,9 @@ function App() {
         onCopy={copyText}
         onAuthorized={() => {
           void (async () => {
+            if (target?.id) {
+              await api('refreshModels', { product: target.id }).catch(() => null);
+            }
             await reload();
             const freshStatus = await api('status').catch(() => null);
             if (freshStatus) {
@@ -3062,7 +3065,7 @@ function App() {
               S(freshStatus);
             }
             refresh((n) => n + 1);
-            showToast(`${target?.name || target?.id || '账号'}设备授权登录成功，已自动同步`);
+            showToast(`${target?.name || target?.id || '账号'}设备授权成功，账号信息与模型目录已同步`);
           })();
         }}
       />

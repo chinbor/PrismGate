@@ -672,7 +672,16 @@ export function webProfiles(home: string, call: (action: string, args?: any) => 
     try {
       await w.loadURL(!app.isPackaged && process.env.NODE_ENV === 'test' ? 'about:blank' : url);
       return { data: true };
-    } catch {
+    } catch (e: any) {
+      // Electron 在页面触发重定向、Cloudflare 挑战或客户端跳转时会抛出 ERR_ABORTED (-3)，
+      // 此时窗口正在正常加载后续页面，绝不应销毁登录窗口。
+      if (
+        e?.code === 'ERR_ABORTED' ||
+        e?.errno === -3 ||
+        (!w.isDestroyed() && (w.webContents.isLoadingMainFrame() || w.webContents.getURL().startsWith('https://')))
+      ) {
+        return { data: true };
+      }
       if (!w.isDestroyed()) w.destroy();
       return { error: '网页未能加载，请检查网络或代理设置' };
     }
