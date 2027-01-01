@@ -319,3 +319,42 @@ export function createMockPluginContext(options = {}) {
     webEval,
   };
 }
+
+/**
+ * 校验插件返回的错误对象是否符合 PrismGate 多账号池故障转移标准契约。
+ * @param {any} response 插件 execute() 返回对象
+ * @param {{ status?: 429 | 403, scope?: 'model' | 'account' }} [expected]
+ */
+export function assertFailoverContract(response, expected = {}) {
+  if (!response || typeof response !== 'object') {
+    throw new Error('故障转移响应必须为对象');
+  }
+  const wantStatus = expected.status ?? 429;
+  if (response.status !== wantStatus) {
+    throw new Error(`期望状态码 ${wantStatus}，实际为 ${response.status}`);
+  }
+  if (response.retryable !== true && response.body?.retryable !== true) {
+    throw new Error('故障转移响应必须显式声明 retryable: true');
+  }
+  if (expected.scope && response.cooldownScope !== expected.scope) {
+    throw new Error(`期望 cooldownScope 为 ${expected.scope}，实际为 ${response.cooldownScope}`);
+  }
+  if (
+    response.cooldownScope !== undefined &&
+    response.cooldownScope !== 'model' &&
+    response.cooldownScope !== 'account'
+  ) {
+    throw new Error(`无效的 cooldownScope: ${response.cooldownScope}`);
+  }
+  if (
+    response.retryAfterMs !== undefined &&
+    (!Number.isFinite(response.retryAfterMs) || response.retryAfterMs <= 0)
+  ) {
+    throw new Error(`retryAfterMs 必须为正数，实际为 ${response.retryAfterMs}`);
+  }
+  const msg = [response.body?.code, response.body?.error, response.body?.message].join(' ');
+  if (/insufficient_quota|quota_exhausted|quota_exceeded|billing|余额不足|额度已用尽/i.test(msg)) {
+    throw new Error('可换号故障转移错误体不得包含计费欠费关键字（会被宿主拦截不换号）: ' + msg);
+  }
+  return response;
+}

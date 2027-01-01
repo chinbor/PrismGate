@@ -45,6 +45,40 @@ export function definePlugin(plugin) {
   return plugin;
 }
 
+/**
+ * 构造 PrismGate 标准多账号池故障转移响应。
+ * 宿主收到后会在同一次请求内安全释放当前账号租约并切换下一个可用账号，
+ * 同时按 scope（'model' | 'account'）执行隔离冷却。
+ */
+export function failoverError({
+  status = 429,
+  scope = 'model',
+  retryAfterMs = 300_000,
+  code,
+  error = '当前账号触发频率或配额限制，将自动切换其他可用账号',
+} = {}) {
+  const httpStatus = status === 403 ? 403 : 429;
+  const cooldownScope = scope === 'account' ? 'account' : 'model';
+  const delay = Number.isFinite(retryAfterMs) && retryAfterMs > 0 ? Math.round(retryAfterMs) : 60_000;
+  const errCode =
+    typeof code === 'string' && code.trim()
+      ? code.trim()
+      : httpStatus === 403
+        ? 'ACCOUNT_MODEL_UNAUTHORIZED'
+        : 'RATE_LIMITED';
+  return {
+    status: httpStatus,
+    retryable: true,
+    cooldownScope,
+    retryAfterMs: delay,
+    body: {
+      code: errCode,
+      retryable: true,
+      error: String(error || '当前账号暂不可用，将自动切换其他可用账号'),
+    },
+  };
+}
+
 export function createOpenAIHttpPlugin({ id, baseUrl, capabilities = ['text'], guides = () => [] }) {
   const storeKey = 'ext-accounts/' + id;
   const listAccounts = (ctx) => ctx.store.read(storeKey) || [];

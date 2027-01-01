@@ -1335,7 +1335,7 @@ async function previewCore(a: any) {
     if (parsed.officialOverride || parsed.tier === 'official') {
       const normalizedRepo = canonicalRepo.replace(/\.git$/i, '').toLowerCase();
       const isOfficialRepo =
-        normalizedRepo === `prismgate-dev/prismgate-plugin-${parsed.id}` ||
+        OFFICIAL_REPO_RE.test(normalizedRepo) ||
         (normalizedRepo === 'prismgate-dev/prismgate' && subdir === `plugins/${parsed.id}`);
       check(isOfficialRepo, parsed.officialOverride ? '内置产品不可覆盖' : '非官方仓库不得使用 @prismgate/ 官方包名');
     }
