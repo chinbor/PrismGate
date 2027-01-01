@@ -52,7 +52,7 @@ npm run inventory:check
 
 `npm run lint` 使用根目录 [biome.json](biome.json) 执行 Biome 规则检查（禁用格式化器，重点拦截未使用导入/变量、不可达代码、`var`、`debugger`、重复对象键与可变 `let`）。`npm test` 会依次构建并运行单元、集成和端到端测试。零耦合门禁包含在 `npm run test:unit` 中，对应 [tests/unit/zero-coupling-guard.test.mjs](tests/unit/zero-coupling-guard.test.mjs)：宿主、SDK 与核心模块源码不得硬编码产品插件 ID、厂商域名或专属页面选择器。
 
-当前仓库没有预装产品插件清单时，`docs/inventory.md` 只保留 MCP 工具表。修改 MCP 工具后，先运行 `npm run inventory` 更新 [能力清单](docs/inventory.md)，再检查生成结果。请在 PR 中如实说明通过、失败和未运行的检查，以及真实服务与模拟服务的验证范围。
+`docs/inventory.md` 列出 9 个内置核心模块和 MCP 工具。修改核心模块清单或 MCP 工具后，先运行 `npm run inventory` 更新 [能力清单](docs/inventory.md)，再检查生成结果。请在 PR 中如实说明通过、失败和未运行的检查，以及真实服务与模拟服务的验证范围。
 
 测试应使用临时目录、临时端口和假凭据，显式关闭 SQLite 连接，不得改写用户的真实数据或账号。本地服务仅绑定 `127.0.0.1`，本机 HTTP 调用应直连并跳过系统代理。状态探针的热路径不要执行阻塞网络请求或启动浏览器。
 
