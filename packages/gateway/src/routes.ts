@@ -397,6 +397,10 @@ export function router(run: Run, read: (id: string) => any, save: (id: string, v
         unavailableReason: err.unavailableReason, retryAfterMs: err.retryAfterMs });
     });
     app.addHook('onRequest', async (req, reply) => {
+      if (req.method === 'GET' && (req.routeOptions.url === '/health' || req.routeOptions.url === '/healthz')) {
+        if (req.headers.origin) return reply.code(403).send({ error: '禁止跨站访问' });
+        return;
+      }
       const auth = req.headers.authorization;
       if (req.headers.origin || !auth?.startsWith('Bearer ') || auth.length > 300)
         return reply.code(401).send({ error: '需要本机子密钥' });
@@ -410,6 +414,11 @@ export function router(run: Run, read: (id: string) => any, save: (id: string, v
         return reject(reply, 409, 'SCOPE_MISMATCH');
       Object.assign(req, identity);
     });
+    for (const healthPath of ['/health', '/healthz'])
+      app.get(healthPath, async (_req, reply) => {
+        reply.header('Cache-Control', 'no-store');
+        return { ok: true, status: 'ok', service: 'prismgate', uptimeSec: Math.floor(process.uptime()) };
+      });
     for (const route of ['/v1/assets/:id', '/api/v1-gateway/assets/:id'])
       app.get(route, async (req: any, reply) => {
         const found = await run('asset', { id: req.params.id, principal: req.principal });

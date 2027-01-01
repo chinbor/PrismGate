@@ -73,7 +73,7 @@ if (isMainThread) createInterface({ input: process.stdin }).on('line', (line) =>
       stderr: true,
     });
     worker.stdout.resume();
-    worker.stderr.resume();
+    worker.stderr.pipe(process.stderr, { end: false });
     worker.once('error', stop).once('exit', stop);
     worker.on('message', (msg) => {
       if (msg.type === 'ready') {

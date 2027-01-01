@@ -2068,6 +2068,12 @@ function App() {
             availableUpdate={availableUpdate}
             onCheckPrerequisites={() => api('checkPrerequisites', { product: pack.id })}
             onRefreshModels={() => refresh((x) => x + 1)}
+            onLoadConfig={() => api('pluginConfig', { id: product })}
+            onSaveConfig={async (config, reset) => {
+              const res = await api('savePluginConfig', { id: product, config, reset: Boolean(reset) });
+              showToast(reset ? '已恢复默认配置' : '插件配置已保存并生效');
+              return res;
+            }}
             onLoadLogs={() => api('pluginLogs', { id: product, limit: 80 })}
             onClearLogs={async () => {
               await api('clearPluginLogs', { id: product });
@@ -2674,7 +2680,7 @@ function App() {
                 {!activePanel && details && target && <Tag>模型服务</Tag>}
                 {!activePanel && details && target && target.family && <Tag>{target.family}</Tag>}
                 {!activePanel && details && nonProviderExt && (
-                  <Tag accent>{pluginKindLabel(pluginKindOf(ext))}</Tag>
+                  <Tag>{pluginKindLabel(pluginKindOf(ext))}</Tag>
                 )}
                 {!activePanel && details && target && state(target)?.account && (
                   <Badge
