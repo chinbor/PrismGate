@@ -14,24 +14,46 @@ export type CommandPaletteModalProps = {
   onRun: (command: RegisteredCommand) => void;
 };
 
+export function shouldIgnorePaletteKeyEvent(
+  event: { key?: string; keyCode?: number; nativeEvent?: { isComposing?: boolean; keyCode?: number } },
+  composing = false,
+): boolean {
+  return Boolean(
+    composing ||
+      event?.nativeEvent?.isComposing ||
+      event?.key === 'Process' ||
+      event?.keyCode === 229 ||
+      event?.nativeEvent?.keyCode === 229,
+  );
+}
+
 export function CommandPaletteModal({ open, commands, onClose, onRun }: CommandPaletteModalProps) {
   const [query, setQuery] = useState('');
   const [active, setActive] = useState(0);
+  const composingRef = useRef(false);
   const inputRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const shortcut = detectShortcutLabel();
 
   const hits = useMemo(() => searchCommands(commands, query), [commands, query]);
-  const groups = useMemo(() => {
-    if (query.trim()) return [{ category: '匹配结果', items: hits }];
-    return groupCommands(hits);
+  const indexedGroups = useMemo(() => {
+    const raw = query.trim() ? [{ category: '匹配结果', items: hits }] : groupCommands(hits);
+    let cursor = 0;
+    return raw.map((group) => ({
+      category: group.category,
+      items: group.items.map((command) => ({ command, index: cursor++ })),
+    }));
   }, [hits, query]);
-  const flat = useMemo(() => groups.flatMap((group) => group.items), [groups]);
+  const flat = useMemo(
+    () => indexedGroups.flatMap((group) => group.items.map((entry) => entry.command)),
+    [indexedGroups],
+  );
 
   useEffect(() => {
     if (!open) return;
     setQuery('');
     setActive(0);
+    composingRef.current = false;
     const timer = window.setTimeout(() => inputRef.current?.focus(), 20);
     return () => window.clearTimeout(timer);
   }, [open]);
@@ -68,6 +90,9 @@ export function CommandPaletteModal({ open, commands, onClose, onRun }: CommandP
         aria-label="命令面板"
         className="w-full max-w-[640px] overflow-hidden rounded-[16px] border border-edge-strong/80 bg-surface shadow-2xl"
         onKeyDown={(event) => {
+          if (shouldIgnorePaletteKeyEvent(event, composingRef.current)) {
+            return;
+          }
           if (event.key === 'Escape') {
             event.preventDefault();
             event.stopPropagation();
@@ -96,6 +121,12 @@ export function CommandPaletteModal({ open, commands, onClose, onRun }: CommandP
             ref={inputRef}
             value={query}
             onChange={(event) => setQuery(event.target.value)}
+            onCompositionStart={() => {
+              composingRef.current = true;
+            }}
+            onCompositionEnd={() => {
+              composingRef.current = false;
+            }}
             placeholder="搜索命令、页面或插件动作"
             className="h-8 w-full bg-transparent text-[14px] text-ink outline-none placeholder:text-muted"
             aria-label="搜索命令"
@@ -106,13 +137,12 @@ export function CommandPaletteModal({ open, commands, onClose, onRun }: CommandP
           {flat.length === 0 ? (
             <div className="px-3 py-8 text-center text-[13px] text-muted">没有匹配的命令</div>
           ) : (
-            groups.map((group) => (
+            indexedGroups.map((group) => (
               <div key={group.category} className="mb-2 last:mb-0">
                 <div className="px-2.5 pb-1 pt-1 text-[11px] font-medium tracking-wide text-muted">
                   {group.category}
                 </div>
-                {group.items.map((command) => {
-                  const index = flat.findIndex((item) => item.id === command.id);
+                {group.items.map(({ command, index }) => {
                   const selected = index === active;
                   return (
                     <button
@@ -126,7 +156,14 @@ export function CommandPaletteModal({ open, commands, onClose, onRun }: CommandP
                         (selected ? 'bg-accent/15 text-ink' : 'text-soft hover:bg-raised')
                       }
                     >
-                      <span className="min-w-0 flex-1 truncate text-[13px] font-medium">{command.title}</span>
+                      <span className="min-w-0 flex-1">
+                        <span className="block truncate text-[13px] font-medium">{command.title}</span>
+                        {command.description && (
+                          <span className="block truncate text-[11px] text-muted mt-0.5">
+                            {command.description}
+                          </span>
+                        )}
+                      </span>
                       <span
                         className={
                           'shrink-0 rounded-full border px-1.5 py-0.5 text-[10px] ' +

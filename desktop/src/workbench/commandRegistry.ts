@@ -1,4 +1,4 @@
-import { canonicalizePageKey } from './kernel.js';
+import { canonicalizePageKey, resolveIndexByPageKey } from './kernel.js';
 
 export type CommandSource = 'host' | 'plugin';
 
@@ -6,11 +6,23 @@ export type CommandContribution = {
   id: string;
   title: string;
   category?: string;
-  keywords?: string[];
   shortcut?: string;
+  description?: string;
+  keywords?: string[];
   pageKey?: string;
   panelId?: string;
   actionId?: string;
+};
+
+export type KernelCommandContribution = {
+  id: string;
+  title: string;
+  section?: string;
+  category?: string;
+  description?: string;
+  shortcut?: string;
+  keywords?: string[];
+  pageKey?: string;
 };
 
 export type PluginManifestLike = {
@@ -49,6 +61,7 @@ export type RegisteredCommand = {
   id: string;
   title: string;
   category: string;
+  description?: string;
   keywords: string[];
   shortcut?: string;
   source: CommandSource;
@@ -63,6 +76,20 @@ export type CommandSearchHit = RegisteredCommand & { score: number };
 export type CommandGroup = {
   category: string;
   items: RegisteredCommand[];
+};
+
+export type PluginCommandExecutorDeps = {
+  navigateToPageKey: (pageKey: string) => void;
+  isPageEnabled?: (pageKey: string) => boolean;
+  openPluginDetail: (pluginId: string) => void;
+  openPanel?: (panelId: string, pluginId: string) => boolean;
+  invokePanelAction: (args: {
+    pluginId: string;
+    actionId: string;
+    payload?: Record<string, any>;
+  }) => Promise<any>;
+  onPanelSchema?: (pluginId: string, panelId: string | undefined, res: any) => void;
+  showToast: (message: string) => void;
 };
 
 const HOST_CATEGORY_ORDER = ['工作区', '管理', '系统', '扩展'];
@@ -137,6 +164,74 @@ function subsequenceScore(haystack: string, needle: string): number {
   return 0;
 }
 
+export function extractCommandMessage(res: any): string {
+  if (typeof res === 'string') return res.trim();
+  if (!res || typeof res !== 'object') return '';
+  for (const key of ['message', 'msg', 'notice', 'text', 'summary']) {
+    if (typeof res[key] === 'string' && res[key].trim()) return res[key].trim();
+  }
+  return '';
+}
+
+export async function executePluginCommand(
+  pluginId: string,
+  command: CommandContribution,
+  deps: PluginCommandExecutorDeps,
+): Promise<{ ok: boolean; mode: 'page' | 'panelAction' | 'panel' | 'detail'; message?: string; error?: string }> {
+  const title = String(command?.title || command?.id || pluginId);
+
+  if (command.pageKey) {
+    const canonical = canonicalizePageKey(command.pageKey);
+    if (resolveIndexByPageKey(canonical) < 0) {
+      const error = `无法执行「${title}」：目标页面「${command.pageKey}」不存在`;
+      deps.showToast(error);
+      return { ok: false, mode: 'page', error };
+    }
+    if (deps.isPageEnabled && !deps.isPageEnabled(canonical)) {
+      const error = `无法执行「${title}」：目标页面已停用`;
+      deps.showToast(error);
+      return { ok: false, mode: 'page', error };
+    }
+    deps.navigateToPageKey(canonical);
+    return { ok: true, mode: 'page' };
+  }
+
+  if (command.actionId) {
+    try {
+      const res = await deps.invokePanelAction({
+        pluginId,
+        actionId: command.actionId,
+        payload: {},
+      });
+      deps.onPanelSchema?.(pluginId, command.panelId, res);
+      if (command.panelId) {
+        deps.openPanel?.(command.panelId, pluginId);
+      }
+      const message = extractCommandMessage(res) || `已执行「${title}」`;
+      deps.showToast(message);
+      return { ok: true, mode: 'panelAction', message };
+    } catch (err: any) {
+      const reason = err instanceof Error && err.message ? err.message : String(err || '未知错误');
+      const error = `执行「${title}」失败：${reason}`;
+      deps.showToast(error);
+      return { ok: false, mode: 'panelAction', error };
+    }
+  }
+
+  if (command.panelId) {
+    const opened = deps.openPanel ? deps.openPanel(command.panelId, pluginId) : false;
+    if (!opened) {
+      const error = `无法打开面板「${command.panelId}」：面板未注册或已停用`;
+      deps.showToast(error);
+      return { ok: false, mode: 'panel', error };
+    }
+    return { ok: true, mode: 'panel' };
+  }
+
+  deps.openPluginDetail(pluginId);
+  return { ok: true, mode: 'detail' };
+}
+
 export function scoreCommand(command: RegisteredCommand, query: string): number {
   const q = normalizeQuery(query);
   if (!q) return 1;
@@ -144,6 +239,7 @@ export function scoreCommand(command: RegisteredCommand, query: string): number 
   const compactTitle = title.replace(/\s+/g, '');
   const id = command.id.toLowerCase();
   const category = command.category.toLowerCase();
+  const description = String(command.description || '').toLowerCase();
   const pluginName = String(command.pluginName || '').toLowerCase();
   const keywords = command.keywords.map((item) => item.toLowerCase());
   const titlePinyin = pinyinInitials(command.title);
@@ -157,6 +253,7 @@ export function scoreCommand(command: RegisteredCommand, query: string): number 
   if (includesLoose(compactTitle, q) || includesLoose(title, q)) return 74;
   if (titlePinyin.includes(q)) return 68;
   if (keywords.some((item) => item.includes(q) || pinyinInitials(item).includes(q))) return 60;
+  if (description && (description.includes(q) || pinyinInitials(description).includes(q))) return 52;
   if (id.includes(q) || category.includes(q) || pluginName.includes(q)) return 48;
   if (keywordPinyin.includes(q)) return 42;
   return Math.max(subsequenceScore(compactTitle, q), subsequenceScore(titlePinyin, q));
@@ -259,10 +356,14 @@ export function collectPluginCommands(
       if (seen.has(id)) continue;
       seen.add(id);
       const pageKey = item.pageKey ? canonicalizePageKey(item.pageKey) : undefined;
+      const description = typeof item.description === 'string' && item.description.trim()
+        ? item.description.trim()
+        : undefined;
       commands.push({
         id,
         title,
         category: String(item.category || pluginName || '扩展'),
+        ...(description ? { description } : {}),
         keywords: [...asStringArray(item.keywords), pluginName, pluginId, localId],
         shortcut: item.shortcut,
         source: 'plugin',
@@ -280,35 +381,49 @@ type HostCommandDef = {
   id: string;
   title: string;
   category: string;
+  description?: string;
   keywords: string[];
   shortcut?: string;
   pageKey?: string;
+  navTarget?: boolean;
   run: (actions: CommandHostActions) => void | Promise<void>;
 };
 
 export const HOST_COMMAND_DEFS: readonly HostCommandDef[] = [
   {
     id: 'host.nav.overview',
-    title: '跳转概览',
+    title: '概览',
     category: '工作区',
-    keywords: ['概览', '首页', 'overview', 'gl', 'gailan'],
+    keywords: ['工作台概览', '跳转概览', '首页', 'overview', 'gl', 'tzgl', 'gailan'],
     pageKey: 'overview',
+    navTarget: true,
     run: (actions) => actions.navigate('overview'),
   },
   {
     id: 'host.nav.plugins',
     title: '插件管理',
     category: '工作区',
-    keywords: ['插件', 'plugins', 'cj', 'chajian'],
+    keywords: ['插件', '插件中心', 'plugins', 'cj', 'cjgl', 'chajian'],
     pageKey: 'plugins',
+    navTarget: true,
     run: (actions) => actions.navigate('plugins'),
+  },
+  {
+    id: 'host.nav.playground',
+    title: '演练场',
+    category: '工作区',
+    keywords: ['演练', '调试', '多模态演练场', 'playground', 'ylc', 'yanlianchang'],
+    pageKey: 'playground',
+    navTarget: true,
+    run: (actions) => actions.navigate('playground'),
   },
   {
     id: 'host.nav.routes',
     title: '路由策略',
     category: '工作区',
-    keywords: ['路由', 'routes', 'route', 'ly', 'luyou'],
+    keywords: ['路由', 'routes', 'route', 'ly', 'lycl', 'luyou'],
     pageKey: 'route',
+    navTarget: true,
     run: (actions) => actions.navigate('route'),
   },
   {
@@ -317,22 +432,34 @@ export const HOST_COMMAND_DEFS: readonly HostCommandDef[] = [
     category: '工作区',
     keywords: ['任务', '作品', 'tasks', 'rw', 'renwu'],
     pageKey: 'tasks',
+    navTarget: true,
     run: (actions) => actions.navigate('tasks'),
   },
   {
-    id: 'host.nav.playground',
-    title: '演练场',
-    category: '工作区',
-    keywords: ['演练', '调试', 'playground', 'ylc', 'yanlianchang'],
-    pageKey: 'playground',
-    run: (actions) => actions.navigate('playground'),
+    id: 'host.nav.usage',
+    title: '用量统计',
+    category: '管理',
+    keywords: ['用量', '统计', '消费', '报表', 'usage', 'stats', 'yl', 'yltj', 'yongliang'],
+    pageKey: 'usage',
+    navTarget: true,
+    run: (actions) => actions.navigate('usage'),
+  },
+  {
+    id: 'host.keys',
+    title: 'API 接入',
+    category: '管理',
+    keywords: ['子密钥', '管理子密钥', '密钥', '接入', 'keys', 'access', 'glzmy', 'miyao'],
+    pageKey: 'keys',
+    navTarget: true,
+    run: (actions) => actions.openAccessKeys(),
   },
   {
     id: 'host.nav.mcp',
     title: 'MCP 服务',
     category: '管理',
-    keywords: ['mcp', '协议', '服务'],
+    keywords: ['mcp', '协议', '服务', '工具'],
     pageKey: 'mcp',
+    navTarget: true,
     run: (actions) => actions.navigate('mcp'),
   },
   {
@@ -341,6 +468,7 @@ export const HOST_COMMAND_DEFS: readonly HostCommandDef[] = [
     category: '管理',
     keywords: ['设置', 'settings', 'xtsz', 'shezhi'],
     pageKey: 'settings',
+    navTarget: true,
     run: (actions) => actions.navigate('settings'),
   },
   {
@@ -352,18 +480,10 @@ export const HOST_COMMAND_DEFS: readonly HostCommandDef[] = [
     run: (actions) => actions.openDiagnostics(),
   },
   {
-    id: 'host.keys',
-    title: '管理子密钥',
-    category: '管理',
-    keywords: ['子密钥', '密钥', '接入', 'keys', 'glzmy', 'miyao'],
-    pageKey: 'keys',
-    run: (actions) => actions.openAccessKeys(),
-  },
-  {
     id: 'host.refreshQuotas',
     title: '刷新全部账号额度',
     category: '系统',
-    keywords: ['刷新', '额度', '配额', 'quota', 'sxqbzhed', 'edu'],
+    keywords: ['刷新', '额度', '配额', '强制刷新', 'quota', 'sxqbzhed', 'edu'],
     run: (actions) => actions.refreshAllQuotas(),
   },
 ];
@@ -376,6 +496,7 @@ export function listHostCommands(actions: CommandHostActions): RegisteredCommand
     id: item.id,
     title: item.title,
     category: item.category,
+    ...(item.description ? { description: item.description } : {}),
     keywords: item.keywords,
     shortcut: item.shortcut,
     source: 'host' as const,
@@ -384,22 +505,72 @@ export function listHostCommands(actions: CommandHostActions): RegisteredCommand
   }));
 }
 
+export function collectKernelCommands(
+  kernelCommands: KernelCommandContribution[] | undefined,
+  actions: CommandHostActions,
+  existingIds: Set<string>,
+  coveredNavPageKeys: Set<string>,
+): RegisteredCommand[] {
+  if (!Array.isArray(kernelCommands) || kernelCommands.length === 0) return [];
+  const out: RegisteredCommand[] = [];
+  for (const item of kernelCommands) {
+    const id = String(item?.id || '').trim();
+    const title = String(item?.title || '').trim();
+    if (!id || !title || existingIds.has(id)) continue;
+    const pageKey = item.pageKey ? canonicalizePageKey(item.pageKey) : undefined;
+    if (pageKey) {
+      if (actions.isPageEnabled && !actions.isPageEnabled(pageKey)) continue;
+      if (coveredNavPageKeys.has(pageKey)) continue;
+      coveredNavPageKeys.add(pageKey);
+    }
+    existingIds.add(id);
+    const description =
+      typeof item.description === 'string' && item.description.trim() ? item.description.trim() : undefined;
+    out.push({
+      id,
+      title,
+      category: String(item.category || item.section || '系统'),
+      ...(description ? { description } : {}),
+      keywords: [...asStringArray(item.keywords), id, ...(pageKey ? [pageKey] : [])],
+      shortcut: item.shortcut,
+      source: 'host',
+      pageKey,
+      run: () => {
+        if (pageKey) actions.navigate(pageKey);
+      },
+    });
+  }
+  return out;
+}
+
 export function buildCommandRegistry(input: {
   actions: CommandHostActions;
   products?: PluginManifestLike[];
   installed?: PluginRecordLike[];
+  kernelCommands?: KernelCommandContribution[];
 }): RegisteredCommand[] {
   const host = listHostCommands(input.actions);
+  const seenIds = new Set(host.map((item) => item.id));
+  const coveredNavPageKeys = new Set(
+    HOST_COMMAND_DEFS.filter((def) => def.navTarget && def.pageKey && seenIds.has(def.id)).map((def) =>
+      canonicalizePageKey(def.pageKey!),
+    ),
+  );
+  const kernelExtras = collectKernelCommands(
+    input.kernelCommands,
+    input.actions,
+    seenIds,
+    coveredNavPageKeys,
+  );
   const plugins = collectEnabledPluginManifests({
     products: input.products,
     installed: input.installed,
   });
   const pluginCommands = collectPluginCommands(plugins, input.actions);
-  const seen = new Set(host.map((item) => item.id));
-  const merged = [...host];
+  const merged = [...host, ...kernelExtras];
   for (const command of pluginCommands) {
-    if (seen.has(command.id)) continue;
-    seen.add(command.id);
+    if (seenIds.has(command.id)) continue;
+    seenIds.add(command.id);
     merged.push(command);
   }
   return merged;

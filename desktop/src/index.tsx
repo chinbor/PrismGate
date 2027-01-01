@@ -73,9 +73,15 @@ import {
 import {
   buildCommandRegistry,
   detectShortcutLabel,
+  executePluginCommand,
   type CommandContribution,
   type RegisteredCommand,
 } from './workbench/commandRegistry.js';
+import {
+  createPanelStateController,
+  panelStateKey,
+  type PanelRuntimeState,
+} from './workbench/panelState.js';
 import { creditsDisplayFor, normalizeMetrics } from './format.js';
 declare global {
   interface Window {
@@ -92,7 +98,6 @@ async function api(action: string, args: any = {}) {
   return r.data;
 }
 const pages = CORE_VIEW_REGISTRY.map((view) => [view.pageKey, view.title, view.glyph] as const);
-const pageKeys = pages.map((x) => x[0]);
 const nav = pages.map((x) => x[1]);
 const glyph = pages.map((x) => x[2]);
 type PluginsTab = 'installed' | 'official' | 'community' | 'core';
@@ -103,6 +108,7 @@ const labels: Record<string, string> = {
   image: '图像',
   speech: '语音',
   audio: '音频',
+  transcribe: '转写',
   music: '音乐',
   web: 'Web',
   build: 'Build',
@@ -552,6 +558,7 @@ function App() {
       installed: [],
       registeredThemes: [],
       registeredPanels: [],
+      missingDependencies: [],
       settings: { refresh: 10, start: 1, theme: 'dark', themeId: '', enableTray: true, closeToBackground: true, autoLaunch: false },
       official: [],
       community: [],
@@ -570,16 +577,12 @@ function App() {
     [overviewQuotas, setOverviewQuotas] = useState<any[]>([]),
     [overviewQuotasLoading, setOverviewQuotasLoading] = useState(false),
     [activePanelId, setActivePanelId] = useState(''),
-    [panelLiveSchema, setPanelLiveSchema] = useState<PanelSchema | null>(null),
-    [panelQueryLoading, setPanelQueryLoading] = useState(false),
-    [panelQueryError, setPanelQueryError] = useState(''),
-    [panelDynamic, setPanelDynamic] = useState(false),
+    [panelStates, setPanelStates] = useState<Record<string, PanelRuntimeState>>({}),
     [page, P] = useState(1),
     [services, S] = useState<any[]>([]),
     [online, O] = useState(false),
     [taskQuery, setTaskQuery] = useState(''),
     [archiveQuery, setArchiveQuery] = useState(''),
-    [quickQuery, setQuickQuery] = useState(''),
     [commandPaletteOpen, setCommandPaletteOpen] = useState(false),
     [modelQuery, setModelQuery] = useState(''),
     [pluginQueries, setPluginQueries] = useState<Partial<Record<PluginsTab, string>>>({}),
@@ -635,6 +638,14 @@ function App() {
   const setCurrentPage = archive ? setArchivePage : setTaskPage;
   const previewSeqRef = useRef(0);
   const versionSeqRef = useRef(0);
+  const forceQuotaRefreshRef = useRef(false);
+  const quotaSeqRef = useRef(0);
+  const panelControllerRef = useRef<ReturnType<typeof createPanelStateController> | null>(null);
+  if (!panelControllerRef.current) {
+    panelControllerRef.current = createPanelStateController((snapshot) => {
+      setPanelStates(snapshot);
+    });
+  }
 
   const ext = cat.installed.find((x: any) => x.current.id === product);
   const nonProviderExt = isNonProviderExtension(ext);
@@ -668,8 +679,17 @@ function App() {
     managePanels = registeredPanels.filter((item) => panelGroupOf(item) === 'manage'),
     extensionPanels = registeredPanels.filter((item) => panelGroupOf(item) === 'extensions'),
     activePanel = activePanelId ? registeredPanels.find((item) => item.id === activePanelId) : undefined,
+    activePanelKey = activePanel ? panelStateKey(activePanel.pluginId, activePanel.id) : '',
+    activePanelRuntime = activePanelKey
+      ? panelStates[activePanelKey] || {
+          schema: null,
+          loading: false,
+          error: '',
+          dynamic: Boolean(activePanel?.dynamic || activePanel?.refreshable),
+        }
+      : null,
     activePanelView = activePanel
-      ? { ...activePanel, schema: panelLiveSchema || activePanel.schema || {} }
+      ? { ...activePanel, schema: activePanelRuntime?.schema || activePanel.schema || {} }
       : undefined,
     activeThemeId = typeof cat.settings?.themeId === 'string' ? cat.settings.themeId : '',
     activeCustomTheme = activeThemeId
@@ -912,48 +932,139 @@ function App() {
     if (idx >= 0) setPage(idx, id, detail);
   };
   const pluginsPageIndex = resolveIndexByPageKey('plugins');
-  const openPluginSurface = (pluginId: string) => {
-    const panel = registeredPanels.find((item) => item.pluginId === pluginId || item.id === pluginId);
-    if (panel) {
-      setActivePanelId(panel.id);
-      D(false);
-      Prod('');
-      M('');
-      E('');
-      setCommandPaletteOpen(false);
-      return;
+  const fetchOverviewQuotas = async (forceRefresh = false) => {
+    const reqSeq = ++quotaSeqRef.current;
+    const activeList = [
+      ...products,
+      ...enabledExtensions
+        .map((e: any) => e?.current)
+        .filter((c: any) => c?.id && !products.some((p) => p.id === c.id)),
+    ];
+    setOverviewQuotasLoading(true);
+    const results = await Promise.all(
+      activeList.map(async (item) => {
+        try {
+          const accs = await api('accounts', {
+            product: item.id,
+            includeIdentity: true,
+            includeBenefits: true,
+            ...(forceRefresh ? { refreshInfo: true } : {}),
+          });
+          if (!Array.isArray(accs)) return null;
+          const activeAccs = accs.filter((a: any) => a && a.enabled !== false);
+          if (!activeAccs.length) return null;
+          const mapped = activeAccs.map((a: any, idx: number) => {
+            const info = a.accountInfo || {};
+            const display = creditsDisplayFor(info, item.creditsDisplay);
+            const metrics = normalizeMetrics(info.metrics);
+            const hasQuotaData = Boolean(
+              info.tier ||
+                typeof info.credits === 'number' ||
+                typeof info.tokens === 'number' ||
+                typeof info.computeUnits === 'number' ||
+                typeof info.runtimeCount === 'number' ||
+                (Array.isArray(info.eligibleGpus) && info.eligibleGpus.length > 0) ||
+                (Array.isArray(info.quotas) && info.quotas.length > 0) ||
+                metrics.length > 0,
+            );
+            return {
+              accountId: String(a.id || a.profileId || idx),
+              label: String(a.identity || a.label || a.name || `账号 ${idx + 1}`),
+              tier: info.tier ?? null,
+              quotaState: typeof info.quotaState === 'string' ? info.quotaState : undefined,
+              credits: typeof info.credits === 'number' ? info.credits : null,
+              creditsLabel: display.label,
+              creditsUnit: display.unit,
+              creditsCurrency: display.currency,
+              tokens: typeof info.tokens === 'number' ? info.tokens : null,
+              computeUnits: typeof info.computeUnits === 'number' ? info.computeUnits : null,
+              unitsPerHour: typeof info.unitsPerHour === 'number' ? info.unitsPerHour : null,
+              runtimeCount: typeof info.runtimeCount === 'number' ? info.runtimeCount : null,
+              eligibleGpus: Array.isArray(info.eligibleGpus) ? info.eligibleGpus : undefined,
+              quotas: Array.isArray(info.quotas) ? info.quotas : undefined,
+              metrics,
+              note: typeof info.note === 'string' ? info.note : undefined,
+              hasQuotaData,
+            };
+          });
+          const hasAnyQuota = mapped.some((m) => m.hasQuotaData);
+          const first = mapped.find((m) => m.hasQuotaData) || mapped[0];
+          return {
+            pluginId: item.id,
+            pluginName: item.name || item.id,
+            creditsLabel: item.creditsDisplay?.label || first.creditsLabel,
+            creditsUnit: item.creditsDisplay?.unit || first.creditsUnit,
+            creditsCurrency: item.creditsDisplay?.currency || first.creditsCurrency,
+            metrics: normalizeMetrics(item.metrics),
+            accountCount: mapped.length,
+            hasQuotaData: hasAnyQuota,
+            tier: first.tier,
+            quotaState: first.quotaState,
+            credits: first.credits,
+            tokens: first.tokens,
+            computeUnits: first.computeUnits,
+            unitsPerHour: first.unitsPerHour,
+            runtimeCount: first.runtimeCount,
+            eligibleGpus: first.eligibleGpus,
+            quotas: first.quotas,
+            note: first.note,
+            accounts: mapped,
+          };
+        } catch {
+          return null;
+        }
+      }),
+    );
+    if (reqSeq === quotaSeqRef.current) {
+      setOverviewQuotas(results.filter(Boolean));
+      setOverviewQuotasLoading(false);
     }
-    navigateToPageKey('plugins', pluginId, true);
+    return results.filter(Boolean);
+  };
+  const openRegisteredPanel = (panelId: string, pluginId?: string): boolean => {
+    const matched = registeredPanels.find(
+      (item) =>
+        (item.id === panelId || item.pluginId === panelId) &&
+        (!pluginId || item.pluginId === pluginId || item.id === panelId),
+    );
+    if (!matched) return false;
+    setActivePanelId(matched.id);
+    D(false);
+    Prod('');
+    M('');
+    E('');
+    setCommandPaletteOpen(false);
+    return true;
   };
   const dispatchPluginCommand = async (pluginId: string, command: CommandContribution) => {
-    if (command.pageKey) {
-      navigateToPageKey(command.pageKey);
-      return;
-    }
-    if (command.panelId) {
-      setActivePanelId(command.panelId);
-      D(false);
-      Prod('');
-      M('');
-      E('');
-      setCommandPaletteOpen(false);
-      return;
-    }
-    try {
-      await api('panelAction', {
-        pluginId,
-        actionId: command.actionId || command.id,
-        payload: {},
-      });
-      openPluginSurface(pluginId);
-      showToast('已派发插件命令');
-    } catch {
-      openPluginSurface(pluginId);
-    }
+    await executePluginCommand(pluginId, command, {
+      navigateToPageKey: (pageKey) => navigateToPageKey(pageKey),
+      isPageEnabled: (pageKey) => workbench.isPageEnabled(pageKey),
+      openPluginDetail: (id) => navigateToPageKey('plugins', id, true),
+      openPanel: (panelId, pid) => openRegisteredPanel(panelId, pid),
+      invokePanelAction: (args) => api('panelAction', args),
+      onPanelSchema: (pid, panelId, res) => {
+        const schema = extractPanelSchema(res);
+        if (!schema) return;
+        const targetPanel = registeredPanels.find(
+          (item) =>
+            (panelId && item.id === panelId && item.pluginId === pid) || item.pluginId === pid,
+        );
+        if (!targetPanel) return;
+        const key = panelStateKey(targetPanel.pluginId, targetPanel.id);
+        const ctrl = panelControllerRef.current!;
+        if (ctrl.getActiveKey() === key) {
+          const token = ctrl.begin(key, { silent: true, dynamic: true, preserveSchema: true });
+          ctrl.commit(token, { schema, dynamic: true, error: '', loading: false });
+        }
+      },
+      showToast,
+    });
   };
   const commandRegistry = buildCommandRegistry({
     products,
     installed: cat.installed,
+    kernelCommands: cat.kernelContributions?.commands,
     actions: {
       navigate: (pageKey) => navigateToPageKey(pageKey),
       openDiagnostics: () => {
@@ -961,10 +1072,20 @@ function App() {
         navigateToPageKey('settings');
       },
       openAccessKeys: () => navigateToPageKey('keys'),
-      refreshAllQuotas: () => {
-        navigateToPageKey('overview');
-        refresh((n) => n + 1);
-        showToast('正在刷新全部账号额度');
+      refreshAllQuotas: async () => {
+        if (workbench.isPageEnabled('overview')) {
+          forceQuotaRefreshRef.current = true;
+          showToast('正在强制刷新全部账号额度…');
+          if (!activePanel && !details && pages[page][0] === 'overview') {
+            refresh((n) => n + 1);
+          } else {
+            navigateToPageKey('overview');
+          }
+          return;
+        }
+        showToast('正在强制刷新全部账号额度…');
+        await fetchOverviewQuotas(true);
+        showToast('全部账号额度已刷新');
       },
       dispatchPluginCommand,
       isPageEnabled: (pageKey) => workbench.isPageEnabled(pageKey),
@@ -975,7 +1096,9 @@ function App() {
     try {
       await command.run();
     } catch (e) {
-      E((e as Error).message);
+      const message = (e as Error)?.message || '命令执行失败';
+      E(message);
+      showToast(message);
     }
   };
   useEffect(
@@ -992,48 +1115,53 @@ function App() {
       navigateToPageKey('plugins');
     }
   }, [activePanelId, catalogLoaded, registeredPanels]);
-  const loadPanelQuery = async (pluginId: string, silent = false) => {
-    if (!pluginId) return;
-    const panel = registeredPanels.find((item) => item.pluginId === pluginId || item.id === pluginId);
-    const canQuery = Boolean(panel?.dynamic || panel?.refreshable || !panel?.schema);
+  const loadPanelQuery = async (panel: RegisteredPanelItem, silent = false) => {
+    const key = panelStateKey(panel.pluginId, panel.id);
+    if (!panel.pluginId || !key) return;
+    const ctrl = panelControllerRef.current!;
+    const canQuery = Boolean(panel.dynamic || panel.refreshable || !panel.schema);
     if (!canQuery) {
-      setPanelLiveSchema(null);
-      setPanelDynamic(false);
-      setPanelQueryError('');
-      setPanelQueryLoading(false);
+      ctrl.setStatic(key, { dynamic: false, error: '' });
       return;
     }
-    if (!silent) setPanelQueryLoading(true);
+    const token = ctrl.begin(key, {
+      silent,
+      dynamic: Boolean(panel.dynamic || panel.refreshable),
+      preserveSchema: silent,
+    });
     try {
-      const res = await api('panelQuery', { pluginId });
+      const res = await api('panelQuery', { pluginId: panel.pluginId });
       const schema = extractPanelSchema(res);
       if (schema) {
-        setPanelLiveSchema(schema);
-        setPanelDynamic(true);
-        setPanelQueryError('');
+        ctrl.commit(token, {
+          schema,
+          dynamic: true,
+          error: '',
+          loading: false,
+        });
       } else {
-        setPanelLiveSchema(null);
-        setPanelDynamic(Boolean(panel?.dynamic));
-        setPanelQueryError(panel?.schema ? '' : '动态面板未返回可渲染内容');
+        ctrl.commit(token, {
+          schema: null,
+          dynamic: Boolean(panel.dynamic),
+          error: panel.schema ? '' : '动态面板未返回可渲染内容',
+          loading: false,
+        });
       }
     } catch (e: any) {
-      setPanelLiveSchema(null);
-      setPanelDynamic(Boolean(panel?.dynamic || panel?.refreshable));
-      setPanelQueryError(panel?.schema ? '' : e?.message || '动态面板暂时无法加载');
-    } finally {
-      setPanelQueryLoading(false);
+      ctrl.commit(token, {
+        schema: null,
+        dynamic: Boolean(panel.dynamic || panel.refreshable),
+        error: panel.schema ? '' : e?.message || '动态面板暂时无法加载',
+        loading: false,
+      });
     }
   };
   useEffect(() => {
-    setPanelLiveSchema(null);
-    setPanelQueryError('');
-    setPanelDynamic(Boolean(activePanel?.dynamic || activePanel?.refreshable));
-    if (!activePanel?.pluginId) {
-      setPanelQueryLoading(false);
-      return;
-    }
-    void loadPanelQuery(activePanel.pluginId);
-  }, [activePanel?.pluginId, seq]);
+    const ctrl = panelControllerRef.current!;
+    ctrl.setActiveKey(activePanelKey);
+    if (!activePanel?.pluginId || !activePanelKey) return;
+    void loadPanelQuery(activePanel);
+  }, [activePanelKey, seq]);
   useEffect(() => {
     if (!activePanel && !details && !workbench.isPageEnabled(pages[page][0])) {
       navigateToPageKey('plugins');
@@ -1341,86 +1469,10 @@ function App() {
           if (live && u) setOverviewStats(u);
         })
         .catch(() => {});
-      const activeList = [
-        ...products,
-        ...enabledExtensions
-          .map((e: any) => e?.current)
-          .filter((c: any) => c?.id && !products.some((p) => p.id === c.id)),
-      ];
-      setOverviewQuotasLoading(true);
-      Promise.all(
-        activeList.map(async (item) => {
-          try {
-            const accs = await api('accounts', { product: item.id, includeIdentity: true, includeBenefits: true });
-            if (!Array.isArray(accs)) return null;
-            const activeAccs = accs.filter((a: any) => a && a.enabled !== false);
-            if (!activeAccs.length) return null;
-            const mapped = activeAccs.map((a: any, idx: number) => {
-              const info = a.accountInfo || {};
-              const display = creditsDisplayFor(info, item.creditsDisplay);
-              const metrics = normalizeMetrics(info.metrics);
-              const hasQuotaData = Boolean(
-                info.tier ||
-                  typeof info.credits === 'number' ||
-                  typeof info.tokens === 'number' ||
-                  typeof info.computeUnits === 'number' ||
-                  typeof info.runtimeCount === 'number' ||
-                  (Array.isArray(info.eligibleGpus) && info.eligibleGpus.length > 0) ||
-                  (Array.isArray(info.quotas) && info.quotas.length > 0) ||
-                  metrics.length > 0,
-              );
-              return {
-                accountId: String(a.id || a.profileId || idx),
-                label: String(a.identity || a.label || a.name || `账号 ${idx + 1}`),
-                tier: info.tier ?? null,
-                quotaState: typeof info.quotaState === 'string' ? info.quotaState : undefined,
-                credits: typeof info.credits === 'number' ? info.credits : null,
-                creditsLabel: display.label,
-                creditsUnit: display.unit,
-                creditsCurrency: display.currency,
-                tokens: typeof info.tokens === 'number' ? info.tokens : null,
-                computeUnits: typeof info.computeUnits === 'number' ? info.computeUnits : null,
-                unitsPerHour: typeof info.unitsPerHour === 'number' ? info.unitsPerHour : null,
-                runtimeCount: typeof info.runtimeCount === 'number' ? info.runtimeCount : null,
-                eligibleGpus: Array.isArray(info.eligibleGpus) ? info.eligibleGpus : undefined,
-                quotas: Array.isArray(info.quotas) ? info.quotas : undefined,
-                metrics,
-                note: typeof info.note === 'string' ? info.note : undefined,
-                hasQuotaData,
-              };
-            });
-            const hasAnyQuota = mapped.some((m) => m.hasQuotaData);
-            const first = mapped.find((m) => m.hasQuotaData) || mapped[0];
-            return {
-              pluginId: item.id,
-              pluginName: item.name || item.id,
-              creditsLabel: item.creditsDisplay?.label || first.creditsLabel,
-              creditsUnit: item.creditsDisplay?.unit || first.creditsUnit,
-              creditsCurrency: item.creditsDisplay?.currency || first.creditsCurrency,
-              metrics: normalizeMetrics(item.metrics),
-              accountCount: mapped.length,
-              hasQuotaData: hasAnyQuota,
-              tier: first.tier,
-              quotaState: first.quotaState,
-              credits: first.credits,
-              tokens: first.tokens,
-              computeUnits: first.computeUnits,
-              unitsPerHour: first.unitsPerHour,
-              runtimeCount: first.runtimeCount,
-              eligibleGpus: first.eligibleGpus,
-              quotas: first.quotas,
-              note: first.note,
-              accounts: mapped,
-            };
-          } catch {
-            return null;
-          }
-        }),
-      ).then((results) => {
-        if (live) {
-          setOverviewQuotas(results.filter(Boolean));
-          setOverviewQuotasLoading(false);
-        }
+      const forceRefresh = forceQuotaRefreshRef.current;
+      forceQuotaRefreshRef.current = false;
+      void fetchOverviewQuotas(forceRefresh).then(() => {
+        if (forceRefresh && live) showToast('全部账号额度已刷新');
       });
     }
     if (mode === 'mcp') {
@@ -1866,37 +1918,52 @@ function App() {
   const endpointUrl = cat.apiPort ? 'http://127.0.0.1:' + cat.apiPort + '/v1' : '';
   function body() {
     if (activePanel && activePanelView) {
+      const panelDynamic = Boolean(activePanelRuntime?.dynamic);
+      const panelLoading = Boolean(activePanelRuntime?.loading);
+      const panelError = activePanelRuntime?.error || '';
+      const currentPanel = activePanel;
+      const currentKey = activePanelKey;
       return (
         <DeclarativePanelView
+          key={currentKey}
           panel={activePanelView}
           onCopy={copyText}
           dynamic={panelDynamic}
-          loading={panelQueryLoading}
-          error={panelQueryError || undefined}
+          loading={panelLoading}
+          error={panelError || undefined}
           onRefresh={
             panelDynamic
               ? () => {
-                  void loadPanelQuery(activePanel.pluginId);
+                  void loadPanelQuery(currentPanel);
                 }
               : undefined
           }
           onAction={async (actionId, payload) => {
+            const ctrl = panelControllerRef.current!;
+            const token = ctrl.begin(currentKey, { silent: true, dynamic: true, preserveSchema: true });
             try {
               const res = await api('panelAction', {
-                pluginId: activePanel.pluginId,
+                pluginId: currentPanel.pluginId,
                 actionId,
                 payload,
               });
+              if (!ctrl.isCurrent(token)) return;
               const schema = extractPanelSchema(res);
               if (schema) {
-                setPanelLiveSchema(schema);
-                setPanelDynamic(true);
-                setPanelQueryError('');
+                ctrl.commit(token, {
+                  schema,
+                  dynamic: true,
+                  error: '',
+                  loading: false,
+                });
                 return;
               }
-              await loadPanelQuery(activePanel.pluginId, true);
+              await loadPanelQuery(currentPanel, true);
             } catch (e: any) {
-              setPanelQueryError(e?.message || '面板操作失败');
+              ctrl.commit(token, {
+                error: e?.message || '面板操作失败',
+                loading: false,
+              });
             }
           }}
         />
@@ -1994,6 +2061,10 @@ function App() {
             dailySeries={overviewStats?.daily_series}
             accountQuotas={overviewQuotas}
             quotasLoading={overviewQuotasLoading}
+            showRecentTasks={
+              resolveCorePlugins(cat.corePlugins).find((item) => item.id === 'core.overview')?.config
+                ?.showRecentTasks !== false
+            }
             onOpenTasks={workbench.isPageEnabled('tasks') ? () => navigateToPageKey('tasks') : undefined}
             onOpenPlayground={workbench.isPageEnabled('playground') ? () => navigateToPageKey('playground') : undefined}
             onOpenDiagnostics={() => {
@@ -2037,6 +2108,7 @@ function App() {
             usageByProduct={usageByProduct}
             corePlugins={cat.corePlugins}
             workspaceProfiles={cat.workspaceProfiles}
+            missingDependencies={Array.isArray(cat.missingDependencies) ? cat.missingDependencies : []}
             tr={tr}
             renderLogo={(item, boxed = true) => logo(item, boxed)}
             onOpenPlugin={(id) => navigateToPageKey('plugins', id, true)}
@@ -2410,6 +2482,7 @@ function App() {
           <McpPage
             clientTab={clientTab}
             setClientTab={setClientTab}
+            apiPort={typeof cat.apiPort === 'number' ? cat.apiPort : 0}
             mcpInfo={mcpInfo}
             loading={loading}
             onRefresh={() =>
@@ -3120,8 +3193,6 @@ function App() {
         }}
         spec={spec}
         setSpec={V}
-        q={quickQuery}
-        setQ={setQuickQuery}
         src={src}
         setSrc={A}
         info={info}
@@ -3136,12 +3207,7 @@ function App() {
         loading={loading}
         err={err}
         setErr={E}
-        nav={nav}
-        glyph={glyph}
-        pageKeys={pageKeys}
-        enabledPageKeys={workbench.enabledPageKeys}
         products={products}
-        match={matches(quickQuery)}
         tr={tr}
         state={state}
         logo={logo}
@@ -3152,7 +3218,6 @@ function App() {
             await api('openUrl', { url });
           })
         }
-        setPage={setPage}
         mutate={mutate}
         preview={preview}
         openVersionHistory={openVersionHistory}
