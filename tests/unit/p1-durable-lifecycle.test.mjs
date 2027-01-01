@@ -397,6 +397,25 @@ test('日志和插件错误体递归脱敏，保留模型和 token 用量', asyn
   assert.deepEqual(body.usage, { total_tokens: 123, tokens: 456 });
 });
 
+test('嵌套序列化错误中的凭据不得进入响应、任务库或幂等回放', async t => {
+  const nested = JSON.stringify({
+    body: JSON.stringify({
+      oauth_token: 'FAKE_OAUTH',
+      access_key: 'FAKE_ACCESS',
+      Cookie: 'sid=FAKE_FIRST; second=FAKE_SECOND',
+    }),
+  });
+  const { db, run } = jobsFixture(t, () => ({
+    status: 200, state: 'failed', body: { error: { message: nested } },
+  }));
+  const first = await run('execute', submit);
+  assert.doesNotMatch(JSON.stringify(first.body), /FAKE_/);
+  const stored = db.prepare('SELECT result FROM jobs WHERE request=?').get('once');
+  assert.doesNotMatch(String(stored?.result || ''), /FAKE_/);
+  const replay = await run('execute', submit);
+  assert.doesNotMatch(JSON.stringify(replay.body), /FAKE_/);
+});
+
 function httpFixture(t, respond) {
   const home = mkdtempSync(join(sandbox, 'http-'));
   const baseUrl = 'http://127.0.0.1:1/v1';

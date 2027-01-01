@@ -531,12 +531,22 @@ const execute = executor(home, pluginHost, read, health);
 const executing = new Set<{ body: unknown }>();
 let held = 0;
 let closing = false;
+async function trackBusy<T>(work: () => Promise<T>): Promise<T> {
+  held++;
+  try {
+    if (closing) throw Error('网关正在停止，请稍后重试');
+    return await work();
+  } finally {
+    held = Math.max(0, held - 1);
+  }
+}
 const gateway = Object.assign(async (action: string, args: any = {}, chunk?: (data: Buffer) => void) => {
   let terminal: 'task.finished' | 'task.failed' | undefined;
   const report = (id: string, event: 'task.started' | 'task.finished' | 'task.failed') => {
     if (event !== 'task.started') terminal = event;
     eventBus.publish(event, { requestId: id, taskId: id });
   };
+  if (action === 'models' || action === 'refreshModels') return trackBusy(() => execute(action, args, chunk, report));
   if (action !== 'execute' && action !== 'refreshTask') return execute(action, args, chunk, report);
   if (closing) return { status: 503, body: { error: '网关正在停止，请稍后重试' } };
   let current = action === 'refreshTask' ? execute.refreshRequest(args.id, args.port) : args;
@@ -577,6 +587,24 @@ const gateway = Object.assign(async (action: string, args: any = {}, chunk?: (da
   busy() { return Math.max(held, executing.size); },
   closing() { return closing; },
 });
+
+function pluginHasOpenJobs(product: string) {
+  try {
+    const tasks = new DatabaseSync(path.join(home, 'tasks.db'), { readOnly: true });
+    try {
+      return Boolean(tasks.prepare(
+        `SELECT 1 FROM jobs WHERE product=? AND (
+          status IN ('submitting','queued','running','processing')
+          OR (status='unknown' AND remote IS NOT NULL AND remote != '')
+        ) LIMIT 1`,
+      ).get(product));
+    } finally {
+      tasks.close();
+    }
+  } catch {
+    return false;
+  }
+}
 
 function scanActiveJobs(collect?: (value: unknown) => void, automatic = false) {
   const tasks = new DatabaseSync(path.join(home, 'tasks.db'), { readOnly: true });
@@ -1302,35 +1330,37 @@ async function dispatch(action: string, a: any): Promise<any> {
       return pluginHost.callPlugin(a.product, action, a);
     }
     case 'models':
-    case 'refreshModels': {
-      if (httpExt) {
-        if (!httpExt.enabled) return [];
-        return fetchHttpModels(httpExt.current, httpAccounts(httpExt.current.id));
-      }
-      return pluginHost.callPlugin(a.product, action, { accountId: a.accountId });
-    }
+    case 'refreshModels':
+      return trackBusy(async () => {
+        if (httpExt) {
+          if (!httpExt.enabled) return [];
+          return fetchHttpModels(httpExt.current, httpAccounts(httpExt.current.id));
+        }
+        return pluginHost.callPlugin(a.product, action, { accountId: a.accountId });
+      });
     case 'probeModels':
-      return probeModels(a, httpExt);
-    case 'testModel': {
-      const t0 = Date.now();
-      const available = httpExt
-        ? httpExt.enabled
-          ? await fetchHttpModels(httpExt.current, httpAccounts(a.product))
-          : []
-        : await pluginHost.callPlugin(a.product, 'models');
-      const candidate = available.find(
-        (m: any) => m.id === a.model && (!m.offline || m.canTestWhenOffline === true),
-      );
-      if (!candidate) throw Error('该模型当前无法试运行');
-      const provider = devMounts.get(a.product)?.item ?? products.find((p) => p.id === a.product) ?? installed[a.product]?.current;
-      const accountRequired = provider?.accountDriver !== 'none' && provider?.adapter !== 'node-stdio';
-      const activeAccounts = read('ext-accounts/' + a.product) ?? [];
-      const ranked =
-        Array.isArray(activeAccounts) && activeAccounts.length > 0
-          ? rankAccounts(a.product, { ...candidate, tiers: candidate.tiers ?? provider?.tiers }, activeAccounts, health.scheduler, health, accountRequired)
-          : candidate;
-      return testModel(a.product, ranked?.accountId ? ranked : candidate, a.prompt, !!httpExt, t0);
-    }
+      return trackBusy(() => probeModels(a, httpExt));
+    case 'testModel':
+      return trackBusy(async () => {
+        const t0 = Date.now();
+        const available = httpExt
+          ? httpExt.enabled
+            ? await fetchHttpModels(httpExt.current, httpAccounts(a.product))
+            : []
+          : await pluginHost.callPlugin(a.product, 'models');
+        const candidate = available.find(
+          (m: any) => m.id === a.model && (!m.offline || m.canTestWhenOffline === true),
+        );
+        if (!candidate) throw Error('该模型当前无法试运行');
+        const provider = devMounts.get(a.product)?.item ?? products.find((p) => p.id === a.product) ?? installed[a.product]?.current;
+        const accountRequired = provider?.accountDriver !== 'none' && provider?.adapter !== 'node-stdio';
+        const activeAccounts = read('ext-accounts/' + a.product) ?? [];
+        const ranked =
+          Array.isArray(activeAccounts) && activeAccounts.length > 0
+            ? rankAccounts(a.product, { ...candidate, tiers: candidate.tiers ?? provider?.tiers }, activeAccounts, health.scheduler, health, accountRequired)
+            : candidate;
+        return testModel(a.product, ranked?.accountId ? ranked : candidate, a.prompt, !!httpExt, t0);
+      });
     case 'settings': {
       const refresh = a.refresh === undefined ? settings.refresh : a.refresh;
       const start = a.start === undefined ? settings.start : a.start;
@@ -1672,6 +1702,8 @@ async function dispatch(action: string, a: any): Promise<any> {
       if (devMounts.has(targetId)) {
         throw Error('该插件正通过本地开发模式挂载，请移除 PRISMGATE_DEV_PLUGINS 配置后管理');
       }
+      if (action === 'uninstall' && pluginHasOpenJobs(targetId))
+        throw Error('该插件仍有未完成的任务，请等待完成或取消后再卸载');
       if (action === 'uninstall' && !Object.hasOwn(installed, a.id) && builtinIds.includes(targetId)) {
         await pluginHost.unregisterExternal(targetId, { drain: true });
         const dir = codeDir(targetId);

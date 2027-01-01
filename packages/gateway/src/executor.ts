@@ -245,13 +245,28 @@ function safeRejection(status: number, result: any, retry: number) {
   return status === 403 && /unauthorized|forbidden|access.denied|permission|account.(?:restricted|blocked)|model.(?:denied|not.allowed)|无权|权限|账号受限/i.test(reason);
 }
 
+function headerRemote(headers: unknown) {
+  if (!headers || typeof headers !== 'object') return;
+  const lower: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(headers as Record<string, unknown>)) lower[key.toLowerCase()] = value;
+  return ['x-task-id', 'x-job-id', 'x-remote-id', 'location']
+    .map(name => {
+      const value = lower[name];
+      return Array.isArray(value) ? String(value[0] ?? '').trim() : String(value ?? '').trim();
+    })
+    .find(value => value);
+}
+
+function pluginRejectionDetail(result: any) {
+  const remote = headerRemote(result?.headers);
+  return remote ? { ...result, remote, uncertain: true } : result;
+}
+
 // 错误体也可能含已受理的任务号。读不全、格式损坏或超限时保守地禁止重发。
 async function rejectionDetail(response: Response) {
-  const headerRemote = ['x-task-id', 'x-job-id', 'x-remote-id', 'location']
-    .map(name => response.headers.get(name)?.trim())
-    .find(value => value);
+  const headerRemoteValue = headerRemote(Object.fromEntries(response.headers.entries()));
   const reader = response.body?.getReader();
-  if (!reader) return headerRemote ? { remote: headerRemote, uncertain: true } : {};
+  if (!reader) return headerRemoteValue ? { remote: headerRemoteValue, uncertain: true } : {};
   try {
     const chunks: Uint8Array[] = [];
     let bytes = 0;
@@ -262,13 +277,13 @@ async function rejectionDetail(response: Response) {
       chunks.push(value);
     }
     const text = Buffer.concat(chunks).toString('utf8').trim();
-    const headerEvidence = headerRemote ? { remote: headerRemote, uncertain: true } : {};
+    const headerEvidence = headerRemoteValue ? { remote: headerRemoteValue, uncertain: true } : {};
     if (!text) return headerEvidence;
     if (/^[{\[]/.test(text) || response.headers.get('content-type')?.includes('json')) {
       const parsed = JSON.parse(text);
-      return headerRemote ? { ...(parsed && typeof parsed === 'object' ? parsed : { message: parsed }), ...headerEvidence } : parsed;
+      return headerRemoteValue ? { ...(parsed && typeof parsed === 'object' ? parsed : { message: parsed }), ...headerEvidence } : parsed;
     }
-    return { message: text, uncertain: Boolean(headerRemote) || /unknown|accepted|task[_ ]?id|data:|已受理|结果未知/i.test(text), ...headerEvidence };
+    return { message: text, uncertain: Boolean(headerRemoteValue) || /unknown|accepted|task[_ ]?id|data:|已受理|结果未知/i.test(text), ...headerEvidence };
   } catch {
     return { uncertain: true };
   } finally {
@@ -858,7 +873,7 @@ export function executor(home: string, host: PluginHost, read: (id: string) => a
           const headers = nativeRes?.headers;
           const retry = parseRetryAfterMs(headers?.['retry-after'] ?? headers?.['Retry-After']) ??
             Number(nativeRes?.retryAfterMs ?? nativeRes?.body?.retryAfterMs ?? headers?.['retry-after-ms']);
-          const retryAfterMs = rejected(status, nativeRes, retry);
+          const retryAfterMs = rejected(status, pluginRejectionDetail(nativeRes), retry);
           const errorBody = redactDiagnostics(nativeRes?.body || { error: '上游返回 HTTP ' + status });
           return { status, body: retryAfterMs ? { ...errorBody, retryAfterMs } : errorBody };
         }

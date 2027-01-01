@@ -415,3 +415,44 @@ test('安装预览、catalog、卸载与重装完整透传声明字段并保留�
   assert.equal(restored.targetStates.some((item) => item.unavailable), false);
   assert.equal(existsSync(join(dir, 'prism-plugin.json')), true);
 });
+
+test('存在未完成远端任务时拒绝卸载并保留查询能力', { timeout: 30000 }, async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'prism-open-job-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 4 }));
+  writeCodePlugin(dir, { id: 'open-job', capabilities: ['video'] }, { index: `export default ({ webProvider }) => webProvider({
+    id: 'open-job', webUrl: 'https://example.invalid',
+    discoverModels: () => [{ id: 'clip', category: 'video' }],
+    execute: (_ctx, req) => req.task
+      ? { status: 200, state: 'succeeded', body: { videos: [] } }
+      : { status: 202, state: 'processing', remote: 'remote-open' },
+  });` });
+  const { rpc } = await startService(t);
+  const preview = await rpc('preview', {
+    kind: 'folder',
+    package: readFileSync(join(dir, 'package.json'), 'utf8'),
+    manifest: readFileSync(join(dir, 'prism-plugin.json'), 'utf8'),
+    bundleFiles: {
+      'README.md': readFileSync(join(dir, 'README.md'), 'utf8'),
+      'index.mjs': readFileSync(join(dir, 'index.mjs'), 'utf8'),
+    },
+  });
+  await rpc('install', { ticket: preview.ticket });
+  await rpc('syncWebAccount', { product: 'open-job', profileId: 'p-open', label: 'Open' });
+  const catalog = await rpc('catalog');
+  const key = await rpc('issueKey', { name: 'open-job' });
+  const submitted = await fetch('http://127.0.0.1:' + catalog.apiPort + '/v1/videos', {
+    method: 'POST',
+    headers: { Authorization: 'Bearer ' + key, 'content-type': 'application/json' },
+    body: JSON.stringify({ model: 'open-job/clip', prompt: 'keep' }),
+  });
+  const body = await submitted.json();
+  assert.equal(submitted.status, 202, JSON.stringify(body));
+  await assert.rejects(() => rpc('uninstall', { id: 'open-job' }), /未完成的任务/);
+  const accounts = await rpc('accounts', { product: 'open-job' });
+  assert.equal(accounts.length, 1);
+  const polled = await fetch('http://127.0.0.1:' + catalog.apiPort + '/v1/videos/' + body.id, {
+    headers: { Authorization: 'Bearer ' + key },
+  });
+  assert.equal(polled.status, 200);
+  assert.equal((await polled.json()).status, 'succeeded');
+});
