@@ -11,13 +11,13 @@ const bundle = await require('esbuild').build({
   stdin: {
     resolveDir: join(desktop, 'src'),
     contents: `
-      export { OverviewPage } from './pages/OverviewPage.tsx';
+      export { OverviewPage, accountHasQuotaData, entryHasPendingQuota, entryHasQuotaData } from './pages/OverviewPage.tsx';
       export { AccountBenefits, PluginAccountsTab } from './pages/PluginAccountsTab.tsx';
       export { PluginModelsTab } from './pages/PluginModelsTab.tsx';
       export { PluginAboutView } from './pages/PluginAboutView.tsx';
       export { NonProviderPluginDetail } from './pages/NonProviderPluginDetail.tsx';
       export { DeclarativePanelView, normalizePanelFormValues } from './pages/DeclarativePanelView.tsx';
-      export { PermissionValueTags, normalizePermissionValues, isUndeclaredCodePlugin } from './pages/PermissionTags.tsx';
+      export { PermissionValueTags, DeclaredPermissionList, normalizePermissionValues, isUndeclaredCodePlugin } from './pages/PermissionTags.tsx';
       export { PluginConfigPanel, buildPluginConfigPayload } from './pages/PluginConfigPanel.tsx';
       export { PluginsPage } from './pages/PluginsPage.tsx';
       export { RoutesPage } from './pages/RoutesPage.tsx';
@@ -54,6 +54,84 @@ test('概览按总量加权计算百分比，合计同名指标且不重复计�
     jobs: [], expandedQuotas: {}, endpointUrl: 'local', showRecentTasks: false, accountQuotas: [],
   });
   assert.doesNotMatch(hiddenTasks, /正在加载最近任务|暂无近期任务记录/);
+});
+
+test('概览待同步按账号计数，并在对应账号旁给出同步按钮', () => {
+  const renderOverview = (accountQuotas, extra = {}) => render('OverviewPage', {
+    jobs: [], expandedQuotas: {}, endpointUrl: 'local', productsCount: 1, installedCount: 0,
+    accountQuotas, onSyncQuotaAccount() {}, ...extra,
+  });
+  const pending = { accountId: 'p1', label: '待同步号', profileId: 'prof-1', mode: 'web', hasQuotaData: false };
+  const ready = { accountId: 'r1', label: '已同步号', credits: 12, hasQuotaData: true };
+  const zeroCredits = { accountId: 'z1', label: '零余额', credits: 0, hasQuotaData: true };
+  const metricsOnly = { accountId: 'm1', label: '指标号', metrics: [{ key: 'cu', label: '算力', value: 3 }], hasQuotaData: true };
+
+  const pendingHtml = renderOverview([{
+    pluginId: 'flow', pluginName: 'Flow', hasQuotaData: false, accounts: [pending],
+  }]);
+  assert.match(pendingHtml, /待同步 1/);
+  assert.match(pendingHtml, /已同步 0/);
+  assert.match(pendingHtml, /全部 1/);
+  assert.match(pendingHtml, /待同步号/);
+  assert.match(pendingHtml, />同步</);
+  assert.match(pendingHtml, /aria-label="同步 待同步号"/);
+  assert.match(pendingHtml, /点击对应账号旁的同步可刷新/);
+  assert.equal((pendingHtml.match(/>同步</g) || []).length, 1);
+
+  const readyHtml = renderOverview([{
+    pluginId: 'gemini', pluginName: 'Gemini', hasQuotaData: true, accounts: [ready],
+  }]);
+  assert.match(readyHtml, /已同步 1/);
+  assert.doesNotMatch(readyHtml, /待同步 \d/);
+  assert.doesNotMatch(readyHtml, />同步</);
+  assert.doesNotMatch(readyHtml, /aria-label="同步 /);
+
+  const mixedHtml = renderOverview([{
+    pluginId: 'grok', pluginName: 'Grok', hasQuotaData: true, credits: 12, accounts: [ready, pending],
+  }]);
+  assert.match(mixedHtml, /全部 2/);
+  assert.match(mixedHtml, /已同步 1/);
+  assert.match(mixedHtml, /待同步 1/);
+  assert.match(mixedHtml, /待同步号/);
+  assert.equal((mixedHtml.match(/>同步</g) || []).length, 1);
+  assert.match(mixedHtml, /aria-label="同步 待同步号"/);
+  assert.doesNotMatch(mixedHtml, /aria-label="同步 已同步号"/);
+
+  const twoPendingHtml = renderOverview([{
+    pluginId: 'muse', pluginName: 'Muse', hasQuotaData: false, accounts: [
+      pending,
+      { accountId: 'p2', label: '另一待同步号', hasQuotaData: false },
+    ],
+  }]);
+  assert.match(twoPendingHtml, /待同步 2/);
+  assert.equal((twoPendingHtml.match(/>同步</g) || []).length, 2);
+  assert.match(twoPendingHtml, /aria-label="同步 另一待同步号"/);
+
+  const zeroHtml = renderOverview([{
+    pluginId: 'zero', pluginName: 'Zero', hasQuotaData: true, accounts: [zeroCredits],
+  }]);
+  assert.doesNotMatch(zeroHtml, />同步</);
+  assert.match(zeroHtml, /已同步 1/);
+
+  const metricsHtml = renderOverview([{
+    pluginId: 'metrics', pluginName: 'Metrics', hasQuotaData: true, accounts: [metricsOnly],
+  }]);
+  assert.doesNotMatch(metricsHtml, />同步</);
+
+  const inferredPending = renderOverview([{
+    pluginId: 'legacy', pluginName: 'Legacy', accounts: [{ accountId: 'l1', label: '旧账号' }],
+  }]);
+  assert.match(inferredPending, />同步</);
+  assert.equal(mod.exports.accountHasQuotaData({ credits: 0 }), true);
+  assert.equal(mod.exports.accountHasQuotaData({}), false);
+  assert.equal(mod.exports.entryHasPendingQuota({ pluginId: 'g', pluginName: 'G', accounts: [ready, pending] }), true);
+  assert.equal(mod.exports.entryHasQuotaData({ pluginId: 'g', pluginName: 'G', hasQuotaData: true, accounts: [ready, pending] }), true);
+
+  const noHandlerHtml = render('OverviewPage', {
+    jobs: [], expandedQuotas: {}, endpointUrl: 'local',
+    accountQuotas: [{ pluginId: 'flow', pluginName: 'Flow', accounts: [pending] }],
+  });
+  assert.match(noHandlerHtml, />同步</);
 });
 
 test('非网页登录账号也展示插件返回的余额', () => {
@@ -144,8 +222,15 @@ test('插件说明页与 PermissionValueTags：拆分为可截断标签、防御
   });
   assert.match(html, /声明权限/);
   assert.match(html, />外网</);
+  assert.match(html, />浏览器</);
+  assert.match(html, />需要</);
+  assert.match(html, />文件</);
+  assert.match(html, /插件数据目录/);
+  assert.match(html, /grid-cols-\[72px_minmax\(0,1fr\)\]/);
   for (const host of hosts) assert.match(html, new RegExp(host.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
   assert.doesNotMatch(html, /外网：aistudio\.google\.com, \*\.googleapis\.com/);
+  assert.doesNotMatch(html, /浏览器：需要/);
+  assert.doesNotMatch(html, /文件：插件数据目录/);
 
   // 防御非数组输入与重复值
   for (const invalid of [null, undefined, 'api.example.com', 123, { host: 'a' }]) {
@@ -242,7 +327,6 @@ test('代码插件未声明 permissions 时在安装弹窗与详情页展示警�
     ...undeclaredItem,
     permissions: {
       network: ['very-long-api-endpoint.example.invalid'],
-      cli: ['ffmpeg'],
       browser: false,
       filesystem: 'plugin-data',
     },
@@ -297,8 +381,8 @@ test('代码插件未声明 permissions 时在安装弹窗与详情页展示警�
     onCopy() {},
     onOpenUrl() {},
   });
-  assert.match(nonProviderHtml, /未声明权限，将以完整本机权限运行/);
-  assert.doesNotMatch(nonProviderHtml, /status success/);
+  assert.doesNotMatch(nonProviderHtml, /未声明权限，将以完整本机权限运行/);
+  assert.match(nonProviderHtml, /未声明额外权限/);
 });
 
 test('PluginConfigPanel 支持 select/color/清空 number，DeclarativePanelView 表单 number 提交数字', () => {

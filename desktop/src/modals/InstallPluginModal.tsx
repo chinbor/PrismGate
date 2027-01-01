@@ -1,7 +1,17 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import { Button, Field, Notice, Spinner, Tabs, Tag } from '../components.js';
 import { MarkdownView } from '../pages/MarkdownView.js';
-import { PermissionValueTags, hasDeclaredPermissions, isUndeclaredCodePlugin, normalizePermissionValues } from '../pages/PermissionTags.js';
+import {
+  DeclaredPermissionList,
+  FullLocalPermissionNotice,
+  filesystemPermissionLabel,
+  fullLocalPermissionReasons,
+  hasDeclaredPermissions,
+  isUndeclaredCodePlugin,
+  normalizePermissionValues,
+  runsWithFullLocalPermissions,
+  upgradeLosesSandbox,
+} from '../pages/PermissionTags.js';
 import { compareSemver } from '../pages/PluginsPage.js';
 
 export function isSamePluginVersion(info: any): boolean {
@@ -381,17 +391,12 @@ export function ConfirmInstallModal({
   const perms = item.permissions;
   const hasPerms = hasDeclaredPermissions(perms);
   const undeclaredCodePermissions = isUndeclaredCodePlugin(item);
+  const expandedToFull = upgradeLosesSandbox(info.before, item);
+  const fullLocalReasons = fullLocalPermissionReasons(item);
+  const fullLocalPermissions = fullLocalReasons.length > 0;
   const permDiff = item.permissionDiff;
   const prereqs: any[] = Array.isArray(item.prerequisites) ? item.prerequisites : [];
-  const formatFsScope = (scope?: string) =>
-    scope === 'none'
-      ? '无需本地文件'
-      : scope === 'plugin-data'
-        ? '仅插件数据目录'
-        : scope === 'host'
-          ? '宿主文件读写'
-          : scope || '';
-  const fsLabel = formatFsScope(perms?.filesystem);
+  const fsLabel = filesystemPermissionLabel(perms?.filesystem, 'install');
   const fullPermissionSummary = (() => {
     if (!hasPerms) return '';
     const lines: string[] = [];
@@ -403,13 +408,8 @@ export function ConfirmInstallModal({
     if (fsLabel) lines.push(`文件范围: ${fsLabel}`);
     return lines.join('\n');
   })();
-  const undeclaredPermissionsWarning = undeclaredCodePermissions && (
-    <div className="my-2.5 rounded-panel border border-warning/50 bg-warning/10 p-3 space-y-1 text-xs">
-      <div className="font-semibold text-warning">未声明权限，将以完整本机权限运行</div>
-      <p className="m-0 text-ink/90 leading-relaxed">
-        该代码插件未提供 permissions 声明，无法启用受限权限沙箱。请务必先核对来源与源码后再决定是否安装。
-      </p>
-    </div>
+  const fullLocalPermissionWarning = (
+    <FullLocalPermissionNotice pack={item} />
   );
   const changelogContent =
     (typeof item.changelogRange === 'string' && item.changelogRange.trim()) ||
@@ -430,7 +430,7 @@ export function ConfirmInstallModal({
             </small>
           </div>
           <div className="r wrap gap-1 shrink-0">
-            {securityLevel === 'pass' && !undeclaredCodePermissions && (
+            {securityLevel === 'pass' && !fullLocalPermissions && (
               <span className="inline-flex items-center h-5 px-1.5 rounded-md border border-positive/30 bg-positive/10 text-[10.5px] font-medium text-positive whitespace-nowrap">
                 安全扫描通过
               </span>
@@ -438,6 +438,11 @@ export function ConfirmInstallModal({
             {undeclaredCodePermissions && (
               <span className="inline-flex items-center h-5 px-1.5 rounded-md border border-warning/40 bg-warning/10 text-[10.5px] font-medium text-warning whitespace-nowrap">
                 未声明权限
+              </span>
+            )}
+            {fullLocalPermissions && !undeclaredCodePermissions && (
+              <span className="inline-flex items-center h-5 px-1.5 rounded-md border border-warning/40 bg-warning/10 text-[10.5px] font-medium text-warning whitespace-nowrap">
+                完整本机权限
               </span>
             )}
             {(item.capabilities || []).map((c: string) => (
@@ -498,7 +503,7 @@ export function ConfirmInstallModal({
         {transferredNotice}
         {hostCompatCard}
         {securityReportCard}
-        {undeclaredPermissionsWarning}
+        {fullLocalPermissionWarning}
         <Notice>
           <strong className="text-ink">当前已是最新版本 v{item.version}，无需升级。</strong>
           {item.commit && (
@@ -553,7 +558,7 @@ export function ConfirmInstallModal({
         {transferredNotice}
         {hostCompatCard}
         {securityReportCard}
-        {undeclaredPermissionsWarning}
+        {fullLocalPermissionWarning}
         {unverifiedGitWarning}
         <div
           className={
@@ -605,27 +610,43 @@ export function ConfirmInstallModal({
           </div>
         </div>
 
-        {permDiff?.expanded && (
+        {(permDiff?.expanded || expandedToFull) && (
           <div className="my-2.5 rounded-panel border border-critical/40 bg-critical/10 p-3 space-y-1.5 text-xs">
-            <div className="font-semibold text-critical">注意：新版本申请了更多权限</div>
+            <div className="font-semibold text-critical">
+              {expandedToFull ? '注意：新版本权限扩大，将以完整本机权限运行' : '注意：新版本申请了更多权限'}
+            </div>
             <ul className="pl-4 list-disc space-y-1 text-ink/90">
-              {Array.isArray(permDiff.addedNetwork) && permDiff.addedNetwork.length > 0 && (
+              {expandedToFull && (
+                <li>
+                  当前：受限权限 → 更新后：完整本机权限
+                  {fullLocalReasons.includes('undeclared')
+                    ? '（未声明权限）'
+                    : fullLocalReasons.includes('host') && fullLocalReasons.includes('cli')
+                      ? '（本机文件读写与外部 CLI）'
+                      : fullLocalReasons.includes('host')
+                        ? '（本机文件读写）'
+                        : fullLocalReasons.includes('cli')
+                          ? '（外部 CLI）'
+                          : ''}
+                </li>
+              )}
+              {Array.isArray(permDiff?.addedNetwork) && permDiff.addedNetwork.length > 0 && (
                 <li>
                   新增外网域名：
                   <span className="font-mono">{permDiff.addedNetwork.join(', ')}</span>
                 </li>
               )}
-              {Array.isArray(permDiff.addedCli) && permDiff.addedCli.length > 0 && (
+              {Array.isArray(permDiff?.addedCli) && permDiff.addedCli.length > 0 && (
                 <li>
                   新增外部 CLI：
                   <span className="font-mono">{permDiff.addedCli.join(', ')}</span>
                 </li>
               )}
-              {permDiff.browserExpanded && <li>浏览器权限扩大：新增浏览器控制权限</li>}
-              {permDiff.filesystemExpanded && (
+              {permDiff?.browserExpanded && <li>浏览器权限扩大：新增浏览器控制权限</li>}
+              {permDiff?.filesystemExpanded && (
                 <li>
-                  文件范围扩大：{formatFsScope(permDiff.filesystemExpanded.from)} →{' '}
-                  {formatFsScope(permDiff.filesystemExpanded.to)}
+                  文件范围扩大：{filesystemPermissionLabel(permDiff.filesystemExpanded.from, 'install')} →{' '}
+                  {filesystemPermissionLabel(permDiff.filesystemExpanded.to, 'install')}
                 </li>
               )}
             </ul>
@@ -724,7 +745,7 @@ export function ConfirmInstallModal({
       {transferredNotice}
       {hostCompatCard}
       {securityReportCard}
-      {undeclaredPermissionsWarning}
+      {fullLocalPermissionWarning}
       {unverifiedGitWarning}
       {item.codePlugin && (
         <Notice>
@@ -734,7 +755,10 @@ export function ConfirmInstallModal({
             <strong className="text-warning">此社区插件含可执行代码，仅在信任来源时确认安装。</strong>
           )}
           <p className="mt-0.5">
-            插件在独立进程中运行，仍可访问本机文件和网络 · 安装文件（{(item.fileList || []).length} 个）：
+            {runsWithFullLocalPermissions(item)
+              ? '插件在独立进程中运行，仍可访问本机文件和网络'
+              : '插件在受限独立进程中运行'}
+            {' · 安装文件（'}{(item.fileList || []).length} 个）：
             <span className="font-mono text-[11px]">{(item.fileList || []).join(', ')}</span>
           </p>
         </Notice>
@@ -753,24 +777,16 @@ export function ConfirmInstallModal({
               </Button>
             )}
           </div>
-          <div className="flex flex-wrap gap-1.5 text-[11px] min-w-0">
-            {normalizePermissionValues(perms?.network).length > 0 && (
-              <>
-                <small className="text-[11px] text-muted self-center">外网域名</small>
-                <PermissionValueTags values={perms.network} className="" wrap />
-              </>
-            )}
-            {normalizePermissionValues(perms?.cli).length > 0 && (
-              <>
-                <small className="text-[11px] text-muted self-center">外部 CLI</small>
-                <PermissionValueTags values={perms.cli} className="" wrap />
-              </>
-            )}
-            {typeof perms?.browser === 'boolean' && (
-              <Tag>浏览器控制：{perms.browser ? '需要' : '不需要'}</Tag>
-            )}
-            {fsLabel && <Tag>文件范围：{fsLabel}</Tag>}
-          </div>
+          <DeclaredPermissionList
+            permissions={perms}
+            title=""
+            networkLabel="外网域名"
+            cliLabel="外部 CLI"
+            browserLabel="浏览器控制"
+            filesystemLabel="文件范围"
+            filesystemVariant="install"
+            wrap
+          />
         </div>
       )}
       {prereqs.length > 0 && (

@@ -2,10 +2,10 @@ import React, { useEffect, useState } from 'react';
 import { Badge, Button, Panel, Tag } from '../components.js';
 import { MarkdownView } from './MarkdownView.js';
 import {
-  PermissionValueTags,
+  DeclaredPermissionList,
+  FullLocalPermissionNotice,
   hasDeclaredPermissions,
-  isUndeclaredCodePlugin,
-  normalizePermissionValues,
+  runsWithFullLocalPermissions,
 } from './PermissionTags.js';
 
 const driverLabel = (driver?: string) => {
@@ -381,39 +381,23 @@ export function PluginAboutView({
             </button>
           </div>
           {hasDeclaredPermissions(pack.permissions) ? (
-            <div className="col-span-2 sm:col-span-4 pt-2.5 border-t border-edge/70 flex items-center flex-wrap gap-1.5 min-w-0">
-              <small className="text-[11px] text-muted mr-1">声明权限</small>
-              {normalizePermissionValues(pack.permissions.network).length > 0 && (
-                <>
-                  <small className="text-[11px] text-muted">外网</small>
-                  <PermissionValueTags values={pack.permissions.network} />
-                </>
-              )}
-              {normalizePermissionValues(pack.permissions.cli).length > 0 && (
-                <>
-                  <small className="text-[11px] text-muted">CLI</small>
-                  <PermissionValueTags values={pack.permissions.cli} />
-                </>
-              )}
-              {typeof pack.permissions.browser === 'boolean' && (
-                <Tag className="h-6 leading-none">浏览器：{pack.permissions.browser ? '需要' : '不需要'}</Tag>
-              )}
-              {pack.permissions.filesystem && (
-                <Tag className="h-6 leading-none">
-                  文件：
-                  {pack.permissions.filesystem === 'none'
-                    ? '无'
-                    : pack.permissions.filesystem === 'plugin-data'
-                      ? '插件数据目录'
-                      : '宿主目录'}
-                </Tag>
+            <div className="col-span-2 sm:col-span-4 pt-2.5 border-t border-edge/70 space-y-2.5">
+              <DeclaredPermissionList permissions={pack.permissions} />
+              {runsWithFullLocalPermissions(pack, ext) && (
+                <FullLocalPermissionNotice
+                  pack={pack}
+                  ext={ext}
+                  className="rounded-control border border-warning/45 bg-warning/10 px-3 py-2 text-xs space-y-1"
+                />
               )}
             </div>
-          ) : isUndeclaredCodePlugin(pack, ext) ? (
+          ) : runsWithFullLocalPermissions(pack, ext) ? (
             <div className="col-span-2 sm:col-span-4 pt-2.5 border-t border-edge/70">
-              <div className="rounded-control border border-warning/45 bg-warning/10 px-3 py-2 text-xs text-warning font-medium">
-                未声明权限，将以完整本机权限运行
-              </div>
+              <FullLocalPermissionNotice
+                pack={pack}
+                ext={ext}
+                className="rounded-control border border-warning/45 bg-warning/10 px-3 py-2 text-xs space-y-1"
+              />
             </div>
           ) : null}
           {digestOpen && (

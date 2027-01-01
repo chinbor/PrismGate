@@ -27,6 +27,8 @@ export type AccountQuotaItem = {
   metrics?: DeclarativeMetric[];
   note?: string;
   hasQuotaData?: boolean;
+  profileId?: string;
+  mode?: string;
 };
 
 export type OverviewQuotaEntry = AccountQuotaItem & {
@@ -34,6 +36,7 @@ export type OverviewQuotaEntry = AccountQuotaItem & {
   pluginName: string;
   accountCount?: number;
   hasQuotaData?: boolean;
+  accountDriver?: string;
   accounts?: AccountQuotaItem[];
 };
 
@@ -74,6 +77,7 @@ export type OverviewPageProps = {
   onOpenPlayground?: () => void;
   onOpenDiagnostics?: () => void;
   onOpenTasks?: () => void;
+  onSyncQuotaAccount?: (pluginId: string, account: AccountQuotaItem) => Promise<void> | void;
 };
 
 function StatGrid({ stats }: { stats: [string, React.ReactNode, React.ReactNode][] }) {
@@ -117,26 +121,40 @@ function formatMetricNumber(value?: number | null): string | null {
   return formatCompactNumber(value);
 }
 
-function entryHasQuotaData(entry: OverviewQuotaEntry): boolean {
-  if (typeof entry.hasQuotaData === 'boolean') return entry.hasQuotaData;
-  const accounts = Array.isArray(entry.accounts) && entry.accounts.length > 0 ? entry.accounts : [entry];
-  return accounts.some((item) =>
-    Boolean(
-      item.tier ||
-        item.credits != null ||
-        item.tokens != null ||
-        item.computeUnits != null ||
-        item.unitsPerHour != null ||
-        item.runtimeCount != null ||
-        item.eligibleGpus?.length ||
-        item.quotas?.length ||
-        item.metrics?.length,
-    ),
+export function quotaAccountsOf(entry: OverviewQuotaEntry): AccountQuotaItem[] {
+  return Array.isArray(entry.accounts) && entry.accounts.length > 0 ? entry.accounts : [entry];
+}
+
+export function accountHasQuotaData(item: AccountQuotaItem): boolean {
+  if (typeof item.hasQuotaData === 'boolean') return item.hasQuotaData;
+  return Boolean(
+    item.tier ||
+      item.credits != null ||
+      item.tokens != null ||
+      item.computeUnits != null ||
+      item.unitsPerHour != null ||
+      item.runtimeCount != null ||
+      item.eligibleGpus?.length ||
+      item.quotas?.length ||
+      item.metrics?.length,
   );
 }
 
+export function entryHasQuotaData(entry: OverviewQuotaEntry): boolean {
+  if (typeof entry.hasQuotaData === 'boolean') return entry.hasQuotaData;
+  return quotaAccountsOf(entry).some(accountHasQuotaData);
+}
+
+export function entryHasPendingQuota(entry: OverviewQuotaEntry): boolean {
+  return quotaAccountsOf(entry).some((item) => !accountHasQuotaData(item));
+}
+
+export function quotaSyncKey(pluginId: string, account: AccountQuotaItem): string {
+  return `${pluginId}:${account.accountId || account.profileId || account.label || ''}`;
+}
+
 function rowTone(entry: OverviewQuotaEntry): 'ok' | 'warn' | 'danger' | 'muted' {
-  const accounts = Array.isArray(entry.accounts) && entry.accounts.length > 0 ? entry.accounts : [entry];
+  const accounts = quotaAccountsOf(entry);
   if (!entryHasQuotaData(entry)) return 'muted';
   const allExhausted = accounts.every(
     (a) =>
@@ -251,7 +269,7 @@ function buildCompactPills(entry: OverviewQuotaEntry): Array<{
   title?: string;
   pct?: number;
 }> {
-  const accounts = Array.isArray(entry.accounts) && entry.accounts.length > 0 ? entry.accounts : [entry];
+  const accounts = quotaAccountsOf(entry);
   const pills: Array<{ key: string; label: string; value: string; title?: string; pct?: number }> = [];
   const creditsDisplay = creditsDisplayFor(entry);
   const metrics = new Map<string, DeclarativeMetric>();
@@ -381,12 +399,17 @@ function QuotaRow({
   entry,
   expanded,
   onToggle,
+  syncingKeys,
+  onSyncAccount,
 }: {
   entry: OverviewQuotaEntry;
   expanded: boolean;
   onToggle: () => void;
+  syncingKeys: Record<string, boolean>;
+  onSyncAccount?: (pluginId: string, account: AccountQuotaItem) => void;
 }) {
-  const accounts = Array.isArray(entry.accounts) && entry.accounts.length > 0 ? entry.accounts : [entry];
+  const accounts = quotaAccountsOf(entry);
+  const pendingAccounts = accounts.filter((item) => !accountHasQuotaData(item));
   const count = entry.accountCount ?? accounts.length;
   const hasData = entryHasQuotaData(entry);
   const tone = rowTone(entry);
@@ -446,7 +469,7 @@ function QuotaRow({
             ))
           ) : (
             <span className="text-[11.5px] text-muted truncate">
-              {entry.note || '已登录 · 暂未同步到可核实额度，刷新账号后可获取'}
+              {entry.note || '已登录 · 暂未同步到可核实额度，点击对应账号旁的同步可刷新'}
             </span>
           )}
         </div>
@@ -457,6 +480,38 @@ function QuotaRow({
           </span>
         </div>
       </div>
+
+      {pendingAccounts.length > 0 && (
+        <div className="px-4 pb-2.5 pt-0 bg-raised/15">
+          {pendingAccounts.map((acc, idx) => {
+            const key = quotaSyncKey(entry.pluginId, acc);
+            const syncing = Boolean(syncingKeys[key]);
+            return (
+              <div
+                key={acc.accountId || acc.profileId || idx}
+                className="flex items-center flex-wrap gap-x-3 gap-y-1.5 py-1.5"
+              >
+                <span className="min-w-0 flex-1 text-[12px] font-mono text-ink truncate" title={acc.label}>
+                  {acc.label || `账号 ${idx + 1}`}
+                </span>
+                <span className="text-[11px] text-muted shrink-0">待同步</span>
+                <Button
+                  size="sm"
+                  loading={syncing}
+                  disabled={syncing || !onSyncAccount}
+                  aria-label={`同步 ${acc.label || entry.pluginName || entry.pluginId}`}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onSyncAccount?.(entry.pluginId, acc);
+                  }}
+                >
+                  同步
+                </Button>
+              </div>
+            );
+          })}
+        </div>
+      )}
 
       {expanded && (
         <div className="px-4 pb-3 pt-1 bg-raised/25 border-t border-edge/50">
@@ -503,24 +558,43 @@ export function OverviewPage({
   onOpenPlayground,
   onOpenDiagnostics,
   onOpenTasks,
+  onSyncQuotaAccount,
 }: OverviewPageProps) {
   const [quotaFilter, setQuotaFilter] = useState<'all' | 'ready' | 'pending'>('all');
   const [showAllQuotas, setShowAllQuotas] = useState(false);
+  const [syncingKeys, setSyncingKeys] = useState<Record<string, boolean>>({});
 
   const hasNoPlugins = productsCount === 0 && installedCount === 0;
   const allEntries = (accountQuotas || []).slice().sort((a, b) => {
-    const aHas = entryHasQuotaData(a) ? 0 : 1;
-    const bHas = entryHasQuotaData(b) ? 0 : 1;
-    if (aHas !== bHas) return aHas - bHas;
+    const aPending = entryHasPendingQuota(a) ? 1 : 0;
+    const bPending = entryHasPendingQuota(b) ? 1 : 0;
+    if (aPending !== bPending) return aPending - bPending;
     return (a.pluginName || a.pluginId).localeCompare(b.pluginName || b.pluginId);
   });
-  const withQuotaCount = allEntries.filter(entryHasQuotaData).length;
-  const pendingQuotaCount = allEntries.length - withQuotaCount;
+  const allAccounts = allEntries.flatMap(quotaAccountsOf);
+  const withQuotaCount = allAccounts.filter(accountHasQuotaData).length;
+  const pendingQuotaCount = allAccounts.length - withQuotaCount;
   const filteredEntries = allEntries.filter((entry) => {
-    if (quotaFilter === 'ready') return entryHasQuotaData(entry);
-    if (quotaFilter === 'pending') return !entryHasQuotaData(entry);
+    if (quotaFilter === 'ready') return !entryHasPendingQuota(entry);
+    if (quotaFilter === 'pending') return entryHasPendingQuota(entry);
     return true;
   });
+
+  const syncAccount = async (pluginId: string, account: AccountQuotaItem) => {
+    if (!onSyncQuotaAccount) return;
+    const key = quotaSyncKey(pluginId, account);
+    if (syncingKeys[key]) return;
+    setSyncingKeys((prev) => ({ ...prev, [key]: true }));
+    try {
+      await onSyncQuotaAccount(pluginId, account);
+    } finally {
+      setSyncingKeys((prev) => {
+        const next = { ...prev };
+        delete next[key];
+        return next;
+      });
+    }
+  };
   const hasOverflow = filteredEntries.length > MAX_COLLAPSED_PLUGINS;
   const visibleEntries =
     showAllQuotas || !hasOverflow ? filteredEntries : filteredEntries.slice(0, MAX_COLLAPSED_PLUGINS);
@@ -641,7 +715,7 @@ export function OverviewPage({
             <div className="inline-flex items-center gap-1 text-[11.5px]">
               {(
                 [
-                  ['all', `全部 ${allEntries.length}`],
+                  ['all', `全部 ${allAccounts.length}`],
                   ['ready', `已同步 ${withQuotaCount}`],
                   ...(pendingQuotaCount > 0 ? [['pending', `待同步 ${pendingQuotaCount}`] as const] : []),
                 ] as const
@@ -672,6 +746,8 @@ export function OverviewPage({
                 entry={entry}
                 expanded={Boolean(expandedQuotas[entry.pluginId])}
                 onToggle={() => toggleQuota(entry.pluginId)}
+                syncingKeys={syncingKeys}
+                onSyncAccount={syncAccount}
               />
             ))}
             {hasOverflow && (

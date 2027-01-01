@@ -525,8 +525,8 @@ test('桌面隔离、交互、关窗重连与持久化', async () => {
       try {
         process.kill(pid);
       } catch {}
-    await wait(300);
-    rmSync(home, { recursive: true, force: true, maxRetries: 5 });
+    await wait(1200);
+    rmSync(home, { recursive: true, force: true, maxRetries: 8, retryDelay: 200 });
   }
 });
 
@@ -762,4 +762,139 @@ test('配置下拉框、命令面板强制刷新额度与插件命令提示、�
   await page.waitForTimeout(200);
   assert.equal(await page.getByText('正确的面板乙内容').count(), 1);
   assert.equal(await page.getByText('迟到的面板甲内容').count(), 0);
+});
+
+test('概览待同步账号可就地同步并刷新额度状态', async t => {
+  const { app, page } = await launchDesktop(t);
+  const catalog = await page.evaluate(async () => (await window.gate.call('catalog')).data);
+  await app.evaluate(({ ipcMain }, catalog) => {
+    const state = {
+      calls: [],
+      synced: {},
+      failNextSync: false,
+      keepPending: false,
+    };
+    globalThis.__pgQuotaSyncE2e = state;
+    catalog.products = [
+      { id: 'web-demo', name: '网页演示', accountDriver: 'web' },
+      { id: 'key-demo', name: '密钥演示', accountDriver: 'api-key' },
+      { id: 'oauth-demo', name: '授权演示', accountDriver: 'device-oauth' },
+      { id: 'mixed-demo', name: '混合演示', accountDriver: 'web' },
+      { id: 'ready-demo', name: '已同步演示', accountDriver: 'web' },
+    ];
+    const accountsFor = (product) => {
+      if (product === 'web-demo') {
+        return [{
+          id: 'web-1', label: '网页待同步号', mode: 'web', profileId: 'prof-web', enabled: true, status: 'ok',
+          accountInfo: state.synced['web-demo'] && !state.keepPending ? { credits: 18 } : {},
+        }];
+      }
+      if (product === 'key-demo') {
+        return [{
+          id: 'key-1', label: '密钥待同步号', mode: 'api-key', enabled: true, status: 'ok',
+          accountInfo: state.synced['key-demo'] ? { tokens: 1200 } : {},
+        }];
+      }
+      if (product === 'oauth-demo') {
+        return [{
+          id: 'oauth-1', label: '授权待同步号', mode: 'device-oauth', enabled: true, status: 'ok',
+          accountInfo: state.synced['oauth-demo'] ? { tier: 'Pro' } : {},
+        }];
+      }
+      if (product === 'mixed-demo') {
+        return [
+          { id: 'mix-ready', label: '混合已同步号', mode: 'web', profileId: 'prof-mix-ready', enabled: true, status: 'ok', accountInfo: { credits: 7 } },
+          {
+            id: 'mix-pending', label: '混合待同步号', mode: 'web', profileId: 'prof-mix-pending', enabled: true, status: 'ok',
+            accountInfo: state.synced['mixed-demo'] ? { credits: 3 } : {},
+          },
+        ];
+      }
+      if (product === 'ready-demo') {
+        return [{
+          id: 'ready-1', label: '已同步号', mode: 'web', profileId: 'prof-ready', enabled: true, status: 'ok',
+          accountInfo: { computeUnits: 9 },
+        }];
+      }
+      return [];
+    };
+    ipcMain.removeHandler('gate');
+    ipcMain.handle('gate', async (_, action, args = {}) => {
+      state.calls.push({ action, args });
+      if (action === 'catalog') return { data: catalog };
+      if (action === 'status') return { data: catalog.products.map((p) => ({ id: p.id, running: true, account: { ready: 1, total: 1 }, accountDriver: p.accountDriver })) };
+      if (action === 'tasks' || action === 'usage' || action === 'options' || action === 'keys') return { data: [] };
+      if (action === 'accounts') {
+        if (args.refreshInfo && args.product === 'key-demo' && !state.keepPending) state.synced['key-demo'] = true;
+        return { data: accountsFor(args.product) };
+      }
+      if (action === 'syncProfile') {
+        if (state.failNextSync) {
+          state.failNextSync = false;
+          return { error: '会话已过期，请点击重新登录完成续登' };
+        }
+        if (args.product === 'web-demo' || args.product === 'mixed-demo') state.synced[args.product] = true;
+        return { data: { ok: true } };
+      }
+      if (action === 'refreshModels') {
+        if (args.product === 'oauth-demo') state.synced['oauth-demo'] = true;
+        return { data: { ok: true } };
+      }
+      return { data: [] };
+    });
+  }, catalog);
+  await page.reload();
+  await page.locator('aside .menu').filter({ hasText: '概览' }).click();
+  await page.getByRole('heading', { name: '实时额度与算力' }).waitFor();
+  await page.getByText('网页待同步号', { exact: true }).waitFor();
+  await page.getByText('密钥待同步号', { exact: true }).waitFor();
+  await page.getByText('授权待同步号', { exact: true }).waitFor();
+  await page.getByText('混合待同步号', { exact: true }).waitFor();
+  assert.equal(await page.getByRole('button', { name: '同步 已同步号' }).count(), 0);
+  assert.equal(await page.getByRole('button', { name: '同步 混合已同步号' }).count(), 0);
+  await page.getByText('待同步 4').waitFor();
+
+  await page.getByRole('button', { name: '同步 网页待同步号' }).click();
+  await page.getByText('已同步账号额度', { exact: true }).waitFor();
+  await page.getByText('网页待同步号', { exact: true }).waitFor({ state: 'detached' });
+  const webCalls = await app.evaluate(() => globalThis.__pgQuotaSyncE2e.calls);
+  assert.ok(webCalls.some((c) => c.action === 'syncProfile' && c.args.product === 'web-demo' && c.args.id === 'prof-web'));
+  assert.ok(webCalls.some((c) => c.action === 'accounts' && c.args.product === 'web-demo' && c.args.refreshInfo === true));
+
+  await page.getByRole('button', { name: '同步 密钥待同步号' }).click();
+  await page.getByText('密钥待同步号', { exact: true }).waitFor({ state: 'detached' });
+  const keyCalls = await app.evaluate(() => globalThis.__pgQuotaSyncE2e.calls);
+  assert.equal(keyCalls.filter((c) => c.action === 'syncProfile' && c.args.product === 'key-demo').length, 0);
+  assert.ok(keyCalls.some((c) => c.action === 'accounts' && c.args.product === 'key-demo' && c.args.refreshInfo === true));
+
+  await page.getByRole('button', { name: '同步 授权待同步号' }).click();
+  await page.getByText('授权待同步号', { exact: true }).waitFor({ state: 'detached' });
+  const oauthCalls = await app.evaluate(() => globalThis.__pgQuotaSyncE2e.calls);
+  assert.ok(oauthCalls.some((c) => c.action === 'refreshModels' && c.args.product === 'oauth-demo' && c.args.accountId === 'oauth-1'));
+
+  await page.getByRole('button', { name: '同步 混合待同步号' }).click();
+  await page.getByText('混合待同步号', { exact: true }).waitFor({ state: 'detached' });
+  assert.equal(await page.getByRole('button', { name: '同步 混合待同步号' }).count(), 0);
+  assert.equal(await page.getByText('待同步 4').count(), 0);
+
+  await app.evaluate(() => {
+    globalThis.__pgQuotaSyncE2e.synced['web-demo'] = false;
+    globalThis.__pgQuotaSyncE2e.failNextSync = true;
+  });
+  await page.keyboard.press('Control+k');
+  const palette = page.getByPlaceholder('搜索命令、页面或插件动作');
+  await palette.fill('刷新全部账号额度');
+  await page.keyboard.press('Enter');
+  await page.getByText('网页待同步号', { exact: true }).waitFor();
+  await page.getByRole('button', { name: '同步 网页待同步号' }).click();
+  await page.getByText('会话已过期，请点击重新登录完成续登', { exact: true }).waitFor();
+  await page.getByRole('button', { name: '同步 网页待同步号' }).waitFor();
+
+  await app.evaluate(() => {
+    globalThis.__pgQuotaSyncE2e.keepPending = true;
+    globalThis.__pgQuotaSyncE2e.synced['web-demo'] = true;
+  });
+  await page.getByRole('button', { name: '同步 网页待同步号' }).click();
+  await page.getByText('已刷新，仍未同步到可核实额度', { exact: true }).waitFor();
+  await page.getByRole('button', { name: '同步 网页待同步号' }).waitFor();
 });
