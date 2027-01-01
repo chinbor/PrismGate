@@ -102,7 +102,7 @@ async function upstream(t, svc, count = 1) {
       const suffix = req.headers.authorization.at(-1);
       res.end(JSON.stringify({ data: [
         { id: 'denied', allowed: false }, { id: 'off', offline: true }, { id: 'paid', requiredTier: 'pro' },
-        { id: 'empty', remaining: 0 }, { id: 'good' + suffix }, { id: 'other' + suffix }, { id: 'err' + suffix },
+        { id: 'empty', quota: { remaining: 0 } }, { id: 'good' + suffix }, { id: 'other' + suffix }, { id: 'err' + suffix },
       ] }));
       return;
     }

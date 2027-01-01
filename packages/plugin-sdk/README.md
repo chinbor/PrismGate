@@ -59,4 +59,6 @@ console.log(plugin.id);
 - `ctx.lifecycle.isRunning()` 反映插件的启停开关。旧的 `ctx.store` 仍可使用。
 - 工厂可解构 `failoverError`，仅在明确拒单、允许切换账号重试时返回它。Google 网页辅助函数也可从 `@prismgate/plugin-sdk/google-web` 导入。
 
+账号的 `quotas` 分项默认只用于展示，百分比请标注 `unit: '%'`。要限制调用，请在分项上声明 `enforcement: 'hard'`，并用 `modelId` 指定模型或用 `category`（也可用 `modality`）指定模态。简写 `scope` 接受模型 ID 或模态名。多个条件需同时匹配，未指定范围的分项不会阻断调用。例如 `{ label: '图片', remaining: 0, total: 10, enforcement: 'hard', category: 'image' }` 只会阻断图片模型。模型自己的 `quota.remaining` 为零时该模型不可用。整号耗尽时请显式返回 `quotaState: 'exhausted'`。
+
 语音合成和转写模型请分别声明 `category: 'speech'` 和 `category: 'transcribe'`。需要借用隔离会话预览媒体时，清单可声明 `mediaHosts` 域名列表，支持 `*.example.com`。未声明时使用 `permissions.network`。声明式包可在 `package.json` 的 `files` 中逐项列出 JSON、Markdown 和 SVG 静态文件。

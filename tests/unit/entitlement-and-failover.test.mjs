@@ -48,6 +48,20 @@ test('四态资格区分免账号、逐账号授权、拒绝和证据不足，�
   assert.equal(rankAccounts('demo', model, [account], health.scheduler, health).unavailableReason, 'unknown');
 });
 
+test('账号按模型和模态执行硬配额，展示配额不影响视频，执行前重新检查最新余量', () => {
+  const health = new HealthTracker();
+  const item = { remaining: 0, total: 10, category: 'image' };
+  const row = { ...account, apiKey: 'fixture', accountInfo: { quotas: [item] } };
+  const rank = category => rankAccounts('demo', { id: 'm', category, accountId: 'a' }, [row], health.scheduler);
+  assert.equal(rank('image').accountId, 'a');
+  item.enforcement = 'hard';
+  assert.equal(rank('image').unavailableReason, 'exhausted');
+  const video = rank('video');
+  assert.equal(video.accountId, 'a');
+  item.category = 'video';
+  assert.equal(mod.exports.executionDenial('demo', 'm', 'a', [row], video.accountOptions), 'exhausted');
+});
+
 test('不可用原因提供中文提示，未知协议码不原样显示', () => {
   for (const code of ['tier', 'exhausted', 'offline', 'busy', 'expired', 'verification', 'unknown', 'NO_ACCESS']) {
     const message = formatUnavailableReason(code, { requiredTier: 'Pro' });
@@ -158,7 +172,7 @@ function fixture(t, respond, { http = false, mismatch = false } = {}) {
 for (const status of [429, 403]) {
   test('网页明确拒绝 ' + status + ' 后换号，同一幂等任务只建单一次且后续轮询固定账号', async t => {
     const { calls, execute, health } = fixture(t, (args, n) => n === 1
-      ? { status, body: { code: status === 403 ? 'ACCOUNT_MODEL_UNAUTHORIZED' : 'RATE_LIMITED' }, retryAfterMs: 3000 }
+      ? { status, submissionState: 'rejected', body: { code: status === 403 ? 'ACCOUNT_MODEL_UNAUTHORIZED' : 'RATE_LIMITED' }, retryAfterMs: 3000 }
       : args.task ? { status: 200, state: 'succeeded', body: {} }
         : { status: 202, state: 'processing', remote: 'upstream' });
     const result = await execute();
@@ -216,6 +230,10 @@ for (const [name, response] of [
   ['结果未知', { status: 429, state: 'unknown' }],
   ['明确不确定的错误消息', { status: 429, body: { error: { code: 'RATE_LIMITED', message: 'submission unknown' } } }],
   ['额度耗尽', { status: 429, body: { error: { code: 'insufficient_quota' } } }],
+  ...['accepted', 'submitted', 'remote', 'remoteId', 'task_id', 'taskId', 'chunks', 'streamStarted'].map(key =>
+    ['拒绝响应同时包含 ' + key, { status: 429, retryable: true, submissionState: 'rejected',
+      [key]: key === 'chunks' ? ['first'] : true }]),
+  ['拒绝响应嵌套远端任务号', { status: 403, retryable: true, body: { submissionState: 'rejected', error: { taskId: 'job' } } }],
   ['远端已受理', { status: 429, remote: 'accepted' }],
   ['已有流式内容', { status: 429, chunks: ['data: first'] }],
   ['明确不允许重试', { status: 429, retryable: false }],
@@ -260,7 +278,7 @@ test('同请求最多尝试三个不同账号，最后一次失败也会释放�
 });
 
 test('HTTP 拒绝体同时给出远端任务号时保持未知，不得二次派发', async t => {
-  const { execute, calls } = fixture(t, () => Response.json({ task_id: 'remote', error: 'rate limited' },
+  const { execute, calls } = fixture(t, () => Response.json({ submissionState: 'rejected', task_id: 'remote', error: 'rate limited' },
     { status: 429 }), { http: true });
   assert.equal((await execute()).status, 429);
   assert.equal((await execute()).body.status, 'unknown');
@@ -344,9 +362,9 @@ test('异步轮询未传 model 时自动从历史任务恢复纯模型 ID 传给
   assert.equal(calls[1].model, 'm');
 });
 
-test('语音和转写优先按分类选模，名称仅匹配缺少分类的旧目录', async t => {
+test('显式转写仅匹配同名模型，自动路由优先明确分类并兼容旧 audio 目录', async t => {
   const ctx = context([account]);
-  const list = [{ id: 'whisper-tts', category: 'audio' }, { id: 'legacy-tts' }, { id: 'legacy-asr' },
+  const list = [{ id: 'whisper-large-v3-turbo', category: 'audio' }, { id: 'legacy-tts' }, { id: 'legacy-asr' },
     { id: 'voice', category: 'speech' }, { id: 'listen', category: 'transcribe' }];
   const app = router(async (action, args) => {
     if (action === 'verify') return { principal: 'test' };
@@ -360,10 +378,37 @@ test('语音和转写优先按分类选模，名称仅匹配缺少分类的旧�
     headers: { authorization: 'Bearer fixture' }, payload: { model } })).json().selected;
   assert.equal(await post('speech', 'auto/tts-best'), 'voice');
   assert.equal(await post('transcriptions', 'auto/transcribe-best'), 'listen');
-  assert.equal(await post('transcriptions', 'whisper-tts'), 'listen');
+  assert.equal(await post('transcriptions', 'whisper-large-v3-turbo'), 'whisper-large-v3-turbo');
+  assert.equal(await post('transcriptions', 'unknown'), undefined);
   list.splice(3);
   assert.equal(await post('speech', 'auto/tts-best'), 'legacy-tts');
-  assert.equal(await post('transcriptions', 'unknown'), 'legacy-asr');
+  assert.equal(await post('transcriptions', 'auto/transcribe-best'), 'whisper-large-v3-turbo');
+  assert.equal(await post('transcriptions', 'legacy-asr'), 'legacy-asr');
+});
+
+test('指定转写模型停用或缺失时不改投其他服务，自动路由仍能选可用服务', async t => {
+  const ctx = context([account]);
+  ctx.store.save('plugins', { other: { enabled: true, current: { codePlugin: true, id: 'other', service: 'other' } } });
+  ctx.store.save('ext-accounts/other', [account]);
+  const calls = [];
+  const models = [{ id: 'whisper-large-v3-turbo', category: 'audio', accountId: 'a', enabled: false }];
+  const app = router(async (action, args) => {
+    if (action === 'verify') return { principal: 'test' };
+    if (action === 'status') return ['demo2api', 'other'].map(id => ({ id, running: true }));
+    if (action === 'models') return args.product === 'demo' ? models
+      : [{ id: 'different', category: 'transcribe', accountId: 'a' }];
+    if (action === 'execute') { calls.push(args.product); return { status: 200, body: {} }; }
+    assert.fail(action);
+  }, ctx.store.read, () => assert.fail()).createApp();
+  t.after(() => app.close());
+  const post = model => app.inject({ method: 'POST', url: '/v1/audio/transcriptions',
+    headers: { authorization: 'Bearer fixture' }, payload: { model } });
+  assert.equal((await post('whisper-large-v3-turbo')).statusCode, 403);
+  models.length = 0;
+  assert.equal((await post('whisper-large-v3-turbo')).statusCode, 503);
+  assert.deepEqual(calls, []);
+  assert.equal((await post('auto/transcribe-best')).statusCode, 200);
+  assert.deepEqual(calls, ['other']);
 });
 
 test('execution 独立于认证方式，无地址原生任务可轮询，显式 HTTP 优先于旧 mode', async t => {

@@ -8,6 +8,7 @@ const roots = ['desktop/src', 'packages/gateway/src', 'packages/plugin-sdk'];
 const googleAdapter = 'packages/plugin-sdk/google-web.mjs';
 const pluginIds = [
   'autodl', 'colab', 'muse', 'grok', 'flow', 'flowmusic', 'gemini', 'aistudio', 'vids', 'quota-radar', 'webhook-alerts',
+  'grok-build', 'tokyo-night-studio',
 ];
 
 // 检查完整字面量，覆盖正反向比较、switch、集合查找和按 ID 建表，避免误报 OAuth Device Flow 等描述。
@@ -61,6 +62,10 @@ test('桌面、网关与 SDK 的全部源码不得硬编码插件特判、厂商
     assert.ok(targets.length, `未找到 ${dir} 源码`);
     return targets;
   });
+  files.push('desktop/plugin-thread.mjs', 'desktop/plugin-process.mjs', 'desktop/mcp.mjs', 'desktop/mcp-tools.json');
+  for (const entry of readdirSync(join(root, 'plugins'), { withFileTypes: true })) {
+    if (entry.isDirectory() && entry.name.startsWith('core-')) files.push(...sourceFiles(join(root, 'plugins', entry.name)));
+  }
   assert.ok(files.includes('packages/plugin-sdk/web-provider.mjs'));
   const findings = files.flatMap((file) => violations(file, readFileSync(join(root, file), 'utf8')));
   assert.deepEqual(findings, [], `零耦合门禁未通过：\n${findings.join('\n')}`);

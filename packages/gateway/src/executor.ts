@@ -219,7 +219,6 @@ function streamHistory(send: (data: Buffer) => void) {
 
 // 只在上游明确拒绝本次提交时换号。任意受理、输出或不确定信号优先于 HTTP 状态。
 function uncertainSubmission(result: any) {
-  if (result?.submissionState === 'rejected' || result?.body?.submissionState === 'rejected') return false;
   return [result, result?.body, result?.error, result?.body?.error].some(value => value && (
     value.accepted || value.submitted || value.remote || value.remoteId || value.task_id || value.taskId || value.id ||
     value.chunks?.length || value.streamStarted || value.unknown || value.uncertain ||

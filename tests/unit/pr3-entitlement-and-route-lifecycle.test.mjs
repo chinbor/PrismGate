@@ -79,7 +79,7 @@ function writeCodePlugin(dir, extraManifest = {}, extras = {}) {
   });`);
 }
 
-test('credits 为 0 只作展示，耗尽只看 quotaState 或 quotas 余量', () => {
+test('展示余额和分项配额不阻断调用，显式耗尽、模型配额和匹配的硬限制生效', () => {
   const model = { id: 'm', category: 'text' };
   const account = { id: 'a', enabled: true, accountInfo: { credits: 0, quotaState: 'ok' } };
   assert.equal(quotaState(model, account), 'ok');
@@ -88,10 +88,16 @@ test('credits 为 0 只作展示，耗尽只看 quotaState 或 quotas 余量', (
     account: { ...account, accountInfo: { credits: 0, quotaState: 'exhausted' } },
     model, evidence: true,
   }).unavailableReason, 'exhausted');
-  assert.equal(evaluateEntitlement({
-    account: { ...account, accountInfo: { credits: 12, quotas: [{ label: '次数', remaining: 0, total: 10 }] } },
-    model, evidence: true,
-  }).unavailableReason, 'exhausted');
+  const empty = { label: '次数', remaining: 0, total: 10 };
+  const check = extra => quotaState(model, { ...account, accountInfo: { quotas: [{ ...empty, ...extra }] } });
+  assert.equal(check({}), 'unknown');
+  assert.equal(check({ enforcement: 'hard' }), 'unknown');
+  assert.equal(check({ enforcement: 'hard', modelId: 'other' }), 'unknown');
+  assert.equal(check({ enforcement: 'hard', modelId: 'm' }), 'exhausted');
+  assert.equal(check({ enforcement: 'hard', modality: 'image' }), 'unknown');
+  assert.equal(check({ enforcement: 'hard', scope: 'text' }), 'exhausted');
+  assert.equal(quotaState({ ...model, quota: { remaining: 0 } }, account), 'exhausted');
+  assert.equal(quotaState({ ...model, remaining: 0 }, { quota: { remaining: 0 } }), 'unknown');
 });
 
 test('插件自定义 tiers 与对象 tierRank 优先于通用默认档位', () => {
@@ -284,6 +290,13 @@ test('路由组在插件卸载后保留并标记 unavailable，重装后自动�
     other: { enabled: true, current: { id: 'other', capabilities: ['text'], runtime: { type: 'openai-http', baseUrl: 'https://other.invalid' } } },
   });
   assert.equal(routes.groups()[0].targetStates[0].unavailable, true);
+  store.get('groups')[0].policy = 'manual';
+  const fixed = await app.inject({ url: '/api/v1-gateway/route-preview?model=group/mix', headers });
+  assert.equal(fixed.statusCode, 503);
+  assert.match(fixed.json().error, /手动固定/);
+  const post = () => app.inject({ method: 'POST', url: '/v1/chat/completions', headers, payload: { model: 'group/mix' } });
+  assert.equal((await post()).statusCode, 503);
+  assert.deepEqual(routed, []);
 
   store.set('plugins', {
     demo: { enabled: true, current: { id: 'demo', capabilities: ['text'], runtime: { type: 'openai-http', baseUrl: 'https://demo.invalid' } } },
@@ -292,6 +305,12 @@ test('路由组在插件卸载后保留并标记 unavailable，重装后自动�
   const restored = routes.groups();
   assert.equal(restored[0].targetStates.some((item) => item.unavailable), false);
   assert.equal(restored[0].unavailable, undefined);
+  store.get('ext-accounts/demo')[0].enabled = false;
+  assert.equal((await post()).statusCode, 503);
+  assert.deepEqual(routed, []);
+  store.get('ext-accounts/demo')[0].enabled = true;
+  assert.equal((await post()).statusCode, 200);
+  assert.deepEqual(routed, ['demo']);
 });
 
 async function startService(t) {

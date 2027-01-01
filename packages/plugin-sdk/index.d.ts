@@ -195,6 +195,13 @@ export interface AccountQuotaItem {
   remaining: number;
   total: number;
   unit?: string;
+  /** 默认仅展示。hard 需要指定模型或模态，多项条件必须同时匹配。 */
+  enforcement?: 'hard' | 'display';
+  modelId?: string;
+  category?: string;
+  modality?: string;
+  /** 模型 ID 或模态名称 */
+  scope?: string;
 }
 
 export interface AccountInfo {
@@ -244,6 +251,7 @@ export interface StoredAccount extends AccountRecord {
   tier?: string;
   quotaState?: QuotaState;
   quota?: { remaining?: number; total?: number };
+  quotas?: AccountQuotaItem[];
   cachedModels?: ModelInfo[];
   discoveryRevision?: string;
   updatedAt?: number;
@@ -361,6 +369,7 @@ export interface ModelInfo {
   quotaState?: QuotaState;
   quota?: { remaining?: number; total?: number };
   remaining?: number;
+  quotas?: AccountQuotaItem[];
   eligibleAccountCount?: number;
   totalAccountCount?: number;
   accountId?: string;

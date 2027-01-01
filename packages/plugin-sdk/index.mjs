@@ -1,6 +1,9 @@
 import { randomUUID } from 'node:crypto';
 import { evaluateEntitlement, formatUnavailableReason } from './entitlement.mjs';
 export { evaluateEntitlement, formatUnavailableReason } from './entitlement.mjs';
+export { webProvider, buildCookieHeader, buildSapisidAuth, normalizeBaseUrl } from './web-provider.mjs';
+export { provider } from './provider.mjs';
+export { createMockStore, createMockWebFetch, createMockPluginContext, assertFailoverContract } from './testing.mjs';
 
 export function cookieMap(cookies = []) {
   const map = new Map();
@@ -134,7 +137,7 @@ export function createOpenAIHttpPlugin({ id, baseUrl, capabilities = ['text'], g
         .filter((m) => typeof m?.id === 'string')
         .map((m) => ({
           id: m.id,
-          ...Object.fromEntries(['allowed', 'enabled', 'tier', 'requiredTier', 'quota', 'remaining',
+          ...Object.fromEntries(['allowed', 'enabled', 'tier', 'requiredTier', 'quota', 'quotas', 'remaining',
             'quotaState', 'offline', 'unavailableReason', 'offlineGuide', 'guideUrl', 'badge', 'canTestWhenOffline']
             .filter(key => Object.hasOwn(m, key)).map(key => [key, m[key]])),
           category: typeof m.category === 'string' ? m.category : capabilities[0] || 'text',

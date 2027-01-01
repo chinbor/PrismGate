@@ -4,6 +4,7 @@ import { fork } from 'node:child_process';
 import { createHash, generateKeyPairSync, sign } from 'node:crypto';
 import { once } from 'node:events';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { rm } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -136,7 +137,8 @@ async function startService(t, { mockConfigPath, env = {} } = {}) {
   t.after(async () => {
     if (child.exitCode === null && !child.signalCode) child.kill();
     await exited;
-    rmSync(dir, { recursive: true, force: true, maxRetries: 4 });
+    // Windows 下插件子进程在服务退出后才释放工作目录，异步重试清理。
+    await rm(dir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
   });
 
   const file = join(home, 'runtime.json');

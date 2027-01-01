@@ -152,6 +152,10 @@ function rowTone(entry: OverviewQuotaEntry): 'ok' | 'warn' | 'danger' | 'muted' 
   return anyLow ? 'warn' : 'ok';
 }
 
+function isPercentageQuota(q: { label: string; total: number; unit?: string }) {
+  return q.unit === '%' || (q.total === 100 && (q.unit === '％' || (!q.unit && /[%％]|百分比/.test(q.label))));
+}
+
 function QuotaAccountDetail({
   item,
   showLabel,
@@ -206,14 +210,14 @@ function QuotaAccountDetail({
           {item.quotas.map((quota, index) => {
             const { label, remaining, total } = quota;
             const pct = total > 0 ? Math.min(100, Math.max(0, (100 * remaining) / total)) : 0;
-            const percent = quota.unit === '%';
+            const percent = isPercentageQuota(quota);
             return (
               <div key={`${label}-${index}`} className="min-w-0">
                 <div className="flex items-center justify-between gap-2 text-[11px] text-soft">
                   <span className="truncate">{label}</span>
                   <span className="font-mono tabular-nums shrink-0">
                     {percent
-                      ? `${formatMetricNumber(remaining) ?? remaining}%`
+                      ? `${formatMetricNumber(pct) ?? pct}%`
                       : `${formatMetricNumber(remaining) ?? remaining} / ${formatMetricNumber(total) ?? total}`}
                   </span>
                 </div>
@@ -249,18 +253,29 @@ function buildCompactPills(entry: OverviewQuotaEntry): Array<{
   const accounts = Array.isArray(entry.accounts) && entry.accounts.length > 0 ? entry.accounts : [entry];
   const pills: Array<{ key: string; label: string; value: string; title?: string; pct?: number }> = [];
   const creditsDisplay = creditsDisplayFor(entry);
-  const declaredMetrics = [
-    ...normalizeMetrics(entry.metrics),
-    ...accounts.flatMap((item) => normalizeMetrics(item.metrics)),
-  ];
-  const seenMetricKeys = new Set<string>();
-  for (const metric of declaredMetrics) {
-    if (seenMetricKeys.has(metric.key) || pills.length >= 3) continue;
-    seenMetricKeys.add(metric.key);
+  const metrics = new Map<string, DeclarativeMetric>();
+  for (const account of accounts) {
+    const seen = new Set<string>();
+    for (const metric of normalizeMetrics(account.metrics)) {
+      if (seen.has(metric.key)) continue;
+      seen.add(metric.key);
+      const prev = metrics.get(metric.key);
+      if (!prev) metrics.set(metric.key, metric);
+      else if (prev.unit === metric.unit && typeof prev.value === 'number' && typeof metric.value === 'number') {
+        prev.value += metric.value;
+        // 合计数没有可推导的分母，不沿用首号的进度。
+        delete prev.pct;
+      }
+    }
+  }
+  for (const metric of normalizeMetrics(entry.metrics)) {
+    if (!metrics.has(metric.key)) metrics.set(metric.key, metric);
+  }
+  for (const metric of [...metrics.values()].slice(0, 3)) {
     pills.push({
       key: `m-${metric.key}`,
       label: metric.label,
-      value: `${metric.value}${metric.unit ? ` ${metric.unit}` : ''}`,
+      value: `${typeof metric.value === 'number' ? formatMetricNumber(metric.value) : metric.value}${metric.unit ? ` ${metric.unit}` : ''}`,
       pct: metric.pct,
     });
   }
@@ -300,7 +315,7 @@ function buildCompactPills(entry: OverviewQuotaEntry): Array<{
       typeof item.computeUnits === 'number' && Number.isFinite(item.computeUnits) ? sum + item.computeUnits : sum,
     0,
   );
-  if (accounts.some((item) => typeof item.computeUnits === 'number' && Number.isFinite(item.computeUnits))) {
+  if (!metrics.has('computeUnits') && accounts.some((item) => typeof item.computeUnits === 'number' && Number.isFinite(item.computeUnits))) {
     const exact = formatExactNumber(totalUnits);
     pills.push({
       key: 'units',
@@ -310,24 +325,25 @@ function buildCompactPills(entry: OverviewQuotaEntry): Array<{
     });
   }
 
-  // Merge same-label quotas across accounts so multi-account pools show aggregate remaining/total
+  // 同名同单位配额先合计分子、分母，百分比仅在展示时计算。
   const mergedQuotas = new Map<string, { remaining: number; total: number; unit?: string; label: string }>();
   for (const acc of accounts) {
     for (const q of acc.quotas || []) {
-      const prev = mergedQuotas.get(q.label) || { remaining: 0, total: 0, unit: q.unit, label: q.label };
+      const unit = isPercentageQuota(q) ? '%' : q.unit;
+      const key = JSON.stringify([q.label, unit]);
+      const prev = mergedQuotas.get(key) || { remaining: 0, total: 0, unit, label: q.label };
       prev.remaining += Number(q.remaining) || 0;
       prev.total += Number(q.total) || 0;
-      if (!prev.unit && q.unit) prev.unit = q.unit;
-      mergedQuotas.set(q.label, prev);
+      mergedQuotas.set(key, prev);
     }
   }
-  for (const [label, q] of [...mergedQuotas.entries()].slice(0, 2)) {
+  for (const [key, q] of [...mergedQuotas.entries()].slice(0, 2)) {
     const pct = q.total > 0 ? Math.min(100, Math.max(0, (100 * q.remaining) / q.total)) : undefined;
     pills.push({
-      key: `q-${label}`,
-      label,
+      key: `q-${key}`,
+      label: q.label,
       value: q.unit === '%'
-        ? `${formatMetricNumber(q.remaining) ?? q.remaining}%`
+        ? pct === undefined ? '—' : `${formatMetricNumber(pct)}%`
         : `${formatMetricNumber(q.remaining) ?? q.remaining}/${formatMetricNumber(q.total) ?? q.total}`,
       pct,
     });

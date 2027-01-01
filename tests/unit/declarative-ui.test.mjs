@@ -11,6 +11,7 @@ const bundle = await require('esbuild').build({
   stdin: {
     resolveDir: join(desktop, 'src'),
     contents: `
+      export { OverviewPage } from './pages/OverviewPage.tsx';
       export { AccountBenefits, PluginAccountsTab } from './pages/PluginAccountsTab.tsx';
       export { PluginModelsTab } from './pages/PluginModelsTab.tsx';
       export { PluginAboutView } from './pages/PluginAboutView.tsx';
@@ -22,6 +23,35 @@ const bundle = await require('esbuild').build({
 const mod = { exports: {} };
 new Function('require', 'module', bundle.outputFiles[0].text)(require, mod);
 const render = (name, props) => renderToStaticMarkup(createElement(mod.exports[name], props));
+
+test('概览按总量加权计算百分比，合计同名指标且不重复计算首号', () => {
+  const row = (value, remaining, total = 100) => ({
+    computeUnits: value,
+    metrics: [{ key: 'computeUnits', label: '计算单元', value, unit: 'CU' }],
+    quotas: [{ label: '周配额', remaining, total, unit: '%' }, { label: '次数', remaining: 60, total: 100, unit: '次' }],
+  });
+  const overview = accounts => render('OverviewPage', { jobs: [], expandedQuotas: {}, endpointUrl: 'local',
+    accountQuotas: [{ pluginId: 'demo', pluginName: '演示', ...accounts[0], accounts }] });
+  const html = overview([row(11, 72.25), row(23, 42.75)]);
+  assert.match(html, />57\.5%</);
+  assert.doesNotMatch(html, />115%<|>11 CU</);
+  assert.match(html, />34 CU</);
+  assert.match(html, />120\/200</);
+  assert.match(overview([row(11, 50), row(23, 10, 20)]), />50%</);
+  assert.match(overview([row(11, 72.25)]), />72\.25%</);
+  const legacy = [60, 55].map(remaining => ({ quotas: [{ label: '剩余百分比', remaining, total: 100 }] }));
+  assert.match(overview(legacy), />57\.5%</);
+});
+
+test('非网页登录账号也展示插件返回的余额', () => {
+  for (const mode of ['api-key', 'device-oauth']) {
+    const html = render('PluginAccountsTab', {
+      target: { id: 'demo', accountDriver: mode }, profiles: [], loaded: true, canWebLogin: false, tr: x => x,
+      rows: [{ id: 'a', label: '演示账号', mode, enabled: true, status: 'ok', accountInfo: { credits: 37 } }],
+    });
+    assert.match(html, /剩余 37 额度/);
+  }
+});
 
 test('额度、单位和百分比仅读声明，账号级声明优先于清单', () => {
   const info = { credits: 0, quotas: [

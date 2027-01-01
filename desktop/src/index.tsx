@@ -1386,7 +1386,7 @@ function App() {
     const load = () =>
       api(mode === 'overview' ? 'tasks' : mode === 'usage' && usageArchive ? 'archiveUsage' : mode, {
         product: target?.id,
-        ...(mode === 'accounts' ? { includeIdentity: true, includeBenefits: canWebLogin } : {}),
+        ...(mode === 'accounts' ? { includeIdentity: true, includeBenefits: true } : {}),
         days,
       })
         .then((x) => {

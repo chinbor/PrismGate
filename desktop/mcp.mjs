@@ -87,7 +87,7 @@ async function call(name, args) {
     }
     if (!file) throw Error('缺少音频');
     return request('/v1/audio/transcriptions', {
-      model: args.model || 'gemini-transcribe-1',
+      model: args.model || tool.inputSchema.properties.model.default,
       file,
       content_type: type,
       prompt: args.prompt,

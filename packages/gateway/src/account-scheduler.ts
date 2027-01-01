@@ -30,24 +30,8 @@ function resolveTierRules(...sources: unknown[]) {
   return null;
 }
 
-function quotasExhausted(model: any, account?: any) {
-  return [model?.quotas, account?.quotas, account?.accountInfo?.quotas].some(
-    (list) => Array.isArray(list) && list.some((item) => Number.isFinite(item?.remaining) && item.remaining <= 0),
-  );
-}
-
-export function quotaState(model: any, account?: any): QuotaState {
-  const remaining = model?.quota?.remaining ?? model?.remaining ?? account?.quota?.remaining;
-  const state = model?.quotaState ?? account?.quotaState ?? account?.accountInfo?.quotaState;
-  // credits 只用于展示，耗尽只看显式 quotaState、quotas[] 或模型/账号配额余量。
-  if ([state, account?.quotaState, account?.accountInfo?.quotaState].includes('exhausted') ||
-      quotasExhausted(model, account) ||
-      [remaining, account?.quota?.remaining].some(n => Number.isFinite(n) && n <= 0))
-    return 'exhausted';
-  if (state === 'low' || state === 'ok') return state;
-  if (!Number.isFinite(remaining)) return 'unknown';
-  return remaining <= 1 || remaining <= model?.quota?.total * 0.1 ? 'low' : 'ok';
-}
+// 与模型发现和执行前复核共享同一份 SDK 配额规则。
+export { quotaState } from './entitlements.js';
 
 export function tierName(value: unknown): string | null {
   if (value && typeof value === 'object') return tierName((value as any).id ?? (value as any).tier);

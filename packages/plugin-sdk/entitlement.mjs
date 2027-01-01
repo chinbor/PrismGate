@@ -77,25 +77,26 @@ export function meetsTier(actual, required, tiers) {
     (requiredRank > 0 && tierRank(actual, rules) >= requiredRank);
 }
 
-function quotaLists(model, account) {
-  return [model?.quotas, account?.quotas, account?.accountInfo?.quotas];
-}
-
-function quotasExhausted(model, account) {
-  return quotaLists(model, account).some(list =>
-    Array.isArray(list) && list.some(item => Number.isFinite(item?.remaining) && item.remaining <= 0));
+// 分项配额默认仅展示。硬限制必须指明当前模型或模态，多个条件同时生效。
+function hardQuotaApplies(item, model) {
+  if (item?.enforcement !== 'hard' || !Number.isFinite(item.remaining) || item.remaining > 0) return false;
+  const { modelId, category, modality, scope } = item;
+  return Boolean(modelId || category || modality || scope) &&
+    (modelId === undefined || modelId === model?.id) &&
+    (category === undefined || category === model?.category) &&
+    (modality === undefined || modality === model?.category) &&
+    (scope === undefined || scope === model?.id || scope === model?.category);
 }
 
 export function quotaState(model, account) {
   const info = account?.accountInfo;
   const states = [model?.quotaState, account?.quotaState, info?.quotaState];
-  // credits 只是展示指标，不能单独把账号判为耗尽。
-  const values = [model?.quota?.remaining, model?.remaining, account?.quota?.remaining];
-  if (states.includes('exhausted') || quotasExhausted(model, account) ||
-      values.some(n => Number.isFinite(n) && n <= 0)) return 'exhausted';
+  const remaining = model?.quota?.remaining;
+  const exhausted = [model?.quotas, account?.quotas, info?.quotas].some(list =>
+    Array.isArray(list) && list.some(item => hardQuotaApplies(item, model)));
+  if (states.includes('exhausted') || exhausted || (Number.isFinite(remaining) && remaining <= 0)) return 'exhausted';
   if (states.includes('low')) return 'low';
-  const remaining = values.find(Number.isFinite);
-  if (remaining == null) return states.includes('ok') ? 'ok' : 'unknown';
+  if (!Number.isFinite(remaining)) return states.includes('ok') ? 'ok' : 'unknown';
   return remaining <= 1 || remaining <= model?.quota?.total * 0.1 ? 'low' : 'ok';
 }
 
