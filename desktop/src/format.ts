@@ -23,3 +23,95 @@ export function formatExactNumber(value?: number | null): string | undefined {
   if (typeof value !== 'number' || !Number.isFinite(value)) return undefined;
   return value.toLocaleString('zh-CN', { maximumFractionDigits: 6 });
 }
+
+export type CreditsDisplay = {
+  label: string;
+  unit?: string;
+  currency?: string;
+};
+
+export type DeclarativeMetric = {
+  key: string;
+  label: string;
+  value: string | number;
+  unit?: string;
+  pct?: number;
+};
+
+function asRecord(value: unknown): Record<string, unknown> | null {
+  return value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
+}
+
+function readString(value: unknown): string | undefined {
+  return typeof value === 'string' && value.trim() ? value.trim() : undefined;
+}
+
+export function creditsDisplayFor(
+  info: { creditsLabel?: string; creditsUnit?: string; creditsCurrency?: string },
+  defaults?: Partial<CreditsDisplay>,
+): CreditsDisplay {
+  return {
+    label: readString(info?.creditsLabel) ?? readString(defaults?.label) ?? '额度',
+    unit: readString(info?.creditsUnit) ?? readString(defaults?.unit),
+    currency: readString(info?.creditsCurrency) ?? readString(defaults?.currency),
+  };
+}
+
+export function formatCreditsAmount(
+  amount: number | null | undefined,
+  display: CreditsDisplay,
+  formatNumber: (value?: number | null) => string | null,
+): string {
+  const formatted = formatNumber(amount) ?? (amount == null ? '0' : String(amount));
+  const currency = (display.currency || '').toUpperCase();
+  if (currency === 'CNY' || currency === 'RMB' || display.currency === '¥' || display.unit === '¥') {
+    return `¥${formatted}`;
+  }
+  if (currency === 'USD' || display.currency === '$') {
+    return `$${formatted}`;
+  }
+  if (display.unit && display.unit !== display.label) {
+    return `${formatted} ${display.unit}`;
+  }
+  return formatted;
+}
+
+export function normalizeMetrics(raw: unknown): DeclarativeMetric[] {
+  if (!Array.isArray(raw)) return [];
+  const metrics: DeclarativeMetric[] = [];
+  for (const item of raw) {
+    const rec = asRecord(item);
+    if (!rec) continue;
+    const key = readString(rec.key);
+    const label = readString(rec.label);
+    if (!key || !label) continue;
+    if (typeof rec.value !== 'string' && (typeof rec.value !== 'number' || !Number.isFinite(rec.value))) continue;
+    const metric: DeclarativeMetric = { key, label, value: rec.value };
+    const unit = readString(rec.unit);
+    if (unit) metric.unit = unit;
+    if (typeof rec.pct === 'number' && Number.isFinite(rec.pct)) metric.pct = rec.pct;
+    metrics.push(metric);
+  }
+  return metrics;
+}
+
+const tierStyles = {
+  info: 'bg-cyan/15 text-cyan border-cyan/30',
+  warn: 'bg-warning/15 text-warning border-warning/35',
+  success: 'bg-positive/10 text-positive border-positive/25',
+  muted: 'bg-hover text-muted border-edge',
+  accent: 'bg-accent/10 text-accent-bright border-accent/25',
+};
+
+export function tierMeta(raw: unknown, tiers: unknown) {
+  const id = readString(raw);
+  if (!id) return null;
+  const tier = Array.isArray(tiers)
+    ? tiers.find((item) => readString(item?.id)?.toLowerCase() === id.toLowerCase())
+    : undefined;
+  const tone = readString(tier?.tone);
+  return {
+    label: readString(tier?.label) ?? id,
+    className: tone && Object.hasOwn(tierStyles, tone) ? tierStyles[tone as keyof typeof tierStyles] : tierStyles.muted,
+  };
+}

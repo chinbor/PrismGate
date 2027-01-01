@@ -1152,12 +1152,7 @@ async function dispatch(action: string, a: any): Promise<any> {
           : []
         : await pluginHost.callPlugin(a.product, 'models');
       const candidate = available.find(
-        (m: any) =>
-          m.id === a.model &&
-          (!m.offline ||
-            (!m.notebookUrl &&
-              m.computePlan?.action !== 'open_notebook' &&
-              (m.canTestWhenOffline === true || m.computePlan?.cliBinaryFound === true))),
+        (m: any) => m.id === a.model && (!m.offline || m.canTestWhenOffline === true),
       );
       if (!candidate) throw Error('该模型当前无法试运行');
       const provider = devMounts.get(a.product)?.item ?? products.find((p) => p.id === a.product) ?? installed[a.product]?.current;

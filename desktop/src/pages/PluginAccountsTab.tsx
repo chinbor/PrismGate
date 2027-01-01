@@ -1,13 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { Badge, Button, Empty, Icon, Panel, Row, Select, Spinner, Tag } from '../components.js';
-import { formatCompactNumber } from '../format.js';
-import {
-  formatCreditsAmount,
-  isPercentQuota,
-  normalizeMetrics,
-  resolveCreditsDisplay,
-  resolveIdentityMissingHint,
-} from '../compat/legacyPluginUi.js';
+import { creditsDisplayFor, formatCompactNumber, formatCreditsAmount, normalizeMetrics, tierMeta } from '../format.js';
 
 async function callGate(action: string, args: any = {}) {
   const r = await (window as any).gate.call(action, args);
@@ -57,7 +50,7 @@ export function AccountIdentity({
       });
       if (serial === request.current && typeof value === 'string') setEmail(value);
     } catch {
-      if (serial === request.current) onError('未能确认当前邮箱，请刷新账号后重试');
+      if (serial === request.current) onError('未能确认当前账号，请刷新账号后重试');
     } finally {
       if (serial === request.current) setBusy(false);
     }
@@ -92,26 +85,6 @@ export function AccountIdentity({
   );
 }
 
-function accountTierMeta(raw?: unknown): { label: string; className: string } | null {
-  if (typeof raw !== 'string') return null;
-  const trimmed = raw.trim();
-  if (!trimmed) return null;
-  const key = trimmed.toLowerCase();
-  if (key.includes('ultra')) {
-    return { label: 'Ultra', className: 'bg-critical/15 text-critical border-critical/35' };
-  }
-  if (key.includes('pro')) {
-    return { label: 'Pro', className: 'bg-warning/15 text-warning border-warning/35' };
-  }
-  if (key.includes('plus')) {
-    return { label: 'Plus', className: 'bg-accent/15 text-accent-bright border-accent/30' };
-  }
-  if (key.includes('free') || key.includes('免费')) {
-    return { label: 'Free', className: 'bg-positive/10 text-positive border-positive/25' };
-  }
-  return { label: trimmed, className: 'bg-accent/10 text-accent-bright border-accent/25' };
-}
-
 export function AccountBenefits({
   info,
   omitTier = false,
@@ -122,7 +95,7 @@ export function AccountBenefits({
   plugin?: any;
 }) {
   const amount = (n: number) => formatCompactNumber(n) ?? String(n);
-  const creditsDisplay = resolveCreditsDisplay({ ...plugin, ...info });
+  const creditsDisplay = creditsDisplayFor(info, plugin?.creditsDisplay);
   const declaredMetrics = normalizeMetrics(info.metrics);
   const facts = [
     !omitTier && info.tier && '订阅 ' + info.tier,
@@ -137,7 +110,7 @@ export function AccountBenefits({
     info.expiresAt && '到期 ' + new Date(info.expiresAt).toLocaleDateString(),
     info.refreshAt && '额度刷新 ' + new Date(info.refreshAt).toLocaleDateString(),
     ...(info.quotas || []).map((q: any) =>
-      isPercentQuota(q)
+      q.unit === '%'
         ? q.label + ' 剩余 ' + amount(Number(q.remaining)) + '%'
         : q.label + ' 剩余 ' + amount(Number(q.remaining)) + '/' + amount(Number(q.total)),
     ),
@@ -291,7 +264,7 @@ export function PluginAccountsTab({
       <div className="px-[var(--spacing-gutter)] mb-2 flex items-center justify-between gap-2 flex-wrap">
         <span className="inline-flex items-center gap-2">
           <span className="text-xs font-semibold tracking-wide text-soft">
-            {target.name} · {canDeviceOAuth ? '设备授权账号池' : canWebLogin ? '登录账号' : isHttpExt ? 'API Key 账号池' : `${target.family} 账号托管`}
+            {target.name} · {canDeviceOAuth ? '设备授权账号池' : canWebLogin ? '登录账号' : isHttpExt ? 'API Key 账号池' : '自定义账号驱动'}
           </span>
           <span className="inline-flex items-center justify-center min-w-[20px] h-[18px] px-1.5 rounded-full bg-hover/90 border border-edge text-[10.5px] font-mono font-medium text-soft tabular-nums">
             {rows.length}
@@ -305,7 +278,7 @@ export function PluginAccountsTab({
             const linkedProfile = x.profileId ? profiles.find((pr) => pr.id === x.profileId) : null;
             const isWebAcc = x.mode === 'web' || Boolean(x.profileId);
             const displayName = x.alias || x.identity || x.label;
-            const tierMeta = accountTierMeta(x.accountInfo?.tier ?? x.tier);
+            const tier = tierMeta(x.accountInfo?.tier ?? x.tier, x.accountInfo?.tiers ?? target.tiers);
             const identity =
               x.identity && !x.identity.includes('@')
                 ? x.identity
@@ -326,23 +299,25 @@ export function PluginAccountsTab({
                       <b className="min-w-0 font-semibold text-[13.5px] text-ink tracking-tight">
                         {x.alias || identity || x.label}
                       </b>
-                      {tierMeta && (
+                      {tier && (
                         <span
                           className={
                             'inline-flex items-center h-5 rounded px-1.5 text-[10.5px] font-semibold border leading-none shrink-0 ' +
-                            tierMeta.className
+                            tier.className
                           }
                         >
-                          {tierMeta.label}
+                          {tier.label}
                         </span>
                       )}
                       <Tag className="h-5 px-1.5 text-[10.5px] leading-none shrink-0">
-                        {isWebAcc ? '网页会话' : canDeviceOAuth ? '设备授权' : 'API Key'}
+                        {isWebAcc ? '网页会话' : canDeviceOAuth ? '设备授权' : isHttpExt ? 'API Key' : '自定义账号驱动'}
                       </Tag>
                     </span>
                     {x.alias && <small className="block mt-0.5 text-soft">{identity || x.label}</small>}
                     {x.identity === null && isWebAcc && x.enabled !== false && (
-                      <small className="block mt-0.5 text-muted">{resolveIdentityMissingHint(target)}</small>
+                      <small className="block mt-0.5 text-muted">
+                        {x.accountInfo?.identityMissingHint || target.identityMissingHint || '未识别当前账号，请打开产品网页确认账号后刷新'}
+                      </small>
                     )}
                     {x.enabled !== false && x.statusReason && x.status !== 'ok' && (
                       <small className="block mt-1 text-warning">异常原因：{x.statusReason}</small>
@@ -595,7 +570,7 @@ export function PluginAccountsTab({
                                 }, 'syncProfile:' + x.id)
                               }
                             >
-                              同步登录态
+                              {target.accountPrompt?.syncLabel?.replaceAll('{name}', () => target.name) || '同步登录态'}
                             </Button>
                           )}
                           <Button

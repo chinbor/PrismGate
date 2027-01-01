@@ -135,6 +135,13 @@ export interface HostCompatibilityResult {
   reason?: string;
 }
 
+export interface PluginTier {
+  id: string;
+  label?: string;
+  rank: number;
+  tone?: 'info' | 'warn' | 'success' | 'muted' | 'accent';
+}
+
 export interface PluginManifest {
   id: string;
   name: string;
@@ -161,6 +168,15 @@ export interface PluginManifest {
   usage?: PluginUsage;
   permissions?: PluginPermissions;
   mediaHosts?: string[];
+  accountPrompt?: {
+    title?: string;
+    identifierLabel?: string;
+    identifierPlaceholder?: string;
+    syncLabel?: string;
+  };
+  creditsDisplay?: { label?: string; unit?: string; currency?: string };
+  identityMissingHint?: string;
+  tiers?: PluginTier[];
   prerequisites?: PluginPrerequisite[];
   [key: string]: unknown;
 }
@@ -178,6 +194,7 @@ export interface AccountQuotaItem {
   label: string;
   remaining: number;
   total: number;
+  unit?: string;
 }
 
 export interface AccountInfo {
@@ -188,6 +205,12 @@ export interface AccountInfo {
   refreshAt?: number;
   expiresAt: number | null;
   credits: number | null;
+  creditsLabel?: string;
+  creditsUnit?: string;
+  creditsCurrency?: string;
+  metrics?: { key: string; label: string; value: string | number; unit?: string; pct?: number }[];
+  identityMissingHint?: string;
+  tiers?: PluginTier[];
   computeUnits?: number;
   unitsPerHour?: number;
   tokens?: number;
@@ -228,6 +251,8 @@ export interface StoredAccount extends AccountRecord {
 
 export interface PluginGuide {
   id: string;
+  kind?: string;
+  profileScoped?: boolean;
   title: string;
   description: string;
   url?: string;
@@ -327,7 +352,10 @@ export interface ModelInfo {
   category: string;
   title?: string;
   computeTier?: string;
-  notebookUrl?: string;
+  guideUrl?: string;
+  offlineGuide?: string | { label?: string; detail?: string };
+  badge?: string | { label: string; accent?: boolean; title?: string };
+  canTestWhenOffline?: boolean;
   tier?: string | null;
   requiredTier?: string | null;
   quotaState?: QuotaState;
