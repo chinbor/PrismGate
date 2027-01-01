@@ -281,17 +281,26 @@ test('desktop/mcp.mjs 兼容 PRISMGATE_* 与 GM_* 变量，支持转写任务查
     assert.equal(legacy[1].error, undefined);
     assert.match(legacy[2].error.message, /只读安全模式/);
 
-    // 5. 策略接口 500：fail-closed 拒绝
+    // 5. 策略接口 500 或网关未启动：工具照常列出，调用一律拒绝
     policyMode = 'error-500';
     const failed = await runMcpSession(env, [
       { method: 'tools/list', params: {} },
       { method: 'tools/call', params: { name: 'list_models', arguments: {} } },
     ]);
-    assert.equal(failed[0].error.message, 'HTTP 500');
+    assert.equal(failed[0].result.tools.length, tools.length);
     assert.equal(failed[1].error.message, 'HTTP 500');
   } finally {
     await new Promise((r) => stub.close(r));
   }
+  const offline = await runMcpSession(
+    { PRISMGATE_API_BASE: `http://127.0.0.1:${port}`, PRISMGATE_API_KEY: 'test-sub-key' },
+    [
+      { method: 'tools/list', params: {} },
+      { method: 'tools/call', params: { name: 'generate_image', arguments: { prompt: 'x' } } },
+    ],
+  );
+  assert.equal(offline[0].result.tools.length, tools.length);
+  assert.match(offline[1].error.message, /调用失败/);
 });
 
 test('stage-source.mjs 按 git ls-files 受控目录筛选，不漏近期源码并排除运行数据、账号与产物', () => {

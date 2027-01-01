@@ -219,8 +219,9 @@ async function handle(line) {
       });
     if (method === 'ping') return send({ result: {} });
     if (method === 'tools/list') {
-      const policyState = await fetchPolicyState();
-      const allowed = tools.filter((t) => isToolAllowedByPolicy(t.name, policyState));
+      // 客户端常先于网关启动，且通常只列一次工具。查不到策略时照常列出，真正的拦截在 tools/call。
+      const policyState = await fetchPolicyState().catch(() => null);
+      const allowed = policyState ? tools.filter((t) => isToolAllowedByPolicy(t.name, policyState)) : tools;
       return send({ result: { tools: allowed } });
     }
     if (method !== 'tools/call') return send({ error: { code: -32601, message: '未知方法' } });
