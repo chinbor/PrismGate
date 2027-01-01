@@ -522,6 +522,8 @@ export interface PluginExecuteRequest {
 
 export interface PluginExecuteResult {
   status?: number;
+  /** Optional bounded idle grace for an initial 202 processing result with a remote ID. */
+  keepAliveMs?: number;
   body?: any;
   audio?: unknown;
   delegateHttp?: boolean;

@@ -45,6 +45,64 @@ type LogCallback = (entry: Omit<PluginLogEntry, 'ts'>) => void;
 
 // 单个请求自身最长 175 秒。注销前最多等 90 秒，给桌面端 180 秒的调用上限留出余量。
 const DRAIN_TIMEOUT_MS = 90_000;
+/** 无在途 RPC 时的默认空闲回收时间。keepAlive 不得把它缩短。 */
+export const PLUGIN_IDLE_MS = 120_000;
+/** 插件申请的空闲延迟上限。 */
+export const PLUGIN_KEEP_ALIVE_MAX_MS = 15 * 60_000;
+
+/** 轮询已有任务时宿主会带上 task 或 remote，这类 execute 不得授予或续租 keepAlive。 */
+export function isExecuteKeepAlivePoll(args: unknown): boolean {
+  if (!args || typeof args !== 'object') return false;
+  const value = args as Record<string, unknown>;
+  if (value.task != null && value.task !== '') return true;
+  return typeof value.remote === 'string' ? value.remote.trim() !== '' : value.remote != null && value.remote !== '';
+}
+
+/**
+ * 仅当 execute 返回 status=202、state=processing、remote 非空且顶层 keepAliveMs 为正有限数字时，
+ * 才承认这次空闲延迟申请。返回值已按上限截断。
+ */
+export function readExecuteKeepAlive(result: unknown): number | null {
+  if (!result || typeof result !== 'object') return null;
+  const value = result as Record<string, unknown>;
+  if (value.status !== 202 || value.state !== 'processing') return null;
+  if (typeof value.remote !== 'string' || value.remote.trim() === '') return null;
+  if (typeof value.keepAliveMs !== 'number' || !Number.isFinite(value.keepAliveMs) || value.keepAliveMs <= 0) {
+    return null;
+  }
+  return Math.min(value.keepAliveMs, PLUGIN_KEEP_ALIVE_MAX_MS);
+}
+
+/** 空闲关闭延迟取默认 120 秒与仍有效的绝对截止时间中的较大剩余值。 */
+export function pluginIdleCloseDelayMs(
+  now: number,
+  keepAliveDeadline = 0,
+  idleMs = PLUGIN_IDLE_MS,
+): number {
+  const deadline = Number.isFinite(keepAliveDeadline) ? keepAliveDeadline : 0;
+  return Math.max(0, Math.max(now + idleMs, deadline) - now);
+}
+
+/**
+ * 只保留当前最长的绝对截止时间。初次 execute 可把截止推到更晚；
+ * 轮询和无关 RPC 既不续租也不缩短。
+ */
+export class PluginKeepAliveLeases {
+  private deadline = 0;
+
+  noteRpc(method: string, args: unknown, result: unknown, now: number): void {
+    if (method !== 'execute' || isExecuteKeepAlivePoll(args)) return;
+    const keepAliveMs = readExecuteKeepAlive(result);
+    if (keepAliveMs == null) return;
+    const next = now + keepAliveMs;
+    if (next > this.deadline) this.deadline = next;
+  }
+
+  idleDelayMs(now: number): number {
+    if (this.deadline <= now) this.deadline = 0;
+    return pluginIdleCloseDelayMs(now, this.deadline);
+  }
+}
 
 type Options = {
   drainTimeoutMs?: number;
@@ -61,6 +119,7 @@ type Job = {
   reject: (error: Error) => void;
   timer: NodeJS.Timeout;
   method: string;
+  args: Record<string, unknown>;
   startedAt: number;
 };
 type StreamListener = {
@@ -127,6 +186,7 @@ class PluginProcess {
   private draining = false;
   private stopped = false;
   private idle?: NodeJS.Timeout;
+  private keepAlive = new PluginKeepAliveLeases();
   private drainDeadline?: NodeJS.Timeout;
   private exitDeadline?: NodeJS.Timeout;
   private finishExit!: () => void;
@@ -344,6 +404,7 @@ class PluginProcess {
             message: `RPC ${job.method} 完成 (${durationMs}ms)`,
           });
           job.resolve(msg.result);
+          this.keepAlive.noteRpc(job.method, job.args, msg.result, Date.now());
         }
         this.onSettled();
       } catch {
@@ -423,7 +484,10 @@ class PluginProcess {
   private onSettled() {
     if (this.jobs.size) return;
     if (this.draining) this.close();
-    else this.idle = setTimeout(() => this.close(), 120000).unref();
+    else {
+      clearTimeout(this.idle);
+      this.idle = setTimeout(() => this.close(), this.keepAlive.idleDelayMs(Date.now())).unref();
+    }
   }
   private send(frame: object) {
     this.child.stdin.write(JSON.stringify({ jsonrpc: '2.0', ...frame }) + '\n');
@@ -509,7 +573,7 @@ class PluginProcess {
           ? 10000
           : 175000,
       );
-      this.jobs.set(id, { resolve, reject, timer, method: action, startedAt });
+      this.jobs.set(id, { resolve, reject, timer, method: action, args, startedAt });
       try {
         this.send({ id, method: action, params: args });
       } catch (e) {
@@ -548,6 +612,7 @@ class PluginProcess {
     this.stopped = true;
     clearTimeout(this.drainDeadline);
     clearTimeout(this.idle);
+    this.keepAlive = new PluginKeepAliveLeases();
     for (const job of this.jobs.values()) {
       clearTimeout(job.timer);
       job.reject(Error('插件进程已退出，请先确认任务状态'));
