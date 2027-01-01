@@ -77,13 +77,6 @@ function pluginKindOf(ext: any, pack: any): string {
   return String(ext?.current?.pluginKind || pack?.pluginKind || (pack?.theme ? 'theme' : pack?.panel ? 'panel' : pack?.middleware ? 'middleware' : ''));
 }
 
-function pluginKindLabel(kind?: string): string {
-  if (kind === 'theme') return '主题';
-  if (kind === 'panel') return '扩展面板';
-  if (kind === 'middleware') return '网关钩子';
-  return '扩展插件';
-}
-
 function panelGroupLabel(group?: string): string {
   if (group === 'workspace') return '工作区';
   if (group === 'manage') return '管理';
@@ -333,13 +326,10 @@ export function NonProviderPluginDetail({
   const [draft, setDraft] = useState<Record<string, unknown>>({});
 
   const kind = pluginKindOf(ext, pack);
-  const enabled = Boolean(ext?.enabled);
   const description = pack?.summary || pack?.description || pack?.theme?.name || pack?.panel?.label || '';
   const permissions = pack?.permissions;
   const theme = pack?.theme;
-  const themeId = theme?.id;
   const panelItem = registeredPanels.find((item) => item.pluginId === pack?.id || item.id === pack?.id);
-  const canRollback = Boolean(ext?.previous || (Array.isArray(ext?.history) && ext.history.length > 0));
   const usage = pack?.usage || {};
   const steps: string[] = Array.isArray(usage.steps) ? usage.steps.filter((step: unknown) => typeof step === 'string') : [];
   const security = pack?.securityReport || pack?.security || ext?.securityReport;
@@ -446,66 +436,16 @@ export function NonProviderPluginDetail({
   const activeTabKey = detailTabDefs[safeTab]?.key || 'overview';
 
   return (
-    <div className="pad min-w-0 flex flex-col gap-4 lg:gap-5">
+    <div className="min-w-0">
       <Tabs items={detailTabDefs.map((t) => t.label)} index={safeTab} on={setTab} />
-
+      <div className="pad min-w-0 flex flex-col gap-4 lg:gap-5">
       {activeTabKey === 'overview' && (
         <>
-          <Panel className="mb-0">
-            <div className="flex items-start justify-between flex-wrap gap-3">
-              <div className="flex items-center gap-3 min-w-0 flex-1">
-                {logo}
-                <div className="min-w-0">
-                  <div className="flex items-center flex-wrap gap-2">
-                    <b className="text-[15px] font-semibold text-ink tracking-tight">{pack?.name || pack?.id}</b>
-                    {pack?.version && <span className="text-[11px] font-mono text-muted">v{pack.version}</span>}
-                    <Tag className="h-5 px-1.5 text-[10.5px] leading-none">
-                      {pluginKindLabel(kind)}
-                    </Tag>
-                    <Badge good={enabled} value={enabled ? '已启用' : '已停用'} />
-                  </div>
-                  {description && <p className="m-0 mt-1.5 text-xs text-soft leading-relaxed">{description}</p>}
-                </div>
-              </div>
-            </div>
-            <div className="flex items-center flex-wrap gap-2 mt-4 pt-3 border-t border-edge/70">
-              {kind === 'theme' && themeId && (
-                <Button
-                  size="sm"
-                  variant="primary"
-                  disabled={loading || !enabled}
-                  onClick={() => onApplyTheme(activeThemeId === themeId ? '' : themeId)}
-                >
-                  {activeThemeId === themeId ? '恢复默认主题' : '一键应用主题'}
-                </Button>
-              )}
-              {kind === 'panel' && (
-                <Button
-                  size="sm"
-                  variant="primary"
-                  disabled={loading || !enabled || !panelItem}
-                  onClick={() => panelItem && onOpenPanel(panelItem.id)}
-                >
-                  一键打开面板
-                </Button>
-              )}
-              <Button size="sm" disabled={loading} onClick={onToggle}>
-                {enabled ? '停用' : '启用'}
-              </Button>
-              <Button size="sm" disabled={loading} onClick={onOpenVersions}>
-                版本历史
-              </Button>
-              {canRollback && ext?.previous && (
-                <Button size="sm" disabled={loading} onClick={onRollback}>
-                  回滚至 v{ext.previous.version}
-                </Button>
-              )}
-              <span className="fill" />
-              <Button size="sm" variant="danger" disabled={loading} onClick={onUninstall}>
-                卸载
-              </Button>
-            </div>
-          </Panel>
+          {description && (
+            <Panel className="mb-0">
+              <p className="m-0 text-xs text-soft leading-relaxed">{description}</p>
+            </Panel>
+          )}
 
           {kind === 'theme' && (
             <Panel className="mb-0">
@@ -729,6 +669,7 @@ export function NonProviderPluginDetail({
           )}
         </Panel>
       )}
+      </div>
     </div>
   );
 }

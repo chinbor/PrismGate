@@ -1068,6 +1068,13 @@ async function dispatch(action: string, a: any): Promise<any> {
         alias: read('alias/' + a.product + '/' + String(item.id)) || '',
       }));
     }
+    case 'deviceAuthStart':
+      return pluginHost.callPlugin(a.product, 'deviceAuthStart', a);
+    case 'deviceAuthPoll': {
+      const res = await pluginHost.callPlugin(a.product, 'deviceAuthPoll', a);
+      if (res?.status === 'authorized') clearAccountModelCache(a.product);
+      return res;
+    }
     case 'login': {
       if (httpExt) {
         const label = String(a.label || '').trim();
