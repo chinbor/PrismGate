@@ -1,10 +1,11 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { Button, CodeBar, EmptyState, Panel, StatCard } from '../components.js';
 
 export type AccountQuotaItem = {
   accountId?: string;
   label?: string;
   tier?: string | null;
+  quotaState?: string;
   credits?: number | null;
   computeUnits?: number | null;
   unitsPerHour?: number | null;
@@ -12,6 +13,15 @@ export type AccountQuotaItem = {
   eligibleGpus?: string[];
   quotas?: Array<{ label: string; remaining: number; total: number }>;
   note?: string;
+  hasQuotaData?: boolean;
+};
+
+export type OverviewQuotaEntry = AccountQuotaItem & {
+  pluginId: string;
+  pluginName: string;
+  accountCount?: number;
+  hasQuotaData?: boolean;
+  accounts?: AccountQuotaItem[];
 };
 
 export type OverviewPageProps = {
@@ -45,16 +55,12 @@ export type OverviewPageProps = {
     succeeded: number;
     failed: number;
   }>;
-  accountQuotas?: Array<
-    AccountQuotaItem & {
-      pluginId: string;
-      pluginName: string;
-      accounts?: AccountQuotaItem[];
-    }
-  >;
+  accountQuotas?: OverviewQuotaEntry[];
   quotasLoading?: boolean;
   onOpenPlayground?: () => void;
   onOpenDiagnostics?: () => void;
+  onOpenPlugin?: (pluginId: string) => void;
+  onOpenTasks?: () => void;
 };
 
 function StatGrid({ stats }: { stats: [string, React.ReactNode, React.ReactNode][] }) {
@@ -100,13 +106,41 @@ function formatMetricNumber(value?: number | null): string | null {
   return Number(value.toFixed(2)).toLocaleString(undefined, { maximumFractionDigits: 2 });
 }
 
-function QuotaAccountBlock({
-  item,
-  showLabel,
-}: {
-  item: AccountQuotaItem;
-  showLabel: boolean;
-}) {
+function entryHasQuotaData(entry: OverviewQuotaEntry): boolean {
+  if (typeof entry.hasQuotaData === 'boolean') return entry.hasQuotaData;
+  const accounts = Array.isArray(entry.accounts) && entry.accounts.length > 0 ? entry.accounts : [entry];
+  return accounts.some((item) =>
+    Boolean(
+      item.tier ||
+        item.credits != null ||
+        item.computeUnits != null ||
+        item.unitsPerHour != null ||
+        item.runtimeCount != null ||
+        item.eligibleGpus?.length ||
+        item.quotas?.length,
+    ),
+  );
+}
+
+function rowTone(entry: OverviewQuotaEntry): 'ok' | 'warn' | 'danger' | 'muted' {
+  const accounts = Array.isArray(entry.accounts) && entry.accounts.length > 0 ? entry.accounts : [entry];
+  if (!entryHasQuotaData(entry)) return 'muted';
+  const allExhausted = accounts.every(
+    (a) =>
+      a.quotaState === 'exhausted' ||
+      (Array.isArray(a.quotas) && a.quotas.length > 0 && a.quotas.every((q) => q.total > 0 && q.remaining <= 0)),
+  );
+  if (allExhausted) return 'danger';
+  const anyLow = accounts.some(
+    (a) =>
+      a.quotaState === 'low' ||
+      a.quotaState === 'exhausted' ||
+      (Array.isArray(a.quotas) && a.quotas.some((q) => q.total > 0 && q.remaining / q.total <= 0.15)),
+  );
+  return anyLow ? 'warn' : 'ok';
+}
+
+function QuotaAccountDetail({ item, showLabel }: { item: AccountQuotaItem; showLabel: boolean }) {
   const unitsPerHourText = formatMetricNumber(item.unitsPerHour);
   const metrics = [
     ['订阅档位', item.tier],
@@ -117,165 +151,245 @@ function QuotaAccountBlock({
     ['可用 GPU', item.eligibleGpus?.join('、')],
   ].filter(([, value]) => value != null && value !== '');
 
-  if (!metrics.length && !item.quotas?.length && !item.note) return null;
-
   return (
-    <div className="min-w-0 flex flex-col gap-2">
+    <div className="min-w-0 flex flex-col gap-1.5 rounded-control border border-edge/70 bg-base/55 p-2.5">
       {showLabel && item.label && (
-        <div className="text-[11.5px] font-mono text-soft truncate" title={item.label}>
+        <div className="text-[11.5px] font-mono font-medium text-ink truncate" title={item.label}>
           {item.label}
         </div>
       )}
       {metrics.length > 0 && (
-        <dl className={`grid gap-2 text-xs ${metrics.length === 1 ? 'grid-cols-1' : 'grid-cols-2'}`}>
+        <div className="flex flex-wrap gap-x-4 gap-y-1 text-[11.5px]">
           {metrics.map(([label, value]) => (
-            <div key={label} className="min-w-0 rounded-control bg-base p-2">
-              <dt className="text-muted">{label}</dt>
-              <dd className="font-medium tabular-nums text-ink wrap-anywhere">{value}</dd>
-            </div>
-          ))}
-        </dl>
-      )}
-      {item.quotas?.map(({ label, remaining, total }, index) => (
-        <div key={`${label}-${index}`} className="mt-1">
-          <div className="flex flex-wrap justify-between gap-x-2 text-xs text-soft">
-            <span>{label}</span>
-            <span className="font-mono tabular-nums">
-              {remaining} / {total}
+            <span key={label} className="inline-flex items-baseline gap-1.5">
+              <span className="text-muted">{label}</span>
+              <span className="font-medium font-mono tabular-nums text-ink">{value}</span>
             </span>
-          </div>
-          {total > 0 && (
-            <div
-              role="progressbar"
-              aria-label={label}
-              aria-valuemax={total}
-              aria-valuenow={Math.min(total, Math.max(0, remaining))}
-              aria-valuetext={`${remaining} / ${total}`}
-              className="bar mt-1.5 mb-0"
-            >
-              <i
-                style={{
-                  width: `${Math.min(100, Math.max(0, (100 * remaining) / total))}%`,
-                }}
-              />
-            </div>
-          )}
+          ))}
         </div>
-      ))}
-      {item.note && <p className="m-0 text-xs leading-5 text-muted">{item.note}</p>}
+      )}
+      {item.quotas && item.quotas.length > 0 && (
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 mt-0.5">
+          {item.quotas.map(({ label, remaining, total }, index) => {
+            const pct = total > 0 ? Math.min(100, Math.max(0, (100 * remaining) / total)) : 0;
+            return (
+              <div key={`${label}-${index}`} className="min-w-0">
+                <div className="flex items-center justify-between gap-2 text-[11px] text-soft">
+                  <span className="truncate">{label}</span>
+                  <span className="font-mono tabular-nums shrink-0">
+                    {formatMetricNumber(remaining) ?? remaining} / {formatMetricNumber(total) ?? total}
+                  </span>
+                </div>
+                {total > 0 && (
+                  <div
+                    role="progressbar"
+                    aria-label={label}
+                    aria-valuemax={total}
+                    aria-valuenow={Math.min(total, Math.max(0, remaining))}
+                    aria-valuetext={`${remaining} / ${total}`}
+                    className="bar mt-1 mb-0"
+                  >
+                    <i style={{ width: `${pct}%` }} />
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      )}
+      {item.note && <p className="m-0 text-[11px] leading-4 text-muted">{item.note}</p>}
     </div>
   );
 }
 
-function summarizeMultiAccounts(accounts: AccountQuotaItem[]) {
+function buildCompactPills(entry: OverviewQuotaEntry): Array<{
+  key: string;
+  label: string;
+  value: string;
+  pct?: number;
+}> {
+  const accounts = Array.isArray(entry.accounts) && entry.accounts.length > 0 ? entry.accounts : [entry];
+  const pills: Array<{ key: string; label: string; value: string; pct?: number }> = [];
+
   const totalCredits = accounts.reduce(
     (sum, item) => (typeof item.credits === 'number' && Number.isFinite(item.credits) ? sum + item.credits : sum),
     0,
   );
-  const hasCredits = accounts.some((item) => typeof item.credits === 'number' && Number.isFinite(item.credits));
+  if (accounts.some((item) => typeof item.credits === 'number' && Number.isFinite(item.credits))) {
+    pills.push({
+      key: 'credits',
+      label: entry.pluginId === 'autodl' ? '余额' : '积分',
+      value: entry.pluginId === 'autodl' ? `¥${formatMetricNumber(totalCredits) ?? '0'}` : (formatMetricNumber(totalCredits) ?? '0'),
+    });
+  }
+
   const totalUnits = accounts.reduce(
     (sum, item) =>
       typeof item.computeUnits === 'number' && Number.isFinite(item.computeUnits) ? sum + item.computeUnits : sum,
     0,
   );
-  const hasUnits = accounts.some(
-    (item) => typeof item.computeUnits === 'number' && Number.isFinite(item.computeUnits),
-  );
+  if (accounts.some((item) => typeof item.computeUnits === 'number' && Number.isFinite(item.computeUnits))) {
+    pills.push({
+      key: 'units',
+      label: '算力',
+      value: `${formatMetricNumber(totalUnits) ?? '0'} CU`,
+    });
+  }
+
+  // Merge same-label quotas across accounts so multi-account pools show aggregate remaining/total
+  const mergedQuotas = new Map<string, { remaining: number; total: number }>();
+  for (const acc of accounts) {
+    for (const q of acc.quotas || []) {
+      const prev = mergedQuotas.get(q.label) || { remaining: 0, total: 0 };
+      prev.remaining += Number(q.remaining) || 0;
+      prev.total += Number(q.total) || 0;
+      mergedQuotas.set(q.label, prev);
+    }
+  }
+  for (const [label, q] of [...mergedQuotas.entries()].slice(0, 2)) {
+    const pct = q.total > 0 ? Math.min(100, Math.max(0, (100 * q.remaining) / q.total)) : undefined;
+    pills.push({
+      key: `q-${label}`,
+      label,
+      value: q.total === 100 && label.includes('百分比')
+        ? `${formatMetricNumber(q.remaining) ?? q.remaining}%`
+        : `${formatMetricNumber(q.remaining) ?? q.remaining}/${formatMetricNumber(q.total) ?? q.total}`,
+      pct,
+    });
+  }
+
+  if (pills.length < 2) {
+    const tiers = new Map<string, number>();
+    for (const acc of accounts) {
+      if (acc.tier) tiers.set(acc.tier, (tiers.get(acc.tier) ?? 0) + 1);
+    }
+    if (tiers.size > 0) {
+      const text = [...tiers.entries()]
+        .map(([tier, n]) => (n > 1 ? `${tier} ×${n}` : tier))
+        .join(' · ');
+      pills.push({ key: 'tier', label: '档位', value: text });
+    }
+  }
+
   const totalRuntimes = accounts.reduce(
     (sum, item) =>
       typeof item.runtimeCount === 'number' && Number.isFinite(item.runtimeCount) ? sum + item.runtimeCount : sum,
     0,
   );
-  const hasRuntimes = accounts.some(
-    (item) => typeof item.runtimeCount === 'number' && Number.isFinite(item.runtimeCount),
-  );
-  const tierCounts = new Map<string, number>();
-  for (const item of accounts) {
-    if (item.tier) tierCounts.set(item.tier, (tierCounts.get(item.tier) ?? 0) + 1);
+  if (totalRuntimes > 0 && pills.length < 3) {
+    pills.push({ key: 'runtimes', label: '在线实例', value: `${totalRuntimes} 台` });
   }
-  const tierSummary = [...tierCounts.entries()].map(([tier, count]) => `${tier} ×${count}`).join(' · ');
 
-  const summaryItems: Array<[string, string]> = [];
-  if (hasCredits) summaryItems.push(['合计积分', formatMetricNumber(totalCredits) ?? '0']);
-  if (hasUnits) summaryItems.push(['合计计算单元', formatMetricNumber(totalUnits) ?? '0']);
-  if (hasRuntimes) summaryItems.push(['合计在线实例', String(totalRuntimes)]);
-  if (tierSummary) summaryItems.push(['订阅分布', tierSummary]);
-  return summaryItems;
+  return pills.slice(0, 3);
 }
 
-const MAX_VISIBLE_ACCOUNTS = 2;
+const MAX_COLLAPSED_PLUGINS = 6;
 
-function QuotaCard({ entry, expanded, onToggle }: {
-  entry: NonNullable<OverviewPageProps['accountQuotas']>[number];
+function QuotaRow({
+  entry,
+  expanded,
+  onToggle,
+  onOpenPlugin,
+}: {
+  entry: OverviewQuotaEntry;
   expanded: boolean;
   onToggle: () => void;
+  onOpenPlugin?: (pluginId: string) => void;
 }) {
-  const accounts =
-    Array.isArray(entry.accounts) && entry.accounts.length > 0 ? entry.accounts : [entry];
-  const hasAny = accounts.some(
-    (item) =>
-      item.tier ||
-      item.credits != null ||
-      item.computeUnits != null ||
-      item.unitsPerHour != null ||
-      item.runtimeCount != null ||
-      item.eligibleGpus?.length ||
-      item.quotas?.length ||
-      item.note,
-  );
-  if (!hasAny) return null;
-
-  const isMulti = accounts.length > 1;
-  const overflowCount = Math.max(0, accounts.length - MAX_VISIBLE_ACCOUNTS);
-  const visibleAccounts = expanded || overflowCount === 0 ? accounts : accounts.slice(0, MAX_VISIBLE_ACCOUNTS);
-  const summaryItems = isMulti ? summarizeMultiAccounts(accounts) : [];
+  const accounts = Array.isArray(entry.accounts) && entry.accounts.length > 0 ? entry.accounts : [entry];
+  const count = entry.accountCount ?? accounts.length;
+  const hasData = entryHasQuotaData(entry);
+  const tone = rowTone(entry);
+  const pills = hasData ? buildCompactPills(entry) : [];
+  const dotClass =
+    tone === 'ok'
+      ? 'bg-positive'
+      : tone === 'warn'
+        ? 'bg-warning'
+        : tone === 'danger'
+          ? 'bg-critical'
+          : 'bg-muted/60';
 
   return (
-    <Panel className="mb-0 min-w-0 flex flex-col gap-3">
-      <div className="flex items-center justify-between gap-2">
-        <h3 className="panel-title mb-0 truncate">{entry.pluginName || entry.pluginId}</h3>
-        {isMulti && (
-          <span className="inline-flex items-center h-6 px-2.5 rounded-full bg-raised border border-edge text-xs font-mono tabular-nums text-soft shrink-0">
-            {accounts.length} 个账号
-          </span>
-        )}
-      </div>
-      {summaryItems.length > 0 && (
-        <dl
-          className={`grid gap-2 text-xs rounded-control border border-edge/80 bg-raised/45 p-2.5 ${
-            summaryItems.length === 1 ? 'grid-cols-1' : 'grid-cols-2'
-          }`}
-        >
-          {summaryItems.map(([label, value]) => (
-            <div key={label} className="min-w-0">
-              <dt className="text-muted text-[11.5px]">{label}</dt>
-              <dd className="font-semibold tabular-nums text-ink wrap-anywhere">{value}</dd>
-            </div>
-          ))}
-        </dl>
-      )}
+    <div className="border-b border-edge/80 last:border-b-0">
       <div
-        className={
-          'flex flex-col gap-3 divide-y divide-edge/80' +
-          (expanded && accounts.length > 3 ? ' max-h-[360px] overflow-y-auto pr-1' : '')
-        }
+        role="button"
+        tabIndex={0}
+        onClick={onToggle}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            onToggle();
+          }
+        }}
+        className="flex items-center flex-wrap sm:flex-nowrap gap-x-3 gap-y-2 px-4 py-2.5 hover:bg-hover/35 transition-colors cursor-pointer"
       >
-        {visibleAccounts.map((acc, idx) => (
-          <div key={acc.accountId || idx} className={idx > 0 ? 'pt-3' : undefined}>
-            <QuotaAccountBlock item={acc} showLabel={isMulti} />
-          </div>
-        ))}
+        <div className="flex items-center gap-2 min-w-[140px] sm:w-[175px] shrink-0">
+          <span className={`w-2 h-2 rounded-full shrink-0 ${dotClass}`} aria-hidden="true" />
+          <span className="text-[13px] font-medium text-ink truncate" title={entry.pluginName || entry.pluginId}>
+            {entry.pluginName || entry.pluginId}
+          </span>
+          <span className="inline-flex items-center justify-center h-[18px] px-1.5 rounded-full bg-raised border border-edge text-[10.5px] font-mono tabular-nums text-soft shrink-0">
+            {count}
+          </span>
+        </div>
+
+        <div className="flex items-center flex-wrap gap-1.5 flex-1 min-w-0">
+          {pills.length > 0 ? (
+            pills.map((pill) => (
+              <span
+                key={pill.key}
+                className="inline-flex items-center gap-1.5 h-6 px-2 rounded-control border border-edge/80 bg-base/65 text-[11.5px] text-soft max-w-full"
+              >
+                <span className="text-muted shrink-0">{pill.label}</span>
+                <span className="font-mono font-medium tabular-nums text-ink truncate">{pill.value}</span>
+                {typeof pill.pct === 'number' && (
+                  <span className="hidden md:inline-block w-9 h-1.5 rounded-full bg-raised overflow-hidden shrink-0">
+                    <span
+                      className={`block h-full rounded-full ${pill.pct <= 15 ? 'bg-warning' : 'bg-accent'}`}
+                      style={{ width: `${pill.pct}%` }}
+                    />
+                  </span>
+                )}
+              </span>
+            ))
+          ) : (
+            <span className="text-[11.5px] text-muted truncate">
+              {entry.note || '已登录 · 暂未同步到可核实额度，前往插件页刷新可获取'}
+            </span>
+          )}
+        </div>
+
+        <div className="flex items-center gap-1.5 shrink-0 ml-auto">
+          {onOpenPlugin && (
+            <Button
+              size="sm"
+              variant="ghost"
+              className="!h-6 !min-h-6 !px-2 text-[11px] text-soft hover:text-ink"
+              onClick={(e) => {
+                e.stopPropagation();
+                onOpenPlugin(entry.pluginId);
+              }}
+            >
+              前往 ↗
+            </Button>
+          )}
+          <span className="text-[11px] text-muted select-none px-1">
+            {expanded ? '收起 ▴' : '明细 ▾'}
+          </span>
+        </div>
       </div>
-      {overflowCount > 0 && (
-        <button
-          type="button"
-          onClick={onToggle}
-          className="w-full py-1.5 rounded-control border border-edge bg-raised/60 hover:bg-hover text-xs font-medium text-soft hover:text-ink transition-colors cursor-pointer"
-        >
-          {expanded ? '收起账号明细 ▴' : `展开其余 ${overflowCount} 个账号（共 ${accounts.length} 个）▾`}
-        </button>
+
+      {expanded && (
+        <div className="px-4 pb-3 pt-1 bg-raised/25 border-t border-edge/50">
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+            {accounts.map((acc, idx) => (
+              <QuotaAccountDetail key={acc.accountId || idx} item={acc} showLabel={accounts.length > 1 || Boolean(acc.label)} />
+            ))}
+          </div>
+        </div>
       )}
-    </Panel>
+    </div>
   );
 }
 
@@ -304,165 +418,223 @@ export function OverviewPage({
   quotasLoading = false,
   onOpenPlayground,
   onOpenDiagnostics,
+  onOpenPlugin,
+  onOpenTasks,
 }: OverviewPageProps) {
+  const [quotaFilter, setQuotaFilter] = useState<'all' | 'ready' | 'pending'>('all');
+  const [showAllQuotas, setShowAllQuotas] = useState(false);
+
   const hasNoPlugins = productsCount === 0 && installedCount === 0;
-  const quotaEntries = accountQuotas?.filter(
-    (entry) =>
-      entry.tier ||
-      entry.credits != null ||
-      entry.computeUnits != null ||
-      entry.unitsPerHour != null ||
-      entry.runtimeCount != null ||
-      entry.eligibleGpus?.length ||
-      entry.quotas?.length ||
-      entry.note,
-  );
+  const allEntries = (accountQuotas || []).slice().sort((a, b) => {
+    const aHas = entryHasQuotaData(a) ? 0 : 1;
+    const bHas = entryHasQuotaData(b) ? 0 : 1;
+    if (aHas !== bHas) return aHas - bHas;
+    return (a.pluginName || a.pluginId).localeCompare(b.pluginName || b.pluginId);
+  });
+  const withQuotaCount = allEntries.filter(entryHasQuotaData).length;
+  const pendingQuotaCount = allEntries.length - withQuotaCount;
+  const filteredEntries = allEntries.filter((entry) => {
+    if (quotaFilter === 'ready') return entryHasQuotaData(entry);
+    if (quotaFilter === 'pending') return !entryHasQuotaData(entry);
+    return true;
+  });
+  const hasOverflow = filteredEntries.length > MAX_COLLAPSED_PLUGINS;
+  const visibleEntries =
+    showAllQuotas || !hasOverflow ? filteredEntries : filteredEntries.slice(0, MAX_COLLAPSED_PLUGINS);
 
   return (
     <div className="pad min-w-0 flex flex-col gap-4 lg:gap-5">
       {hasNoPlugins && onBrowseOfficial && (
-          <div className="rounded-[var(--prism-radius-panel)] border border-accent/30 bg-accent/[0.07] px-4 py-3.5 shadow-sm flex items-center justify-between flex-wrap gap-3">
-            <div className="min-w-0">
-              <div className="text-[13.5px] font-semibold text-ink tracking-tight">开始使用 PrismGate</div>
-              <small className="block mt-0.5 leading-5 text-soft">
-                尚未安装外部模型插件。前往官方插件目录挑选安装，即可快速接入本机统一网关。
-              </small>
-            </div>
-            <Button size="sm" variant="primary" className="shrink-0" onClick={onBrowseOfficial}>
-              浏览官方插件 →
+        <div className="rounded-[var(--prism-radius-panel)] border border-accent/30 bg-accent/[0.07] px-4 py-3.5 shadow-sm flex items-center justify-between flex-wrap gap-3">
+          <div className="min-w-0">
+            <div className="text-[13.5px] font-semibold text-ink tracking-tight">开始使用 PrismGate</div>
+            <small className="block mt-0.5 leading-5 text-soft">
+              尚未安装外部模型插件。前往官方插件目录挑选安装，即可快速接入本机统一网关。
+            </small>
+          </div>
+          <Button size="sm" variant="primary" className="shrink-0" onClick={onBrowseOfficial}>
+            浏览官方插件 →
+          </Button>
+        </div>
+      )}
+
+      <StatGrid
+        stats={[
+          [
+            '运行中服务',
+            online ? runningCount : '—',
+            online
+              ? installedCount
+                ? enabledExtensionsCount > 0
+                  ? `共 ${totalActivePlugins} 个活跃插件（${productsCount} 官方 · ${enabledExtensionsCount} 社区）`
+                  : `共 ${totalActivePlugins} 个活跃插件（${installedCount} 个社区插件已停用）`
+                : `共 ${productsCount} 个官方插件`
+              : '等待后台连接',
+          ],
+          [
+            '可用账号',
+            online ? `${totalReadyAccounts}/${totalAccounts}` : '—',
+            !online
+              ? '等待后台连接'
+              : warnProductsCount
+                ? `${warnProductsCount} 个插件待处理`
+                : totalAccounts === 0
+                  ? '暂无已配置账号'
+                  : '全部插件状态正常',
+          ],
+          [
+            '今日调用',
+            todaySummary?.total,
+            <span className="flex flex-wrap items-end justify-between gap-2">
+              <span>成功率 {todaySummary?.success_rate == null ? '—' : `${todaySummary.success_rate}%`}</span>
+              {dailySeries && dailySeries.length > 0 && <RecentCalls series={dailySeries} />}
+            </span>,
+          ],
+          [
+            '最近任务',
+            recentTasksCount ?? '—',
+            recentTasksCount === undefined
+              ? '等待数据加载'
+              : recentTasksCount === 0
+                ? '暂无近期任务记录'
+                : '点击任意任务可查看作品与详情',
+          ],
+        ]}
+      />
+
+      <Panel className="mb-0 shadow-sm">
+        <div className="r split wrap items-start sm:items-center gap-3 mb-3">
+          <div className="min-w-0">
+            <div className="panel-title mb-0.5">本机统一网关</div>
+            <small className="block leading-4 text-muted">OpenAI 兼容接口 · 仅监听 127.0.0.1 · 子密钥鉴权</small>
+          </div>
+          <div className="r wrap max-w-full gap-2">
+            {onOpenPlayground && (
+              <Button size="sm" onClick={onOpenPlayground}>
+                演练场
+              </Button>
+            )}
+            {onOpenDiagnostics && (
+              <Button size="sm" onClick={onOpenDiagnostics}>
+                诊断
+              </Button>
+            )}
+            <Button size="sm" onClick={onManageKeys}>
+              管理子密钥
+            </Button>
+            <Button size="sm" onClick={onManageRoutes}>
+              路由策略
             </Button>
           </div>
-        )}
-        <StatGrid
-          stats={[
-            [
-              '运行中服务',
-              online ? runningCount : '—',
-              online
-                ? installedCount
-                  ? enabledExtensionsCount > 0
-                    ? `共 ${totalActivePlugins} 个活跃插件（${productsCount} 官方 · ${enabledExtensionsCount} 社区）`
-                    : `共 ${totalActivePlugins} 个活跃插件（${installedCount} 个社区插件已停用）`
-                  : `共 ${productsCount} 个官方插件`
-                : '等待后台连接',
-            ],
-            [
-              '可用账号',
-              online ? `${totalReadyAccounts}/${totalAccounts}` : '—',
-              !online
-                ? '等待后台连接'
-                : warnProductsCount
-                  ? `${warnProductsCount} 个插件待处理`
-                  : totalAccounts === 0
-                    ? '暂无已配置账号'
-                    : '全部插件状态正常',
-            ],
-            [
-              '今日调用',
-              todaySummary?.total,
-              <span className="flex flex-wrap items-end justify-between gap-2">
-                <span>成功率 {todaySummary?.success_rate == null ? '—' : `${todaySummary.success_rate}%`}</span>
-                {dailySeries && dailySeries.length > 0 && <RecentCalls series={dailySeries} />}
-              </span>,
-            ],
-            [
-              '最近任务',
-              recentTasksCount ?? '—',
-              recentTasksCount === undefined
-                ? '等待数据加载'
-                : recentTasksCount === 0
-                  ? '暂无近期任务记录'
-                  : '点击任意任务可查看作品与详情',
-            ],
-          ]}
-        />
-        <Panel className="mb-0 shadow-sm">
-          <div className="r split wrap items-start sm:items-center gap-3 mb-3">
-            <div className="min-w-0">
-              <div className="panel-title mb-0.5">本机统一网关</div>
-              <small className="block leading-4 text-muted">OpenAI 兼容接口 · 仅监听 127.0.0.1 · 子密钥鉴权</small>
-            </div>
-            <div className="r wrap max-w-full gap-2">
-              {onOpenPlayground && (
-                <Button size="sm" onClick={onOpenPlayground}>
-                  演练场
-                </Button>
-              )}
-              {onOpenDiagnostics && (
-                <Button size="sm" onClick={onOpenDiagnostics}>
-                  诊断
-                </Button>
-              )}
-              <Button size="sm" onClick={onManageKeys}>
-                管理子密钥
+        </div>
+        <CodeBar
+          className="my-0 min-w-0"
+          action={
+            endpointUrl ? (
+              <Button size="sm" variant="ghost" onClick={onCopyEndpoint}>
+                复制
               </Button>
-              <Button size="sm" onClick={onManageRoutes}>
-                路由策略
-              </Button>
-            </div>
-          </div>
-          <CodeBar
-            className="my-0 min-w-0"
-            action={
-              endpointUrl ? (
-                <Button size="sm" variant="ghost" onClick={onCopyEndpoint}>
-                  复制
-                </Button>
-              ) : null
-            }
-          >
-            {endpointUrl || '接口未启动，请检查端口占用'}
-          </CodeBar>
-        </Panel>
-        <section className="min-w-0">
-          <div className="mb-2.5 flex items-center justify-between gap-2">
-            <h2 className="panel-title mb-0">实时额度与算力</h2>
-            {quotasLoading && quotaEntries && quotaEntries.length > 0 && (
-              <span className="text-xs text-muted">刷新中…</span>
-            )}
-          </div>
-          {quotaEntries && quotaEntries.length > 0 ? (
-            <div className="grid grid-cols-1 gap-3.5 lg:gap-4 sm:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4">
-              {quotaEntries.map((entry) => (
-                <QuotaCard
-                  key={entry.pluginId}
-                  entry={entry}
-                  expanded={Boolean(expandedQuotas[entry.pluginId])}
-                  onToggle={() => toggleQuota(entry.pluginId)}
-                />
-              ))}
-            </div>
-          ) : quotasLoading ? (
-            <EmptyState
-              bordered
-              compact
-              loading
-              title="正在查询各插件实时额度与算力…"
-              description="正在汇总已登录账号的订阅档位、余额积分与算力配额"
-            />
-          ) : (
-            <EmptyState
-              bordered
-              compact
-              title="暂无可展示的额度与算力数据"
-              description={
-                hasNoPlugins
-                  ? '安装官方或社区插件并登录账号后，支持额度查询的插件将自动在此汇总展示。'
-                  : '当前已登录账号尚未上报可核实的余额、积分或计算单元数据，你也可以前往插件详情页刷新账号状态。'
-              }
-              action={
-                hasNoPlugins && onBrowseOfficial ? (
-                  <Button size="sm" variant="primary" onClick={onBrowseOfficial}>
-                    浏览官方插件 →
-                  </Button>
-                ) : undefined
-              }
-            />
-          )}
-        </section>
+            ) : null
+          }
+        >
+          {endpointUrl || '接口未启动，请检查端口占用'}
+        </CodeBar>
+      </Panel>
 
       <section className="min-w-0">
-        <div className="mb-2.5 flex items-center justify-between gap-2">
+        <div className="mb-2 flex items-center justify-between flex-wrap gap-2">
+          <span className="inline-flex items-center gap-2">
+            <h2 className="panel-title mb-0">实时额度与算力</h2>
+            {allEntries.length > 0 && (
+              <span className="inline-flex items-center justify-center min-w-[20px] h-[18px] px-1.5 rounded-full bg-hover/90 border border-edge text-[10.5px] font-mono font-medium text-soft tabular-nums">
+                {allEntries.length}
+              </span>
+            )}
+            {quotasLoading && allEntries.length > 0 && (
+              <span className="text-[11px] text-muted">刷新中…</span>
+            )}
+          </span>
+          {allEntries.length > 0 && (
+            <div className="inline-flex items-center gap-1 text-[11.5px]">
+              {(
+                [
+                  ['all', `全部 ${allEntries.length}`],
+                  ['ready', `已同步 ${withQuotaCount}`],
+                  ...(pendingQuotaCount > 0 ? [['pending', `待同步 ${pendingQuotaCount}`] as const] : []),
+                ] as const
+              ).map(([key, label]) => (
+                <button
+                  key={key}
+                  type="button"
+                  onClick={() => setQuotaFilter(key)}
+                  className={
+                    'h-6 px-2 rounded-full border text-[11px] transition-colors cursor-pointer ' +
+                    (quotaFilter === key
+                      ? 'border-accent/50 bg-accent/10 text-accent font-medium'
+                      : 'border-edge bg-surface text-soft hover:text-ink hover:bg-hover/50')
+                  }
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+
+        {visibleEntries.length > 0 ? (
+          <div className="rounded-[var(--prism-radius-panel)] border border-edge bg-surface overflow-hidden shadow-sm">
+            {visibleEntries.map((entry) => (
+              <QuotaRow
+                key={entry.pluginId}
+                entry={entry}
+                expanded={Boolean(expandedQuotas[entry.pluginId])}
+                onToggle={() => toggleQuota(entry.pluginId)}
+                onOpenPlugin={onOpenPlugin}
+              />
+            ))}
+            {hasOverflow && (
+              <button
+                type="button"
+                onClick={() => setShowAllQuotas((v) => !v)}
+                className="w-full py-2 border-t border-edge/80 bg-raised/35 hover:bg-hover/55 text-xs font-medium text-soft hover:text-ink transition-colors cursor-pointer"
+              >
+                {showAllQuotas
+                  ? '收起部分插件 ▴'
+                  : `展开其余 ${filteredEntries.length - MAX_COLLAPSED_PLUGINS} 个插件（共 ${filteredEntries.length} 个）▾`}
+              </button>
+            )}
+          </div>
+        ) : quotasLoading ? (
+          <EmptyState
+            bordered
+            compact
+            loading
+            title="正在查询各插件实时额度与算力…"
+            description="正在汇总已登录账号的订阅档位、余额积分与算力配额"
+          />
+        ) : (
+          <EmptyState
+            bordered
+            compact
+            title="暂无可展示的额度与算力数据"
+            description={
+              hasNoPlugins
+                ? '安装官方或社区插件并登录账号后，支持额度查询的插件将自动在此汇总展示。'
+                : '当前筛选下暂无插件记录，或已登录账号尚未上报可核实的余额与配额。'
+            }
+            action={
+              hasNoPlugins && onBrowseOfficial ? (
+                <Button size="sm" variant="primary" onClick={onBrowseOfficial}>
+                  浏览官方插件 →
+                </Button>
+              ) : undefined
+            }
+          />
+        )}
+      </section>
+
+      <section className="min-w-0">
+        <div className="mb-2 flex items-center justify-between gap-2">
           <span className="inline-flex items-center gap-2">
             <span className="text-xs font-semibold tracking-wide text-soft">最近任务</span>
             {typeof recentTasksCount === 'number' && (
@@ -471,6 +643,11 @@ export function OverviewPage({
               </span>
             )}
           </span>
+          {onOpenTasks && (
+            <Button size="sm" variant="ghost" className="!h-6 !min-h-6 !px-2 text-[11px]" onClick={onOpenTasks}>
+              查看全部 →
+            </Button>
+          )}
         </div>
         <div className="card-list shadow-sm min-w-0 [&_.line]:flex-wrap sm:[&_.line]:flex-nowrap [&_.line>.fill]:min-w-0 [&_.line>.fill>b]:block [&_.line>.fill>b]:truncate [&_.line>.fill>br]:hidden [&_.line>.fill>small]:block [&_.line>.fill>small]:mt-0.5 [&_.line>.fill>small]:truncate [&_.status]:min-w-[74px] [&_.status]:justify-center [&_.status]:shrink-0 [&_.btn]:shrink-0 [&_.tag]:shrink-0">
           {jobs.length ? (

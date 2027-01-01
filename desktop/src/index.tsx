@@ -1273,40 +1273,42 @@ function App() {
           try {
             const accs = await api('accounts', { product: item.id, includeIdentity: true, includeBenefits: true });
             if (!Array.isArray(accs)) return null;
-            const matched = accs
-              .filter((a: any) => {
-                const info = a?.accountInfo;
-                if (!info || a?.enabled === false) return false;
-                return Boolean(
-                  info.tier ||
-                    typeof info.credits === 'number' ||
-                    typeof info.computeUnits === 'number' ||
-                    typeof info.runtimeCount === 'number' ||
-                    (Array.isArray(info.eligibleGpus) && info.eligibleGpus.length > 0) ||
-                    (Array.isArray(info.quotas) && info.quotas.length > 0),
-                );
-              })
-              .map((a: any, idx: number) => {
-                const info = a.accountInfo;
-                return {
-                  accountId: String(a.id || a.profileId || idx),
-                  label: String(a.identity || a.label || a.name || `账号 ${idx + 1}`),
-                  tier: info.tier ?? null,
-                  credits: typeof info.credits === 'number' ? info.credits : null,
-                  computeUnits: typeof info.computeUnits === 'number' ? info.computeUnits : null,
-                  unitsPerHour: typeof info.unitsPerHour === 'number' ? info.unitsPerHour : null,
-                  runtimeCount: typeof info.runtimeCount === 'number' ? info.runtimeCount : null,
-                  eligibleGpus: Array.isArray(info.eligibleGpus) ? info.eligibleGpus : undefined,
-                  quotas: Array.isArray(info.quotas) ? info.quotas : undefined,
-                  note: typeof info.note === 'string' ? info.note : undefined,
-                };
-              });
-            if (!matched.length) return null;
-            const first = matched[0];
+            const activeAccs = accs.filter((a: any) => a && a.enabled !== false);
+            if (!activeAccs.length) return null;
+            const mapped = activeAccs.map((a: any, idx: number) => {
+              const info = a.accountInfo || {};
+              const hasQuotaData = Boolean(
+                info.tier ||
+                  typeof info.credits === 'number' ||
+                  typeof info.computeUnits === 'number' ||
+                  typeof info.runtimeCount === 'number' ||
+                  (Array.isArray(info.eligibleGpus) && info.eligibleGpus.length > 0) ||
+                  (Array.isArray(info.quotas) && info.quotas.length > 0),
+              );
+              return {
+                accountId: String(a.id || a.profileId || idx),
+                label: String(a.identity || a.label || a.name || `账号 ${idx + 1}`),
+                tier: info.tier ?? null,
+                quotaState: typeof info.quotaState === 'string' ? info.quotaState : undefined,
+                credits: typeof info.credits === 'number' ? info.credits : null,
+                computeUnits: typeof info.computeUnits === 'number' ? info.computeUnits : null,
+                unitsPerHour: typeof info.unitsPerHour === 'number' ? info.unitsPerHour : null,
+                runtimeCount: typeof info.runtimeCount === 'number' ? info.runtimeCount : null,
+                eligibleGpus: Array.isArray(info.eligibleGpus) ? info.eligibleGpus : undefined,
+                quotas: Array.isArray(info.quotas) ? info.quotas : undefined,
+                note: typeof info.note === 'string' ? info.note : undefined,
+                hasQuotaData,
+              };
+            });
+            const hasAnyQuota = mapped.some((m) => m.hasQuotaData);
+            const first = mapped.find((m) => m.hasQuotaData) || mapped[0];
             return {
               pluginId: item.id,
               pluginName: item.name,
+              accountCount: mapped.length,
+              hasQuotaData: hasAnyQuota,
               tier: first.tier,
+              quotaState: first.quotaState,
               credits: first.credits,
               computeUnits: first.computeUnits,
               unitsPerHour: first.unitsPerHour,
@@ -1314,7 +1316,7 @@ function App() {
               eligibleGpus: first.eligibleGpus,
               quotas: first.quotas,
               note: first.note,
-              accounts: matched,
+              accounts: mapped,
             };
           } catch {
             return null;
@@ -1686,50 +1688,89 @@ function App() {
     setTestResult(null);
     M('模型在线试运行');
   }
+  const formatTaskStart = (ts?: number) => {
+    if (typeof ts !== 'number' || !Number.isFinite(ts) || ts <= 0) return { short: '—', full: '' };
+    const ms = ts > 1e12 ? ts : ts * 1000;
+    const d = new Date(ms);
+    const now = new Date();
+    const sameDay =
+      d.getFullYear() === now.getFullYear() && d.getMonth() === now.getMonth() && d.getDate() === now.getDate();
+    const pad = (n: number) => String(n).padStart(2, '0');
+    const timeStr = `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+    return {
+      short: sameDay ? timeStr : `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`,
+      full: d.toLocaleString('zh-CN', { hour12: false }),
+    };
+  };
+  const formatTaskElapsed = (row: any) => {
+    const created = typeof row.created === 'number' && Number.isFinite(row.created) ? row.created : undefined;
+    const updated = typeof row.updated === 'number' && Number.isFinite(row.updated) ? row.updated : undefined;
+    const isActive = ['queued', 'processing', 'running', 'submitting'].includes(String(row.status || ''));
+    const sec =
+      typeof created === 'number'
+        ? isActive
+          ? Math.max(0, Date.now() / 1000 - (created > 1e12 ? created / 1000 : created))
+          : typeof updated === 'number'
+            ? Math.max(0, (updated > 1e12 ? updated / 1000 : updated) - (created > 1e12 ? created / 1000 : created))
+            : undefined
+        : undefined;
+    if (sec === undefined || !Number.isFinite(sec)) return '—';
+    const text =
+      sec < 60
+        ? `${sec < 10 ? sec.toFixed(1) : Math.round(sec)} 秒`
+        : `${Math.floor(sec / 60)} 分 ${String(Math.round(sec % 60)).padStart(2, '0')} 秒`;
+    return isActive ? `已耗时 ${text}` : `耗时 ${text}`;
+  };
   const rows = Array.isArray(data) ? data : [];
-  const jobs = rows.slice(0, page === 0 ? 5 : pageSize).map((x) => (
-    <Row key={x.id} onClick={() => openTaskDetail(x.id)}>
-      <span className="logo-box text-soft">
-        <Icon i={2} size={16} />
-      </span>
-      <span className="fill">
-        <b className="font-medium text-ink">{x.model || tr(x.kind)}</b>
-        <br />
-        <small className="font-mono text-muted">{x.id}</small>
-        {x.uncertain && (
-          <div role="status" className="text-warning">
-            结果待确认，不要重新提交
-          </div>
+  const jobs = rows.slice(0, page === 0 ? 8 : pageSize).map((x) => {
+    const started = formatTaskStart(x.created);
+    const elapsed = formatTaskElapsed(x);
+    return (
+      <Row key={x.id} onClick={() => openTaskDetail(x.id)}>
+        <span className="logo-box text-soft">
+          <Icon i={2} size={16} />
+        </span>
+        <span className="fill">
+          <b className="font-medium text-ink">{x.model || tr(x.kind)}</b>
+          <br />
+          <small className="font-mono text-muted tabular-nums" title={started.full ? `发起于 ${started.full} · ${x.id}` : x.id}>
+            {started.short} · {elapsed} · #{String(x.id || '').slice(0, 8)}
+          </small>
+          {x.uncertain && (
+            <div role="status" className="text-warning">
+              结果待确认，不要重新提交
+            </div>
+          )}
+        </span>
+        {!!x.pollable && ['queued', 'processing', 'running'].includes(x.status) && (
+          <Button
+            size="sm"
+            disabled={loading}
+            onClick={(e) => {
+              e.stopPropagation();
+              mutate('refreshTask', { id: x.id });
+            }}
+          >
+            查询进度
+          </Button>
         )}
-      </span>
-      {!!x.pollable && ['queued', 'processing', 'running'].includes(x.status) && (
-        <Button
-          size="sm"
-          disabled={loading}
-          onClick={(e) => {
-            e.stopPropagation();
-            mutate('refreshTask', { id: x.id });
-          }}
-        >
-          查询进度
-        </Button>
-      )}
-      {x.archived && <Tag>历史只读</Tag>}
-      <Badge value={tr(x.status)} good={x.status === 'succeeded'} />
-      {!x.uncertain && !x.archived && ['running', 'queued', 'processing'].includes(x.status) && (
-        <Button
-          size="sm"
-          variant="danger"
-          onClick={(e) => {
-            e.stopPropagation();
-            confirm('停止本地任务，上游可能仍在执行', 'cancel', { id: x.id });
-          }}
-        >
-          取消
-        </Button>
-      )}
-    </Row>
-  ));
+        {x.archived && <Tag>历史只读</Tag>}
+        <Badge value={tr(x.status)} good={x.status === 'succeeded'} />
+        {!x.uncertain && !x.archived && ['running', 'queued', 'processing'].includes(x.status) && (
+          <Button
+            size="sm"
+            variant="danger"
+            onClick={(e) => {
+              e.stopPropagation();
+              confirm('停止本地任务，上游可能仍在执行', 'cancel', { id: x.id });
+            }}
+          >
+            取消
+          </Button>
+        )}
+      </Row>
+    );
+  });
   const pack = ext?.current || p;
   const endpointUrl = cat.apiPort ? 'http://127.0.0.1:' + cat.apiPort + '/v1' : '';
   function body() {
@@ -1862,6 +1903,8 @@ function App() {
             dailySeries={overviewStats?.daily_series}
             accountQuotas={overviewQuotas}
             quotasLoading={overviewQuotasLoading}
+            onOpenPlugin={(pluginId) => setPage(1, pluginId, true)}
+            onOpenTasks={workbench.isPageEnabled('tasks') ? () => setPage(3) : undefined}
             onOpenPlayground={workbench.isPageEnabled('playground') ? () => setPage(7) : undefined}
             onOpenDiagnostics={() => {
               settingsPageState.setSection('diag');
