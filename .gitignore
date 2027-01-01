@@ -17,6 +17,7 @@ __pycache__/
 /dist/
 /build/
 /release_bundle/
+/release/
 /account-profiles.json
 /model-health.json
 /model-lifecycle.json

@@ -26,10 +26,8 @@ jobs:
           node-version: "24"
       - run: npm ci --prefix desktop
       - run: node desktop/node_modules/electron/install.js
-      - run: npm run lint
-      - run: npm run inventory:check
-      - run: npm test
-      - run: npm run package:win
+      - run: npm run release:check
+      - run: node desktop/stage.mjs release/PrismGate
       - run: node tests/e2e/portable.test.mjs release/PrismGate
 
   source-package:

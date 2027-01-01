@@ -16,6 +16,11 @@ assert.ok(
 );
 assert.ok(files.includes(join('desktop', 'mcp.mjs')));
 assert.ok(files.includes(join('assets', 'logo.png')));
+const packagedVersion = JSON.parse(readFileSync(join(root, 'resources/app/package.json'), 'utf8')).version;
+assert.ok(readFileSync(join(root, 'README.md'), 'utf8').includes('PrismGate-Desktop-v' + packagedVersion + '-windows-amd64.zip'),
+  '压缩包内 README 下载版本与应用不符');
+assert.deepEqual(readdirSync(join(root, 'plugins')).filter(name => !name.startsWith('core-')), [], '不能预装产品插件');
+assert.ok(!files.includes(join('desktop', 'fixture.mjs')), '不能携带桌面测试夹具');
 const env = { ...process.env, PRISMGATE_API_PORT: '0' };
 for (const key of ['ELECTRON_RUN_AS_NODE', 'PRISMGATE_NEXT_HOME', 'NODE_ENV', 'NODE_PATH']) delete env[key];
 const app = await _electron.launch({
@@ -42,7 +47,6 @@ try {
     assert(!result.error, action + ' 未成功');
     return result.data;
   };
-  const packagedVersion = JSON.parse(readFileSync(join(root, 'resources/app/package.json'), 'utf8')).version;
   const catalog = await rpc('catalog');
   assert.equal(catalog.hostVersion, packagedVersion);
   assert.notEqual(packagedVersion, '0.1.0');

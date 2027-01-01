@@ -3,14 +3,14 @@
 </p>
 <h1 align="center">PrismGate</h1>
 <p align="center">
-  <img src="https://img.shields.io/badge/version-3.0.0--beta.1-f05110?style=flat&amp;labelColor=17171c" alt="3.0.0-beta.1" />
+  <img src="https://img.shields.io/badge/version-3.0.0--beta.2-f05110?style=flat&amp;labelColor=17171c" alt="3.0.0-beta.2" />
 </p>
 
 PrismGate 是本机运行的多模态网关和桌面工作台。它把已安装插件提供的文本、图像、视频和音频能力汇总成 OpenAI 兼容接口，并提供 MCP 接入。适合需要在一台电脑上管理多个产品账号、给本机客户端或 Agent 提供统一调用入口的个人用户。
 
 ## Beta 状态
 
-当前版本是 `3.0.0-beta.1`。桌面、后台、测试和发布流程使用 Node.js 24。这是 3.0 架构的首个公开测试版，接口和行为仍可能调整。
+当前源码版本是 `3.0.0-beta.2`。桌面、后台、测试和发布流程使用 Node.js 24。测试期间接口和行为仍可能调整。
 
 不能从旧 Python 版（2.x）自动升级，需要全新安装。旧版作品库可以只读打开，账号、密钥和未完成任务不会迁入。
 
@@ -33,7 +33,7 @@ PrismGate 是本机运行的多模态网关和桌面工作台。它把已安装�
 
 当前便携包只提供 Windows x64。
 
-1. 从即将发布的 GitHub Release 下载 `PrismGate-Desktop-v3.0.0-beta.1-windows-amd64.zip`，解压到可写的新目录，打开 `PrismGate.exe`。不需要单独安装 Node.js。
+1. 从 [GitHub Releases](https://github.com/prismgate-dev/PrismGate/releases) 选择目标版本。本版文件名为 `PrismGate-Desktop-v3.0.0-beta.2-windows-amd64.zip`。解压到可写的新目录，打开 `PrismGate.exe`。不需要单独安装 Node.js。
 2. 打开「插件」，安装需要的官方或社区插件，再按插件说明登录或填写 API Key。
 3. 在「API 接入」创建子密钥。默认网关地址是 `http://127.0.0.1:18998/v1`，实际端口以界面显示为准。
 4. 需要 MCP 时，按「MCP 服务」页给出的命令和路径配置客户端。
