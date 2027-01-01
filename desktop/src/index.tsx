@@ -27,7 +27,7 @@ import {
   type ThemeMode,
 } from './components.js';
 import { applyCustomThemeTokens, clearCustomThemeTokens } from '../../packages/ui/src/theme.js';
-import { OverviewPage } from './pages/OverviewPage.js';
+import { OverviewPage, accountHasQuotaData, type AccountQuotaItem } from './pages/OverviewPage.js';
 import {
   DeclarativePanelView,
   type PanelSchema,
@@ -96,6 +96,72 @@ async function api(action: string, args: any = {}) {
   const r = await window.gate.call(action, args);
   if (r.error) throw Error(r.error);
   return r.data;
+}
+
+function mapOverviewQuotaEntry(item: any, accs: any[]) {
+  const activeAccs = accs.filter((a: any) => a && a.enabled !== false);
+  if (!activeAccs.length) return null;
+  const mapped = activeAccs.map((a: any, idx: number) => {
+    const info = a.accountInfo || {};
+    const display = creditsDisplayFor(info, item.creditsDisplay);
+    const metrics = normalizeMetrics(info.metrics);
+    const hasQuotaData = Boolean(
+      info.tier ||
+        typeof info.credits === 'number' ||
+        typeof info.tokens === 'number' ||
+        typeof info.computeUnits === 'number' ||
+        typeof info.runtimeCount === 'number' ||
+        (Array.isArray(info.eligibleGpus) && info.eligibleGpus.length > 0) ||
+        (Array.isArray(info.quotas) && info.quotas.length > 0) ||
+        metrics.length > 0,
+    );
+    return {
+      accountId: String(a.id || a.profileId || idx),
+      quotaSyncSupported: a.quotaSyncSupported,
+      label: String(a.identity || a.label || a.name || `账号 ${idx + 1}`),
+      profileId: typeof a.profileId === 'string' && a.profileId ? a.profileId : undefined,
+      mode: typeof a.mode === 'string' ? a.mode : undefined,
+      tier: info.tier ?? null,
+      quotaState: typeof info.quotaState === 'string' ? info.quotaState : undefined,
+      credits: typeof info.credits === 'number' ? info.credits : null,
+      creditsLabel: display.label,
+      creditsUnit: display.unit,
+      creditsCurrency: display.currency,
+      tokens: typeof info.tokens === 'number' ? info.tokens : null,
+      computeUnits: typeof info.computeUnits === 'number' ? info.computeUnits : null,
+      unitsPerHour: typeof info.unitsPerHour === 'number' ? info.unitsPerHour : null,
+      runtimeCount: typeof info.runtimeCount === 'number' ? info.runtimeCount : null,
+      eligibleGpus: Array.isArray(info.eligibleGpus) ? info.eligibleGpus : undefined,
+      quotas: Array.isArray(info.quotas) ? info.quotas : undefined,
+      metrics,
+      note: typeof info.note === 'string' ? info.note : undefined,
+      hasQuotaData,
+    };
+  });
+  const hasAnyQuota = mapped.some((m) => m.hasQuotaData);
+  const first = mapped.find((m) => m.hasQuotaData) || mapped[0];
+  return {
+    pluginId: item.id,
+    pluginName: item.name || item.id,
+    accountDriver: item.accountDriver,
+    creditsLabel: item.creditsDisplay?.label || first.creditsLabel,
+    creditsUnit: item.creditsDisplay?.unit || first.creditsUnit,
+    creditsCurrency: item.creditsDisplay?.currency || first.creditsCurrency,
+    metrics: normalizeMetrics(item.metrics),
+    accountCount: mapped.length,
+    hasQuotaData: hasAnyQuota,
+    tier: first.tier,
+    quotaState: first.quotaState,
+    credits: first.credits,
+    tokens: first.tokens,
+    computeUnits: first.computeUnits,
+    unitsPerHour: first.unitsPerHour,
+    runtimeCount: first.runtimeCount,
+    eligibleGpus: first.eligibleGpus,
+    quotas: first.quotas,
+    note: first.note,
+    accounts: mapped,
+  };
 }
 const pages = CORE_VIEW_REGISTRY.map((view) => [view.pageKey, view.title, view.glyph] as const);
 const nav = pages.map((x) => x[1]);
@@ -951,65 +1017,7 @@ function App() {
             ...(forceRefresh ? { refreshInfo: true } : {}),
           });
           if (!Array.isArray(accs)) return null;
-          const activeAccs = accs.filter((a: any) => a && a.enabled !== false);
-          if (!activeAccs.length) return null;
-          const mapped = activeAccs.map((a: any, idx: number) => {
-            const info = a.accountInfo || {};
-            const display = creditsDisplayFor(info, item.creditsDisplay);
-            const metrics = normalizeMetrics(info.metrics);
-            const hasQuotaData = Boolean(
-              info.tier ||
-                typeof info.credits === 'number' ||
-                typeof info.tokens === 'number' ||
-                typeof info.computeUnits === 'number' ||
-                typeof info.runtimeCount === 'number' ||
-                (Array.isArray(info.eligibleGpus) && info.eligibleGpus.length > 0) ||
-                (Array.isArray(info.quotas) && info.quotas.length > 0) ||
-                metrics.length > 0,
-            );
-            return {
-              accountId: String(a.id || a.profileId || idx),
-              label: String(a.identity || a.label || a.name || `账号 ${idx + 1}`),
-              tier: info.tier ?? null,
-              quotaState: typeof info.quotaState === 'string' ? info.quotaState : undefined,
-              credits: typeof info.credits === 'number' ? info.credits : null,
-              creditsLabel: display.label,
-              creditsUnit: display.unit,
-              creditsCurrency: display.currency,
-              tokens: typeof info.tokens === 'number' ? info.tokens : null,
-              computeUnits: typeof info.computeUnits === 'number' ? info.computeUnits : null,
-              unitsPerHour: typeof info.unitsPerHour === 'number' ? info.unitsPerHour : null,
-              runtimeCount: typeof info.runtimeCount === 'number' ? info.runtimeCount : null,
-              eligibleGpus: Array.isArray(info.eligibleGpus) ? info.eligibleGpus : undefined,
-              quotas: Array.isArray(info.quotas) ? info.quotas : undefined,
-              metrics,
-              note: typeof info.note === 'string' ? info.note : undefined,
-              hasQuotaData,
-            };
-          });
-          const hasAnyQuota = mapped.some((m) => m.hasQuotaData);
-          const first = mapped.find((m) => m.hasQuotaData) || mapped[0];
-          return {
-            pluginId: item.id,
-            pluginName: item.name || item.id,
-            creditsLabel: item.creditsDisplay?.label || first.creditsLabel,
-            creditsUnit: item.creditsDisplay?.unit || first.creditsUnit,
-            creditsCurrency: item.creditsDisplay?.currency || first.creditsCurrency,
-            metrics: normalizeMetrics(item.metrics),
-            accountCount: mapped.length,
-            hasQuotaData: hasAnyQuota,
-            tier: first.tier,
-            quotaState: first.quotaState,
-            credits: first.credits,
-            tokens: first.tokens,
-            computeUnits: first.computeUnits,
-            unitsPerHour: first.unitsPerHour,
-            runtimeCount: first.runtimeCount,
-            eligibleGpus: first.eligibleGpus,
-            quotas: first.quotas,
-            note: first.note,
-            accounts: mapped,
-          };
+          return mapOverviewQuotaEntry(item, accs);
         } catch {
           return null;
         }
@@ -1020,6 +1028,43 @@ function App() {
       setOverviewQuotasLoading(false);
     }
     return results.filter(Boolean);
+  };
+  const overviewPluginById = (pluginId: string) =>
+    products.find((item) => item.id === pluginId) ||
+    enabledExtensions.map((e: any) => e?.current).find((c: any) => c?.id === pluginId);
+  const refreshOverviewPluginQuota = async (pluginId: string, refreshAccountId?: string) => {
+    const item = overviewPluginById(pluginId) || { id: pluginId, name: pluginId };
+    const accs = await api('accounts', {
+      product: pluginId,
+      includeIdentity: true,
+      includeBenefits: true,
+      refreshInfo: true,
+      refreshAccountId,
+    });
+    const entry = Array.isArray(accs) ? mapOverviewQuotaEntry(item, accs) : null;
+    setOverviewQuotas((prev) => {
+      const next = prev.filter((row) => row.pluginId !== pluginId);
+      if (entry) next.push(entry);
+      return next;
+    });
+    return entry;
+  };
+  const syncOverviewQuotaAccount = async (pluginId: string, account: AccountQuotaItem) => {
+    try {
+      if (account.profileId) {
+        await api('syncProfile', { product: pluginId, id: account.profileId });
+      } else if (account.mode === 'device-oauth' || overviewPluginById(pluginId)?.accountDriver === 'device-oauth') {
+        await api('refreshModels', { product: pluginId, accountId: account.accountId });
+      }
+      const entry = await refreshOverviewPluginQuota(pluginId, account.accountId);
+      const refreshed = entry?.accounts?.find((row) => row.accountId === account.accountId);
+      if (refreshed && accountHasQuotaData(refreshed)) showToast('已同步账号额度');
+      else showToast('已刷新，仍未同步到可核实额度');
+    } catch (e) {
+      const message = (e as Error)?.message || '同步失败';
+      showToast(message);
+      throw e;
+    }
   };
   const openRegisteredPanel = (panelId: string, pluginId?: string): boolean => {
     const matched = registeredPanels.find(
@@ -2061,6 +2106,7 @@ function App() {
             dailySeries={overviewStats?.daily_series}
             accountQuotas={overviewQuotas}
             quotasLoading={overviewQuotasLoading}
+            onSyncQuotaAccount={syncOverviewQuotaAccount}
             showRecentTasks={
               resolveCorePlugins(cat.corePlugins).find((item) => item.id === 'core.overview')?.config
                 ?.showRecentTasks !== false

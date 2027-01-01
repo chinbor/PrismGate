@@ -24,6 +24,7 @@ import {
   pureProviderModel,
   recoverProviderModel,
   saveTaskCheckpoint,
+  trustedRemoteFromRejection,
 } from './task-checkpoint.js';
 
 export type RestorableBackupData = {
@@ -264,28 +265,39 @@ function pluginRejectionDetail(result: any) {
 
 // 错误体也可能含已受理的任务号。读不全、格式损坏或超限时保守地禁止重发。
 async function rejectionDetail(response: Response) {
-  const headerRemoteValue = headerRemote(Object.fromEntries(response.headers.entries()));
+  const headers = Object.fromEntries(response.headers.entries());
+  const headerRemoteValue = headerRemote(headers);
   const reader = response.body?.getReader();
-  if (!reader) return headerRemoteValue ? { remote: headerRemoteValue, uncertain: true } : {};
+  const intact = (detail: any, body: unknown) => ({ detail, persist: { headers, body } });
+  if (!reader) {
+    return intact(headerRemoteValue ? { remote: headerRemoteValue, uncertain: true } : {}, null);
+  }
   try {
     const chunks: Uint8Array[] = [];
     let bytes = 0;
     for (;;) {
       const { done, value } = await reader.read();
       if (done) break;
-      if ((bytes += value.length) > 16_384) return { uncertain: true };
+      if ((bytes += value.length) > 16_384) return { detail: { uncertain: true }, persist: null };
       chunks.push(value);
     }
     const text = Buffer.concat(chunks).toString('utf8').trim();
     const headerEvidence = headerRemoteValue ? { remote: headerRemoteValue, uncertain: true } : {};
-    if (!text) return headerEvidence;
+    if (!text) return intact(headerEvidence, null);
     if (/^[{\[]/.test(text) || response.headers.get('content-type')?.includes('json')) {
       const parsed = JSON.parse(text);
-      return headerRemoteValue ? { ...(parsed && typeof parsed === 'object' ? parsed : { message: parsed }), ...headerEvidence } : parsed;
+      const detail = headerRemoteValue
+        ? { ...(parsed && typeof parsed === 'object' ? parsed : { message: parsed }), ...headerEvidence }
+        : parsed;
+      return intact(detail, parsed && typeof parsed === 'object' ? parsed : null);
     }
-    return { message: text, uncertain: Boolean(headerRemoteValue) || /unknown|accepted|task[_ ]?id|data:|已受理|结果未知/i.test(text), ...headerEvidence };
+    return intact({
+      message: text,
+      uncertain: Boolean(headerRemoteValue) || /unknown|accepted|task[_ ]?id|data:|已受理|结果未知/i.test(text),
+      ...headerEvidence,
+    }, null);
   } catch {
-    return { uncertain: true };
+    return { detail: { uncertain: true }, persist: null };
   } finally {
     await reader.cancel().catch(() => {});
   }
@@ -583,7 +595,7 @@ export function executor(home: string, host: PluginHost, read: (id: string) => a
         WHERE id=? AND status IN ('submitting','queued','running','processing','unknown')`)
         .run(status, JSON.stringify(result), Date.now() / 1000, failure ? 'HTTP ' + failure : null, remote ?? null, id);
       if (!changes) return false;
-      if (status === 'processing' && remote && checkpoint) {
+      if ((status === 'processing' || status === 'unknown') && remote && checkpoint) {
         saveTaskCheckpoint(db, { jobId: id, ...checkpoint, remote, state: { status, kind: checkpoint.kind, remote } });
       } else clearTaskCheckpoint(db, id);
       return true;
@@ -821,12 +833,26 @@ export function executor(home: string, host: PluginHost, read: (id: string) => a
       return Math.max(retryAfterMs ?? 0, accountId ? scheduler.snapshot(product, accountId).retryAfterMs : 0,
         healthTarget ? health.remainingMs(healthTarget) : 0) || undefined;
     }
-    function rejected(status: number, detail: any, retry: number) {
+    function rejected(status: number, detail: any, retry: number, persistSource?: unknown) {
       const evidence = submissionEvidence(detail);
       const uncertain = status >= 500 || status === 408 || evidence.uncertain;
       attempt.retry = !task && !a.quote && !uncertain && !evidence.blocked && safeRejection(status, detail, retry);
-      if (!task && !attempt.retry) finish(id, uncertain ? 'unknown' : 'failed', {}, report, status);
+      if (!task && !attempt.retry) {
+        let remote: string | undefined;
+        if (asynchronous && status === 429 && persistSource) {
+          const existing = (db.prepare('SELECT remote FROM jobs WHERE id=?').get(id) as { remote?: string } | undefined)?.remote;
+          remote = typeof existing === 'string' && existing ? existing : trustedRemoteFromRejection(persistSource);
+        }
+        finish(id, uncertain ? 'unknown' : 'failed', {}, report, status, remote
+          ? { product, accountId, providerModel, origin: ep.baseUrl, kind, remote }
+          : undefined);
+      }
       return failure(status, detail, Number.isFinite(retry) && retry > 0 ? retry : undefined);
+    }
+    function rejectionResult(status: number, body: any) {
+      if (status !== 429 || !asynchronous || !attempt.inserted || !body || typeof body !== 'object' || Array.isArray(body))
+        return { status, body };
+      return { status, localId: id, body: { ...body, id } };
     }
     function success() {
       if (!task && healthTarget) health.recordSuccess(healthTarget);
@@ -881,9 +907,10 @@ export function executor(home: string, host: PluginHost, read: (id: string) => a
           const headers = nativeRes?.headers;
           const retry = parseRetryAfterMs(headers?.['retry-after'] ?? headers?.['Retry-After']) ??
             Number(nativeRes?.retryAfterMs ?? nativeRes?.body?.retryAfterMs ?? headers?.['retry-after-ms']);
-          const retryAfterMs = rejected(status, pluginRejectionDetail(nativeRes), retry);
+          const retryAfterMs = rejected(status, pluginRejectionDetail(nativeRes), retry,
+            status === 429 ? nativeRes : undefined);
           const errorBody = redactDiagnostics(nativeRes?.body || { error: '上游返回 HTTP ' + status });
-          return { status, body: retryAfterMs ? { ...errorBody, retryAfterMs } : errorBody };
+          return rejectionResult(status, retryAfterMs ? { ...errorBody, retryAfterMs } : errorBody);
         }
         if (Array.isArray(nativeRes?.chunks) && chunk) {
           const history = streamHistory(chunk);
@@ -949,10 +976,11 @@ export function executor(home: string, host: PluginHost, read: (id: string) => a
       if (!upstream.ok) {
         const retry = parseRetryAfterMs(upstream.headers.get('retry-after')) ??
           Number(upstream.headers.get('retry-after-ms'));
-        const detail = status === 403 || status === 429 ? await rejectionDetail(upstream) : undefined;
-        if (detail === undefined) await upstream.body?.cancel().catch(() => {});
-        const retryAfterMs = rejected(status, detail, retry);
-        return { status, body: { error: '上游返回 HTTP ' + status, retryAfterMs } };
+        const rejection = status === 403 || status === 429 ? await rejectionDetail(upstream) : undefined;
+        if (rejection === undefined) await upstream.body?.cancel().catch(() => {});
+        const retryAfterMs = rejected(status, rejection?.detail, retry,
+          status === 429 ? rejection?.persist : undefined);
+        return rejectionResult(status, { error: '上游返回 HTTP ' + status, retryAfterMs });
       }
       if (ct.includes('text/event-stream') && upstream.body && chunk) {
         const history = streamHistory(chunk);

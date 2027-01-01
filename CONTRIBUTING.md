@@ -18,6 +18,12 @@ node desktop/node_modules/electron/cli.js desktop "--user-data-dir=$session/prof
 
 在自己的 Fork 中创建功能分支，并在修改前检查 `git status -sb`。项目架构和协作约束分别见 [架构说明](docs/architecture.md) 和 [AGENTS.md](AGENTS.md)。
 
+## 发布前检查
+
+在仓库根目录执行 `npm run release:check`，检查发布材料、静态规则、类型、清单、构建、单元、集成和桌面交互。Windows x64 上准备候选包时使用 PowerShell 7 执行 `npm run release:candidate`，它会从干净提交执行上述检查、创建独立压缩包、解压验收并将提交号与摘要保存到新的 `release/` 子目录。已有包不会被覆盖。该命令不打标签、不发布、不使用真实账号。
+
+在 [验收记录](VERIFICATION.md) 追加真实结果时标明候选提交和摘要。只改变验收记录时保留原构建标识。发布前核对目标提交的 CI、插件来源和适用渠道，详见 [验收标准](ACCEPTANCE.md)。
+
 ## 项目结构
 
 | 目录 | 职责 |

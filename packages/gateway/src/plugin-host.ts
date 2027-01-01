@@ -45,6 +45,75 @@ type LogCallback = (entry: Omit<PluginLogEntry, 'ts'>) => void;
 
 // 单个请求自身最长 175 秒。注销前最多等 90 秒，给桌面端 180 秒的调用上限留出余量。
 const DRAIN_TIMEOUT_MS = 90_000;
+/** 无在途 RPC 时的默认空闲回收时间。keepAlive 不得把它缩短。 */
+export const PLUGIN_IDLE_MS = 120_000;
+/** 插件申请的空闲延迟上限。 */
+export const PLUGIN_KEEP_ALIVE_MAX_MS = 15 * 60_000;
+/** 保活期内拒绝会替换进程的更新/热重载，避免误报成功。 */
+export const PLUGIN_KEEP_ALIVE_BUSY =
+  '插件仍有保活中的异步任务，请等待完成后再更新或重载';
+
+/** 轮询已有任务时宿主会带上 task 或 remote，这类 execute 不得授予或续租 keepAlive。 */
+export function isExecuteKeepAlivePoll(args: unknown): boolean {
+  if (!args || typeof args !== 'object') return false;
+  const value = args as Record<string, unknown>;
+  if (value.task != null && value.task !== '') return true;
+  return typeof value.remote === 'string' ? value.remote.trim() !== '' : value.remote != null && value.remote !== '';
+}
+
+/**
+ * 仅当 execute 返回 status=202、state=processing、remote 非空且顶层 keepAliveMs 为正有限数字时，
+ * 才承认这次空闲延迟申请。返回值已按上限截断。
+ */
+export function readExecuteKeepAlive(result: unknown): number | null {
+  if (!result || typeof result !== 'object') return null;
+  const value = result as Record<string, unknown>;
+  if (value.status !== 202 || value.state !== 'processing') return null;
+  if (typeof value.remote !== 'string' || value.remote.trim() === '') return null;
+  if (typeof value.keepAliveMs !== 'number' || !Number.isFinite(value.keepAliveMs) || value.keepAliveMs <= 0) {
+    return null;
+  }
+  return Math.min(value.keepAliveMs, PLUGIN_KEEP_ALIVE_MAX_MS);
+}
+
+/** 空闲关闭延迟取默认 120 秒与仍有效的绝对截止时间中的较大剩余值。 */
+export function pluginIdleCloseDelayMs(
+  now: number,
+  keepAliveDeadline = 0,
+  idleMs = PLUGIN_IDLE_MS,
+): number {
+  const deadline = Number.isFinite(keepAliveDeadline) ? keepAliveDeadline : 0;
+  return Math.max(0, Math.max(now + idleMs, deadline) - now);
+}
+
+/**
+ * 只保留当前最长的绝对截止时间。初次 execute 可把截止推到更晚；
+ * 轮询和无关 RPC 既不续租也不缩短。
+ */
+export class PluginKeepAliveLeases {
+  private deadline = 0;
+
+  noteRpc(method: string, args: unknown, result: unknown, now: number): void {
+    if (method !== 'execute' || isExecuteKeepAlivePoll(args)) return;
+    const keepAliveMs = readExecuteKeepAlive(result);
+    if (keepAliveMs == null) return;
+    const next = now + keepAliveMs;
+    if (next > this.deadline) this.deadline = next;
+  }
+
+  idleDelayMs(now: number): number {
+    if (this.deadline <= now) this.deadline = 0;
+    return pluginIdleCloseDelayMs(now, this.deadline);
+  }
+
+  remainingMs(now: number): number {
+    if (this.deadline <= now) {
+      this.deadline = 0;
+      return 0;
+    }
+    return this.deadline - now;
+  }
+}
 
 type Options = {
   drainTimeoutMs?: number;
@@ -61,6 +130,7 @@ type Job = {
   reject: (error: Error) => void;
   timer: NodeJS.Timeout;
   method: string;
+  args: Record<string, unknown>;
   startedAt: number;
 };
 type StreamListener = {
@@ -122,11 +192,13 @@ class PluginProcess {
   private consecutiveTimeouts = 0;
   private timedOut = new Set<number>();
   private jobs = new Map<number, Job>();
+  private submissions = new Set<Promise<unknown>>();
   private streamListeners = new Map<string, StreamListener>();
   private child: ChildProcessWithoutNullStreams;
   private draining = false;
   private stopped = false;
   private idle?: NodeJS.Timeout;
+  private keepAlive = new PluginKeepAliveLeases();
   private drainDeadline?: NodeJS.Timeout;
   private exitDeadline?: NodeJS.Timeout;
   private finishExit!: () => void;
@@ -173,6 +245,7 @@ class PluginProcess {
     };
     if (!extension && process.env.NODE_ENV === 'test') {
       passEnv.NODE_ENV = 'test';
+      if (process.env.PRISMGATE_TEST_PROVIDERS) passEnv.PRISMGATE_TEST_PROVIDERS = process.env.PRISMGATE_TEST_PROVIDERS;
       passEnv.PRISMGATE_NEXT_HOME = process.env.PRISMGATE_NEXT_HOME;
     }
     const processDir = path.resolve(__dirname, '..');
@@ -344,6 +417,7 @@ class PluginProcess {
             message: `RPC ${job.method} 完成 (${durationMs}ms)`,
           });
           job.resolve(msg.result);
+          this.keepAlive.noteRpc(job.method, job.args, msg.result, Date.now());
         }
         this.onSettled();
       } catch {
@@ -423,13 +497,22 @@ class PluginProcess {
   private onSettled() {
     if (this.jobs.size) return;
     if (this.draining) this.close();
-    else this.idle = setTimeout(() => this.close(), 120000).unref();
+    else {
+      clearTimeout(this.idle);
+      this.idle = setTimeout(() => this.close(), this.keepAlive.idleDelayMs(Date.now())).unref();
+    }
   }
   private send(frame: object) {
     this.child.stdin.write(JSON.stringify({ jsonrpc: '2.0', ...frame }) + '\n');
   }
   async invoke(action: string, args: Record<string, unknown> = {}): Promise<any> {
-    if (!this.shared) return this.request(action, args);
+    if (!this.shared) {
+      const pending = this.request(action, args);
+      if (action !== 'execute' || isExecuteKeepAlivePoll(args)) return pending;
+      this.submissions.add(pending);
+      try { return await pending; }
+      finally { this.submissions.delete(pending); }
+    }
     switch (action) {
       case 'status':
         return {
@@ -509,7 +592,7 @@ class PluginProcess {
           ? 10000
           : 175000,
       );
-      this.jobs.set(id, { resolve, reject, timer, method: action, startedAt });
+      this.jobs.set(id, { resolve, reject, timer, method: action, args, startedAt });
       try {
         this.send({ id, method: action, params: args });
       } catch (e) {
@@ -530,6 +613,22 @@ class PluginProcess {
   get alive() {
     return !this.stopped;
   }
+  keepAliveRemainingMs(now = Date.now()) {
+    if (this.stopped) return 0;
+    return this.keepAlive.remainingMs(now);
+  }
+  get submitting() { return this.submissions.size > 0; }
+  async settleSubmissions(timeoutMs: number) {
+    if (!this.submitting) return;
+    // 尚未收到 202 时还没有保活截止时间。等首个响应后再决定能否替换。
+    const timeout = setTimeout(() => {
+      if (this.keepAliveRemainingMs() || !this.submitting) return;
+      this.onLog?.({ level: 'warn', source: 'lifecycle', message: '插件排空超时，请核对任务状态' });
+      this.close();
+    }, timeoutMs);
+    try { await Promise.allSettled([...this.submissions]); }
+    finally { clearTimeout(timeout); }
+  }
   // 不传时限时由各请求自身的超时兜底，热重载期间新请求已转到新进程。
   drain(timeoutMs?: number) {
     if (this.stopped || this.draining) return;
@@ -548,6 +647,7 @@ class PluginProcess {
     this.stopped = true;
     clearTimeout(this.drainDeadline);
     clearTimeout(this.idle);
+    this.keepAlive = new PluginKeepAliveLeases();
     for (const job of this.jobs.values()) {
       clearTimeout(job.timer);
       job.reject(Error('插件进程已退出，请先确认任务状态'));
@@ -664,6 +764,28 @@ export class PluginHost {
     return [...subscribers, ...Array.from(this.external, ([id, { manifest }]) =>
       ({ id, manifest, enabled: true, layer: 'installed' as const }))];
   }
+  keepAliveRemainingMs(id: string, now = Date.now()): number {
+    let remaining = 0;
+    for (const proc of this.processes) {
+      if (proc.id !== id || !proc.alive) continue;
+      remaining = Math.max(remaining, proc.keepAliveRemainingMs(now));
+    }
+    return remaining;
+  }
+  assertCanReplace(id: string): void {
+    if (this.keepAliveRemainingMs(id) > 0) throw Error(PLUGIN_KEEP_ALIVE_BUSY);
+  }
+  hasProtectedWork(): boolean {
+    for (const proc of this.processes) {
+      if (proc.alive && (proc.submitting || proc.keepAliveRemainingMs() > 0)) return true;
+    }
+    return false;
+  }
+  private assertSettled(id: string) {
+    this.assertCanReplace(id);
+    for (const proc of this.processes)
+      if (proc.id === id && proc.submitting) throw Error('插件正在提交任务，请稍后再替换');
+  }
   registerExternal(manifest: any, dir: string) {
     const { id } = manifest || {};
     const isDev = Boolean(manifest?.devMount && manifest?.kind === 'dev');
@@ -677,15 +799,24 @@ export class PluginHost {
       ) {
         throw Error('社区插件标识或目录无效');
       }
+      this.assertCanReplace(id);
       this.eventProcesses.get(id)?.close();
       this.external.set(id, { manifest, dir, dev: true });
       this.opts.onMiddleware?.(id, manifest.middleware);
       providerDirs.set(id, dir);
       return;
     }
+    const expectedDir = this.opts.home
+      ? path.resolve(
+          fs.existsSync(this.opts.home) ? fs.realpathSync(this.opts.home) : this.opts.home,
+          'installed-plugins',
+          id,
+        )
+      : '';
+    const actualDir = fs.existsSync(dir) ? fs.realpathSync(dir) : path.resolve(dir);
     if (!manifest.codePlugin || !isCodeManifest(manifest) || !/^[a-z][a-z0-9-]{1,62}$/.test(id) ||
         products.some((p) => p.id === id) || this.has(id) || !this.opts.home ||
-        path.resolve(dir) !== path.resolve(this.opts.home, 'installed-plugins', id))
+        actualDir !== expectedDir)
       throw Error('社区插件标识或目录无效');
     this.external.set(id, { manifest, dir });
     this.opts.onMiddleware?.(id, manifest.middleware);
@@ -700,6 +831,7 @@ export class PluginHost {
       !path.isAbsolute(dir)
     )
       throw Error('热覆盖插件标识或目录无效');
+    this.assertSettled(id);
     const isDev = Boolean(manifest?.devMount && manifest?.kind === 'dev');
     const previous = [...this.processes].filter((t) => t.id === id);
     this.eventProcesses.get(id)?.close();
@@ -715,10 +847,15 @@ export class PluginHost {
     await Promise.all(previous.map((t) => t.exited));
     await this.loading.get(id)?.catch(() => {});
   }
-  async unregisterExternal(id: string, options?: { drain?: boolean }) {
+  async unregisterExternal(id: string, options?: { drain?: boolean; force?: boolean }) {
+    if (!options?.force) this.assertCanReplace(id);
     this.retiring.add(id);
     try {
       const threads = [...this.processes].filter(t => t.id === id);
+      if (!options?.force) {
+        await Promise.all(threads.map(t => t.settleSubmissions(this.opts.drainTimeoutMs ?? DRAIN_TIMEOUT_MS)));
+        this.assertSettled(id);
+      }
       for (const t of threads) {
         if (options?.drain) t.drain(this.opts.drainTimeoutMs ?? DRAIN_TIMEOUT_MS);
         else t.close();
@@ -757,6 +894,7 @@ export class PluginHost {
   async authorize(id: string, digest: string | null) {
     if (!products.some((p) => p.id === id && p.adapter === 'node-stdio')) throw Error('未知共享插件');
     if (digest !== null && (!digest || this.fingerprint(id) !== digest)) throw Error('插件文件已变更');
+    this.assertCanReplace(id);
     this.opts.save('trust/' + id, digest);
     const previous = [...this.processes].filter((p) => p.id === id);
     for (const p of previous) p.close();
@@ -874,6 +1012,16 @@ export class PluginHost {
     if (this.closed || !thread.alive) throw Error('插件宿主已关闭');
     if (eventType) return thread;
     const old = this.loaded.get(id);
+    if (old) {
+      try {
+        if (old.submitting) await old.settleSubmissions(this.opts.drainTimeoutMs ?? DRAIN_TIMEOUT_MS);
+        if (this.closed || this.retiring.has(id) || !thread.alive) throw Error('插件正在排空');
+        this.assertSettled(id);
+      } catch (error) {
+        thread.close();
+        throw error;
+      }
+    }
     this.loaded.set(id, thread);
     this.appendLog(id, {
       level: 'info',
@@ -887,7 +1035,14 @@ export class PluginHost {
   }
   loadOne(id: string, reload = false): Promise<PluginProcess> {
     if (this.retiring.has(id)) return Promise.reject(Error('插件正在排空'));
-    if (reload) this.eventProcesses.get(id)?.close();
+    if (reload) {
+      try {
+        this.assertCanReplace(id);
+      } catch (error) {
+        return Promise.reject(error);
+      }
+      this.eventProcesses.get(id)?.close();
+    }
     const active = this.loaded.get(id);
     if (active?.alive && !reload) return Promise.resolve(active);
     const pending = this.loading.get(id);
@@ -897,6 +1052,7 @@ export class PluginHost {
     return start;
   }
   async loadAll() {
+    for (const p of this.providers()) this.assertCanReplace(p.id);
     await Promise.allSettled(this.providers().map((p) => this.loadOne(p.id, true)));
   }
   list() {
@@ -910,15 +1066,19 @@ export class PluginHost {
       const watcher = fs.watch(dir, (_, file) => {
         if (!file || !(/\.m?js$/.test(file) || ['package.json', 'prism-plugin.json'].includes(file))) return;
         clearTimeout(this.timers.get(id));
-        this.timers.set(
-          id,
-          setTimeout(() => {
-            this.timers.delete(id);
-            this.loadOne(id, true)
-              .then(() => this.opts.onReload?.(id))
-              .catch(() => process.stderr.write('插件重载失败 ' + id + '\n'));
-          }, 150),
-        );
+        const reloadWhenIdle = () => {
+          this.timers.delete(id);
+          if (this.closed) return;
+          const remaining = this.keepAliveRemainingMs(id);
+          if (remaining > 0) {
+            this.timers.set(id, setTimeout(reloadWhenIdle, remaining));
+            return;
+          }
+          this.loadOne(id, true)
+            .then(() => this.opts.onReload?.(id))
+            .catch(() => process.stderr.write('插件重载失败 ' + id + '\n'));
+        };
+        this.timers.set(id, setTimeout(reloadWhenIdle, 150));
       });
       this.watchers.push(watcher);
     }
@@ -948,6 +1108,7 @@ export class PluginHost {
   async probeLoadedPlugin(id: string) {
     if (!this.has(id)) throw Error('未知或已停用的插件');
     const plan = canaryStatusPlan(this.effectiveRegistry(), id) ?? { id, handshake: true as const, method: 'status' as const };
+    this.assertCanReplace(plan.id);
     const proc = await this.loadOne(plan.id, true);
     const status = await proc.invoke(plan.method);
     return { ok: true, id: plan.id, handshake: true, status };

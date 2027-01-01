@@ -24,9 +24,62 @@ export type TaskCheckpointInput = {
 };
 
 const TERMINAL_STATUSES = new Set(['succeeded', 'failed', 'cancelled', 'canceled']);
+const ACTIVE_CHECKPOINT_STATUSES = "'submitting','queued','running','processing','unknown'";
+const REMOTE_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,255}$/;
+const BODY_REMOTE_KEYS = ['remote', 'remoteId', 'remote_id', 'remoteTaskId', 'task_id', 'taskId',
+  'upstreamTaskId', 'upstream_task_id', 'jobId', 'job_id'] as const;
+const ERROR_REMOTE_KEYS = ['upstreamTaskId', 'upstream_task_id', 'remote', 'task_id', 'taskId'] as const;
+const HEADER_REMOTE_KEYS = ['x-task-id', 'x-job-id', 'x-remote-id'] as const;
 
 export function isTerminalTaskStatus(status: unknown): boolean {
   return typeof status === 'string' && TERMINAL_STATUSES.has(status);
+}
+
+/** 仅接受白名单字符的结构化编号；不做 trim、反转义或 URL/路径猜测。 */
+export function persistableRemoteId(value: unknown): string | undefined {
+  return typeof value === 'string' && REMOTE_ID.test(value) ? value : undefined;
+}
+
+function collectPath(value: unknown, found: Set<string>): boolean {
+  if (value == null || value === '') return true;
+  const id = persistableRemoteId(value);
+  if (!id) return false;
+  found.add(id);
+  return true;
+}
+
+function collectKeys(node: unknown, keys: readonly string[], found: Set<string>): boolean {
+  if (!node || typeof node !== 'object' || Array.isArray(node)) return true;
+  for (const key of keys) {
+    if (!Object.hasOwn(node, key)) continue;
+    if (!collectPath((node as Record<string, unknown>)[key], found)) return false;
+  }
+  return true;
+}
+
+/**
+ * 只从明确路径提取 429 可查询编号：顶层/body/error 的结构化字段，以及 X-Task-Id 类响应头。
+ * Location、合成 remote、metadata、请求回显、损坏响应都不会进入持久化。
+ */
+export function trustedRemoteFromRejection(source: unknown): string | undefined {
+  if (!source || typeof source !== 'object' || Array.isArray(source)) return undefined;
+  const input = source as Record<string, unknown>;
+  if (input.damaged === true) return undefined;
+  const found = new Set<string>();
+  const body = input.body && typeof input.body === 'object' && !Array.isArray(input.body)
+    ? input.body as Record<string, unknown> : undefined;
+  if (!collectKeys(input, BODY_REMOTE_KEYS, found)) return undefined;
+  if (!collectKeys(body, BODY_REMOTE_KEYS, found)) return undefined;
+  if (!collectKeys(input.error, ERROR_REMOTE_KEYS, found) || !collectKeys(body?.error, ERROR_REMOTE_KEYS, found))
+    return undefined;
+  if (input.headers && typeof input.headers === 'object') {
+    for (const [key, value] of Object.entries(input.headers)) {
+      if (!HEADER_REMOTE_KEYS.some(name => name === key.toLowerCase())) continue;
+      const id = Array.isArray(value) && value.length === 1 ? value[0] : value;
+      if (!collectPath(id, found)) return undefined;
+    }
+  }
+  return found.size === 1 ? [...found][0] : undefined;
 }
 
 export function ensureTaskCheckpointTable(db: DatabaseSync) {
@@ -48,7 +101,7 @@ export function reconcileTaskCheckpoints(db: DatabaseSync) {
   try {
     db.exec(`
       DELETE FROM task_checkpoints WHERE NOT EXISTS (
-        SELECT 1 FROM jobs j WHERE j.id=job_id AND j.status IN ('submitting','queued','running','processing')
+        SELECT 1 FROM jobs j WHERE j.id=job_id AND j.status IN (${ACTIVE_CHECKPOINT_STATUSES})
           AND j.product=task_checkpoints.product AND coalesce(j.account,'')=account_id
           AND j.origin=task_checkpoints.origin AND length(task_checkpoints.remote)>0
           AND (coalesce(j.remote,'')='' OR j.remote=task_checkpoints.remote)

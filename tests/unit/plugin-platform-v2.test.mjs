@@ -102,7 +102,7 @@ function makeCodeManifest(overrides) {
 test('web-bridge 派生令牌绑定 product、阻止跨产品伪造与非法签名并兼容 masterToken', async (t) => {
   const home = mkdtempSync(join(tmpdir(), 'pg-v2-bridge-'));
   const { webProfiles, derivePluginBridgeToken, app } = await loadProfilesModule();
-  webProfiles(home, async () => ({ data: [] }), () => {});
+  webProfiles(home, async () => ({ data: {} }), () => {});
   t.after(() => {
     app.emit('will-quit');
     rmSync(home, { recursive: true, force: true, maxRetries: 4 });
@@ -177,7 +177,12 @@ test('web-bridge 强制校验 permissions.network 域名白名单与 permissions
   );
 
   const { webProfiles, derivePluginBridgeToken, app } = await loadProfilesModule();
-  webProfiles(home, async () => ({ data: [] }), () => {});
+  let policy = { ...JSON.parse(readFileSync(join(pluginDir, 'prism-plugin.json'), 'utf8')), mediaHosts: ['cdn.example'] };
+  webProfiles(home, async (action, args) => {
+    assert.equal(action, 'pluginBridgePolicy');
+    assert.equal(args.product, 'net-limited');
+    return { data: policy };
+  }, () => {});
   t.after(() => {
     app.emit('will-quit');
     rmSync(home, { recursive: true, force: true, maxRetries: 4 });
@@ -195,10 +200,10 @@ test('web-bridge 强制校验 permissions.network 域名白名单与 permissions
   }
   const token = derivePluginBridgeToken(bridge.token, 'net-limited');
   const profileId = randomUUID();
-  const post = (url, body) =>
+  const post = (url, body, bearer = token) =>
     fetch(`http://127.0.0.1:${bridge.port}${url}`, {
       method: 'POST',
-      headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json' },
+      headers: { authorization: 'Bearer ' + bearer, 'content-type': 'application/json' },
       body: JSON.stringify({ product: 'net-limited', profileId, ...body }),
     });
 
@@ -217,6 +222,17 @@ test('web-bridge 强制校验 permissions.network 域名白名单与 permissions
   assert.equal(blockedEval.status, 403);
   const evalJson = await blockedEval.json();
   assert.match(evalJson.error, /未声明浏览器控制权限/);
+  const media = { url: 'https://cdn.example/file', mediaPreview: true, method: 'GET', redirect: 'error' };
+  assert.equal((await post('/web-fetch', media, bridge.token)).status, 200);
+  assert.equal((await post('/web-fetch', media)).status, 403);
+  assert.equal((await post('/web-fetch', { ...media, redirect: 'follow' }, bridge.token)).status, 403);
+  assert.equal((await post('/web-fetch', { ...media, mediaPreview: false }, bridge.token)).status, 403);
+  policy.permissions.browser = true;
+  assert.equal((await post('/web-eval', { url: 'https://cdn.example/', script: '1' })).status, 403);
+  policy.mediaHosts = [];
+  assert.equal((await post('/web-fetch', media, bridge.token)).status, 403);
+  policy = null;
+  assert.equal((await post('/web-fetch', { url: 'https://allowed.example/' })).status, 403);
 });
 
 test('启用 Node --permission 沙箱的社区代码插件受限于自身目录与专属 plugin-data', async (t) => {

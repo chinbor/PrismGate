@@ -113,6 +113,12 @@ test('SDK 身份、权益与模型发现按版本去重，限制并发并保留�
   const [models] = await Promise.all([sdk.models(ctx), sdk.models(ctx), load(), load()]);
   assert.deepEqual(calls, { identity: 4, benefits: 4, models: 4 });
   assert.equal(peak, 2);
+  const updated = await sdk.accounts(ctx, 'accounts', {
+    includeBenefits: true, refreshInfo: true, refreshAccountId: 'id2',
+  });
+  assert.equal(calls.benefits, 5);
+  assert.equal(updated[0].accountInfo.credits, 10);
+  assert.equal(updated[2].accountInfo.credits, 10);
   assert.equal(models[0].accountId, 'id2');
   assert.equal(models[0].requiredTier, 'Free');
   assert.equal(models[0].eligibleAccountCount, 3);
@@ -280,7 +286,10 @@ test('Electron 保活跳过已失效会话，隐藏窗口只回收空闲项并�
     if (ms === 15000) trim = fn;
     return timer(fn, ms);
   });
-  const rpc = profilesModule.exports.webProfiles(home, async () => assert.fail('不应发起任何探测'), () => {});
+  const rpc = profilesModule.exports.webProfiles(home, async action => {
+    assert.equal(action, 'pluginBridgePolicy');
+    return { data: {} };
+  }, () => {});
   t.after(() => {
     finish.resolve();
     app.emit('will-quit');

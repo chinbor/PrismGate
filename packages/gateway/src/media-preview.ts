@@ -235,7 +235,7 @@ async function isolatedMedia(target: URL, deps: PreviewDependencies, signal: Abo
   const page = async (start: number) => {
     const end = Math.min(start + 2 * MiB, limit) - 1;
     const body = JSON.stringify({ product: session.product, profileId: session.profileId, url: target.href,
-      method: 'GET', redirect: 'error', headers: { Range: 'bytes=' + start + '-' + end } });
+      method: 'GET', redirect: 'error', mediaPreview: true, headers: { Range: 'bytes=' + start + '-' + end } });
     const response = await new Promise<IncomingMessage>((resolve, reject) => {
       const req = httpRequest({ hostname: '127.0.0.1', port, path: '/web-fetch', method: 'POST', agent: false,
         headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' }, signal }, resolve);

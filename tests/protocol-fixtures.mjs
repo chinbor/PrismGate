@@ -32,7 +32,14 @@ export function writeProvider(root, id, { name = id, capabilities = ['text'], dr
 export function useProviders(providers) {
   const root = mkdtempSync(join(tmpdir(), 'prism-protocol-'));
   const prior = process.env.PRISMGATE_PLUGINS_DIR;
+  const priorFixtures = process.env.PRISMGATE_TEST_PROVIDERS;
+  process.env.PRISMGATE_TEST_PROVIDERS = JSON.stringify(Object.fromEntries(Object.keys(providers).map(id => [id, {
+    empty: id === 'flow', running: id === 'flow', offlineSwitch: id === 'vids',
+    model: id === 'flow' ? 'fixture'.repeat(30) : 'vid',
+  }])));
   after(() => {
+    if (priorFixtures === undefined) delete process.env.PRISMGATE_TEST_PROVIDERS;
+    else process.env.PRISMGATE_TEST_PROVIDERS = priorFixtures;
     if (prior === undefined) delete process.env.PRISMGATE_PLUGINS_DIR;
     else process.env.PRISMGATE_PLUGINS_DIR = prior;
     rmSync(root, { recursive: true, force: true, maxRetries: 5 });

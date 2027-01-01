@@ -89,6 +89,8 @@ for (const accountDriver of ['api-key', 'web+api-key', 'web']) {
       return;
     }
     assert.equal((await login()).status, 'success');
+    const [keyAccount] = await provider.accounts(ctx, 'accounts', { includeBenefits: true });
+    assert.equal(keyAccount.quotaSyncSupported, false);
     assert.equal(data.get('ext-accounts/demo')[0].apiKey, 'fake-key');
     const status = await provider.status(ctx);
     assert.equal(status.running, true);

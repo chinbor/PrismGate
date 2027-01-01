@@ -1,7 +1,7 @@
 {
   "name": "prismgate",
   "private": true,
-  "version": "3.0.0-beta.1",
+  "version": "3.0.0-beta.2",
   "description": "PrismGate — 插件驱动的纯 Node 本地多模态网关宿主与桌面应用",
   "type": "module",
   "engines": {
@@ -20,8 +20,11 @@
     "start": "npm run start --prefix desktop",
     "inventory": "node scripts/generate-inventory.mjs",
     "inventory:check": "node scripts/generate-inventory.mjs --check",
+    "release:check": "node scripts/check-release.mjs && npm run lint && npm run typecheck && npm run inventory:check && npm test",
+    "release:candidate": "pwsh -NoProfile -File scripts/release-candidate.ps1",
     "test": "npm run build && npm run test:unit && npm run test:integration && npm run test:e2e",
     "test:unit": "node --test tests/unit/*.test.mjs",
+    "verify:plugins": "npm run build && node --test --test-concurrency=1 tests/unit/zero-coupling-guard.test.mjs tests/unit/p1-contributes-and-event-bus.test.mjs tests/unit/entitlement-and-failover.test.mjs tests/unit/r1-429-remote-persist.test.mjs tests/unit/plugin-idle-keepalive.test.mjs tests/unit/plugin-permission-preview.test.mjs tests/unit/declarative-ui.test.mjs tests/integration/unknown-provider.test.mjs tests/integration/native-gateway.test.mjs tests/integration/process-isolation.test.mjs tests/integration/session-isolation.test.mjs",
     "test:integration": "node --test --test-concurrency=2 tests/integration/*.test.mjs",
     "test:e2e": "node --test tests/e2e/desktop.test.mjs",
     "package:win": "npm run build && node desktop/stage.mjs release/PrismGate",

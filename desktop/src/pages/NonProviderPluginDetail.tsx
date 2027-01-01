@@ -4,10 +4,11 @@ import { MarkdownView } from './MarkdownView.js';
 import { PluginLogsPanel } from './PluginLogsPanel.js';
 import type { RegisteredPanelItem } from './DeclarativePanelView.js';
 import {
-  PermissionValueTags,
+  DeclaredPermissionList,
+  FullLocalPermissionNotice,
   hasDeclaredPermissions,
   isUndeclaredCodePlugin,
-  normalizePermissionValues,
+  runsWithFullLocalPermissions,
 } from './PermissionTags.js';
 import { readThemeCss, themeDefaultPreset, themeHasCustomCss } from '../ThemeEffectsCanvas.js';
 
@@ -569,10 +570,11 @@ export function NonProviderPluginDetail({
             {(() => {
               const hasPerms = hasDeclaredPermissions(permissions);
               const undeclaredCode = isUndeclaredCodePlugin(pack, ext);
+              const fullLocal = runsWithFullLocalPermissions(pack, ext);
               const badgeTone =
                 security?.level === 'block'
                   ? 'danger'
-                  : security?.level === 'warn' || undeclaredCode
+                  : security?.level === 'warn' || fullLocal
                     ? 'warn'
                     : 'success';
               const badgeLabel =
@@ -582,44 +584,25 @@ export function NonProviderPluginDetail({
                     ? '体检有警告'
                     : undeclaredCode
                       ? '未声明权限 · 完整本机权限'
-                      : security
-                        ? '体检通过'
-                        : '沿用安装时安全校验';
+                      : fullLocal
+                        ? '完整本机权限'
+                        : security
+                          ? '体检通过'
+                          : '沿用安装时安全校验';
               return (
                 <>
-                  {undeclaredCode ? (
-                    <div className="rounded-control border border-warning/45 bg-warning/10 px-3 py-2 text-xs text-warning font-medium">
-                      未声明权限，将以完整本机权限运行
-                    </div>
-                  ) : (
-                    <div className="flex items-center flex-wrap gap-1.5 min-w-0">
-                      <small className="text-[11px] text-muted mr-1">声明权限</small>
-                      {normalizePermissionValues(permissions?.network).length > 0 && (
-                        <>
-                          <small className="text-[11px] text-muted">外网</small>
-                          <PermissionValueTags values={permissions.network} />
-                        </>
+                  <FullLocalPermissionNotice
+                    pack={pack}
+                    ext={ext}
+                    className="rounded-control border border-warning/45 bg-warning/10 px-3 py-2 text-xs space-y-1"
+                  />
+                  {(!fullLocal || hasPerms) && (
+                    <div className="min-w-0">
+                      {hasPerms ? (
+                        <DeclaredPermissionList permissions={permissions} />
+                      ) : (
+                        <span className="text-[12px] text-muted">未声明额外权限</span>
                       )}
-                      {normalizePermissionValues(permissions?.cli).length > 0 && (
-                        <>
-                          <small className="text-[11px] text-muted">CLI</small>
-                          <PermissionValueTags values={permissions.cli} />
-                        </>
-                      )}
-                      {typeof permissions?.browser === 'boolean' && (
-                        <Tag className="h-6 leading-none">浏览器：{permissions.browser ? '需要' : '不需要'}</Tag>
-                      )}
-                      {permissions?.filesystem && (
-                        <Tag className="h-6 leading-none">
-                          文件：
-                          {permissions.filesystem === 'none'
-                            ? '无'
-                            : permissions.filesystem === 'plugin-data'
-                              ? '插件数据目录'
-                              : '宿主目录'}
-                        </Tag>
-                      )}
-                      {!hasPerms && <span className="text-[12px] text-muted">未声明额外权限</span>}
                     </div>
                   )}
                   <div className="mt-3 pt-3 border-t border-edge/70 flex items-center flex-wrap gap-2">

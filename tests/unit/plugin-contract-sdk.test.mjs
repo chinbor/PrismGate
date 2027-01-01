@@ -47,6 +47,23 @@ test('未声明权限的代码插件扫描为 warn，且不会升为 block', () 
   assert.equal(report.findings[0].message, '未声明权限，将以完整本机权限运行');
 });
 
+test('未声明权限的中间件、动态面板和 node-stdio 不写成完整本机权限', () => {
+  const files = { 'index.mjs': 'export default () => ({ ok: true });' };
+  for (const manifest of [
+    { pluginKind: 'middleware', entry: 'index.mjs' },
+    { pluginKind: 'panel', entry: 'index.mjs' },
+    { adapter: 'node-stdio', entry: 'index.mjs' },
+  ]) {
+    const report = scanPluginSecurity(files, manifest);
+    assert.equal(report.level, 'warn', JSON.stringify(manifest));
+    assert.equal(report.findings[0].code, 'UNDECLARED_PERMISSIONS');
+    assert.equal(report.findings[0].message, '未声明权限。该插件仍在受限进程中运行，请核对来源后再安装。');
+    assert.doesNotMatch(report.findings[0].message, /完整本机权限/);
+  }
+  const provider = scanPluginSecurity(files, { pluginKind: 'provider', entry: 'index.mjs' });
+  assert.equal(provider.findings[0].message, '未声明权限，将以完整本机权限运行');
+});
+
 test('命令目标契约：pageKey 与 actionId 互斥，panelId 只能指向本插件面板', () => {
   validateCommandTargets({
     id: 'radar', pluginKind: 'panel', entry: 'index.mjs', panel: { label: '雷达' },

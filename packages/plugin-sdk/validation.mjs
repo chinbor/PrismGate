@@ -742,11 +742,15 @@ export function scanPluginSecurity(files, manifest = {}) {
   const hasCode = entries.some(([file, rawContent]) => typeof rawContent === 'string' && /\.(?:mjs|js|cjs)$/i.test(file));
   const declaredPermissions = manifest && typeof manifest === 'object' ? manifest.permissions : undefined;
   if (hasCode && (declaredPermissions === undefined || declaredPermissions === null)) {
+    const restricted = manifest?.pluginKind === 'middleware' || manifest?.pluginKind === 'panel' ||
+      manifest?.adapter === 'node-stdio';
     findings.push({
       severity: 'medium',
       code: 'UNDECLARED_PERMISSIONS',
       file: 'prism-plugin.json',
-      message: '未声明权限，将以完整本机权限运行',
+      message: restricted
+        ? '未声明权限。该插件仍在受限进程中运行，请核对来源后再安装。'
+        : '未声明权限，将以完整本机权限运行',
     });
   }
   for (const [file, rawContent] of entries) {
