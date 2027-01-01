@@ -620,3 +620,146 @@ test('插件详情返回和面包屑均恢复官方、社区各自的搜索、�
     }
   }
 });
+
+test('配置下拉框、命令面板强制刷新额度与插件命令提示、动态面板交错响应隔离', async t => {
+  const { app, page } = await launchDesktop(t);
+  const catalog = await page.evaluate(async () => (await window.gate.call('catalog')).data);
+  await app.evaluate(({ ipcMain }, catalog) => {
+    const state = {
+      savedConfigs: [],
+      accountCalls: [],
+      panelActionCalls: [],
+      panelAResolve: null,
+    };
+    globalThis.__pgBetaE2e = state;
+    const demoProvider = catalog.products.find((p) => p.id === 'studio');
+    if (demoProvider) {
+      demoProvider.configSchema = [
+        {
+          key: 'mode',
+          label: '生成模式',
+          type: 'select',
+          default: 'fast',
+          options: [
+            { value: 'fast', label: '极速模式' },
+            { value: 'quality', label: '高质量模式' },
+          ],
+        },
+        { key: 'accent', label: '强调色', type: 'color', default: '#f05110' },
+        { key: 'retries', label: '重试次数', type: 'number', default: 3, min: 0, max: 10 },
+      ];
+      demoProvider.contributes = {
+        commands: [
+          { id: 'cmd-ok', title: '触发成功动作', actionId: 'ok-action' },
+          { id: 'cmd-fail', title: '触发失败动作', actionId: 'fail-action' },
+        ],
+      };
+    }
+    catalog.registeredPanels = [
+      { id: 'panel-a', pluginId: 'plugin-a', name: '面板甲', label: '面板甲', group: 'workspace', dynamic: true, refreshable: true },
+      { id: 'panel-b', pluginId: 'plugin-b', name: '面板乙', label: '面板乙', group: 'workspace', dynamic: true, refreshable: true },
+    ];
+    catalog.missingDependencies = ['插件「demo」缺少依赖「base-helper」，请安装或启用对应插件'];
+    ipcMain.removeHandler('gate');
+    ipcMain.handle('gate', async (_, action, args = {}) => {
+      if (action === 'catalog') return { data: catalog };
+      if (action === 'status') return { data: [] };
+      if (action === 'tasks' || action === 'usage' || action === 'options' || action === 'keys') return { data: [] };
+      if (action === 'pluginConfig') {
+        return {
+          data: {
+            id: args.id,
+            configSchema: demoProvider.configSchema,
+            defaults: { mode: 'fast', accent: '#f05110', retries: 3 },
+            config: { mode: 'fast', accent: '#f05110', retries: 3 },
+          },
+        };
+      }
+      if (action === 'savePluginConfig') {
+        state.savedConfigs.push(args.config);
+        return { data: { id: args.id, config: args.config } };
+      }
+      if (action === 'accounts') {
+        state.accountCalls.push(args);
+        return { data: [{ id: 'a1', label: '测试号', enabled: true, status: 'ok', accountInfo: { credits: 42 } }] };
+      }
+      if (action === 'panelAction') {
+        state.panelActionCalls.push(args);
+        if (args.actionId === 'fail-action') return { error: '动态面板未启用或不存在' };
+        return { data: { message: '已成功执行面板巡检' } };
+      }
+      if (action === 'panelQuery') {
+        if (args.pluginId === 'plugin-a') {
+          return await new Promise((resolve) => {
+            state.panelAResolve = () =>
+              resolve({ data: { blocks: [{ type: 'notice', text: '迟到的面板甲内容' }] } });
+          });
+        }
+        if (args.pluginId === 'plugin-b') {
+          return { data: { blocks: [{ type: 'notice', text: '正确的面板乙内容' }] } };
+        }
+      }
+      return { data: [] };
+    });
+  }, catalog);
+  await page.reload();
+  await page.getByText('缺少依赖「base-helper」').waitFor();
+
+  // 1. 验证 PluginConfigPanel 下拉框选择并保存字符串值而非对象
+  await page.getByText('Demo Studio', { exact: true }).first().click();
+  await page.getByRole('button', { name: '独立配置', exact: true }).click();
+  await page.getByRole('combobox', { name: '生成模式' }).click();
+  await page.getByRole('option', { name: '高质量模式' }).click();
+  await page.getByRole('button', { name: '保存配置' }).click();
+  await page.getByText('配置已保存并生效', { exact: true }).waitFor();
+  const savedConfigs = await app.evaluate(() => globalThis.__pgBetaE2e.savedConfigs);
+  assert.equal(savedConfigs.length, 1);
+  assert.equal(savedConfigs[0].mode, 'quality');
+  assert.equal(typeof savedConfigs[0].mode, 'string');
+
+  // 2. 命令面板：搜索并跳转「用量统计」
+  await page.keyboard.press('Control+k');
+  const palette = page.getByPlaceholder('搜索命令、页面或插件动作');
+  await palette.waitFor();
+  await palette.fill('用量统计');
+  await page.keyboard.press('Enter');
+  await palette.waitFor({ state: 'hidden' });
+  assert.equal(await page.locator('h1').innerText(), '用量统计');
+
+  // 3. 命令面板：执行「刷新全部账号额度」必须携带 refreshInfo: true 绕过缓存
+  await page.keyboard.press('Control+k');
+  await palette.waitFor();
+  await palette.fill('刷新全部账号额度');
+  await page.keyboard.press('Enter');
+  await palette.waitFor({ state: 'hidden' });
+  await page.waitForFunction(() => document.querySelector('h1')?.textContent === '概览');
+  await page.waitForTimeout(300);
+  const forcedCalls = await app.evaluate(() =>
+    globalThis.__pgBetaE2e.accountCalls.filter((c) => c.refreshInfo === true),
+  );
+  assert.ok(forcedCalls.length > 0, '刷新全部账号额度必须传 refreshInfo: true');
+
+  // 4. 命令面板：插件命令成功展示返回消息、失败展示失败原因不吞错
+  await page.keyboard.press('Control+k');
+  await palette.waitFor();
+  await palette.fill('触发成功动作');
+  await page.keyboard.press('Enter');
+  await page.getByText('已成功执行面板巡检').waitFor();
+
+  await page.keyboard.press('Control+k');
+  await palette.waitFor();
+  await palette.fill('触发失败动作');
+  await page.keyboard.press('Enter');
+  await page.getByText(/执行「触发失败动作」失败：动态面板未启用或不存在/).waitFor();
+
+  // 5. 动态面板切换竞态：先开甲（挂起）再切乙（先返回），释放甲迟到响应不得覆盖乙，且有来源标识
+  await page.locator('aside .menu').filter({ hasText: '面板甲' }).click();
+  await page.waitForTimeout(100);
+  await page.locator('aside .menu').filter({ hasText: '面板乙' }).click();
+  await page.getByText('正确的面板乙内容').waitFor();
+  await page.getByText('由 面板乙 提供').waitFor();
+  await app.evaluate(() => globalThis.__pgBetaE2e.panelAResolve?.());
+  await page.waitForTimeout(200);
+  assert.equal(await page.getByText('正确的面板乙内容').count(), 1);
+  assert.equal(await page.getByText('迟到的面板甲内容').count(), 0);
+});

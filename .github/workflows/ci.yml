@@ -32,6 +32,23 @@ jobs:
       - run: npm run package:win
       - run: node tests/e2e/portable.test.mjs release/PrismGate
 
+  source-package:
+    name: Source Package Export & Build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+      - name: Export source tree
+        run: node scripts/stage-source.mjs /tmp/prismgate-source
+      - name: Install dependencies in exported source tree
+        run: npm ci --prefix /tmp/prismgate-source/desktop --ignore-scripts
+      - name: Typecheck and build exported source tree
+        run: |
+          npm run typecheck --prefix /tmp/prismgate-source
+          npm run build --prefix /tmp/prismgate-source
+
   node-cross-platform:
     runs-on: ${{ matrix.os }}
     continue-on-error: true

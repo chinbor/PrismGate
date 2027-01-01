@@ -7,14 +7,5 @@
   "pageKey": "playground",
   "defaultEnabled": true,
   "disableImpact": "隐藏多模态演练场页面",
-  "configSchema": [
-    {
-      "key": "defaultTimeoutSec",
-      "label": "默认超时（秒）",
-      "type": "number",
-      "min": 15,
-      "max": 600,
-      "default": 120
-    }
-  ]
+  "configSchema": []
 }

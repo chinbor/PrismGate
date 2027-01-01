@@ -1,6 +1,12 @@
 import React, { useEffect, useState } from 'react';
 import { Badge, Button, Panel, Tag } from '../components.js';
 import { MarkdownView } from './MarkdownView.js';
+import {
+  PermissionValueTags,
+  hasDeclaredPermissions,
+  isUndeclaredCodePlugin,
+  normalizePermissionValues,
+} from './PermissionTags.js';
 
 const driverLabel = (driver?: string) => {
   switch (driver) {
@@ -374,14 +380,20 @@ export function PluginAboutView({
               {digestOpen ? '收起清单校验 ▲' : '查看清单校验 ▼'}
             </button>
           </div>
-          {pack.permissions && (
-            <div className="col-span-2 sm:col-span-4 pt-2.5 border-t border-edge/70 flex items-center flex-wrap gap-1.5">
+          {hasDeclaredPermissions(pack.permissions) ? (
+            <div className="col-span-2 sm:col-span-4 pt-2.5 border-t border-edge/70 flex items-center flex-wrap gap-1.5 min-w-0">
               <small className="text-[11px] text-muted mr-1">声明权限</small>
-              {pack.permissions.network?.length > 0 && (
-                <Tag className="h-6 leading-none">外网：{pack.permissions.network.join(', ')}</Tag>
+              {normalizePermissionValues(pack.permissions.network).length > 0 && (
+                <>
+                  <small className="text-[11px] text-muted">外网</small>
+                  <PermissionValueTags values={pack.permissions.network} />
+                </>
               )}
-              {pack.permissions.cli?.length > 0 && (
-                <Tag className="h-6 leading-none">CLI：{pack.permissions.cli.join(', ')}</Tag>
+              {normalizePermissionValues(pack.permissions.cli).length > 0 && (
+                <>
+                  <small className="text-[11px] text-muted">CLI</small>
+                  <PermissionValueTags values={pack.permissions.cli} />
+                </>
               )}
               {typeof pack.permissions.browser === 'boolean' && (
                 <Tag className="h-6 leading-none">浏览器：{pack.permissions.browser ? '需要' : '不需要'}</Tag>
@@ -397,7 +409,13 @@ export function PluginAboutView({
                 </Tag>
               )}
             </div>
-          )}
+          ) : isUndeclaredCodePlugin(pack, ext) ? (
+            <div className="col-span-2 sm:col-span-4 pt-2.5 border-t border-edge/70">
+              <div className="rounded-control border border-warning/45 bg-warning/10 px-3 py-2 text-xs text-warning font-medium">
+                未声明权限，将以完整本机权限运行
+              </div>
+            </div>
+          ) : null}
           {digestOpen && (
             <div className="col-span-2 sm:col-span-4 pt-2 border-t border-edge/70 space-y-2">
               {pack.runtime?.baseUrl && (

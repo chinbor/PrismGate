@@ -73,6 +73,7 @@ export type PluginsPageProps = {
   usageByProduct?: Record<string, number>;
   corePlugins?: CorePluginItem[];
   workspaceProfiles?: WorkspaceProfile[];
+  missingDependencies?: string[];
   tr: (value: string) => string;
   renderLogo: (product?: any, boxed?: boolean) => React.ReactNode;
   onOpenPlugin: (id: string) => void;
@@ -324,6 +325,7 @@ export function PluginsPage({
   usageByProduct,
   corePlugins,
   workspaceProfiles,
+  missingDependencies,
   tr,
   renderLogo,
   onOpenPlugin,
@@ -468,6 +470,9 @@ export function PluginsPage({
 
   const renderInstalledTab = () => {
     const hasAnyMatch = visibleOfficial.length > 0 || visibleExtensions.length > 0;
+    const missingDeps = Array.isArray(missingDependencies)
+      ? missingDependencies.map((item) => String(item || '').trim()).filter(Boolean)
+      : [];
 
     return (
       <>
@@ -507,6 +512,27 @@ export function PluginsPage({
             <option value="stop">全部停止</option>
           </Select>
         </Toolbar>
+
+        {missingDeps.length > 0 && (
+          <div
+            role="status"
+            className="mx-[var(--spacing-gutter)] mb-4 rounded-[var(--prism-radius-panel)] border border-warning/40 bg-warning/[0.08] px-3.5 py-2.5 text-xs space-y-1.5"
+          >
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <span className="font-semibold text-warning">
+                插件依赖提示（缺失 {missingDeps.length} 项，不影响其他插件正常使用）
+              </span>
+              <Button size="sm" variant="ghost" onClick={() => onTabChange(1)}>
+                浏览插件市场 →
+              </Button>
+            </div>
+            <ul className="m-0 pl-4 list-disc space-y-1 text-ink/90 leading-relaxed">
+              {missingDeps.map((item, idx) => (
+                <li key={`${item}-${idx}`}>{item}</li>
+              ))}
+            </ul>
+          </div>
+        )}
 
         {visibleOfficial.length > 0 && (
           <section className="mt-1">

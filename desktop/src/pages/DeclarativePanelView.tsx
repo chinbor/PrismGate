@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Button, Checkbox, EmptyState, Input, Notice, Panel, Select, StatCard, Tag, Textarea } from '../components.js';
+import { Button, Checkbox, EmptyState, Input, Notice, Panel, Select, StatCard, Textarea } from '../components.js';
 import { MarkdownView } from './MarkdownView.js';
 
 export type PanelStatsItem = {
@@ -209,6 +209,29 @@ function actionLabelOf(item: PanelActionItem, index: number): string {
   return String(item.label || item.title || item.actionId || item.id || `操作 ${index + 1}`);
 }
 
+export function normalizePanelFormValues(
+  fields: PanelFormField[],
+  values: Record<string, any>,
+): Record<string, any> {
+  const payload: Record<string, any> = {};
+  fields.forEach((field, index) => {
+    const name = fieldName(field, index);
+    const raw = values[name];
+    if (field.type === 'checkbox') {
+      payload[name] = Boolean(raw);
+      return;
+    }
+    if (field.type === 'number') {
+      if (raw === '' || raw === null || raw === undefined) return;
+      const num = typeof raw === 'number' ? raw : Number(String(raw).trim());
+      if (Number.isFinite(num)) payload[name] = num;
+      return;
+    }
+    payload[name] = raw === undefined || raw === null ? '' : String(raw);
+  });
+  return payload;
+}
+
 function PanelFormView({
   block,
   busy,
@@ -241,7 +264,7 @@ function PanelFormView({
     if (!onAction || submitting || busy) return;
     setSubmitting(true);
     try {
-      await onAction(submitId, { ...values });
+      await onAction(submitId, normalizePanelFormValues(fields, values));
     } finally {
       setSubmitting(false);
     }
@@ -300,7 +323,13 @@ function PanelFormView({
               value={current ?? ''}
               placeholder={field.placeholder}
               disabled={busy || submitting}
-              onChange={(event) => setValues((prev) => ({ ...prev, [name]: event.target.value }))}
+              onChange={(event) => {
+                const raw = event.target.value;
+                setValues((prev) => ({
+                  ...prev,
+                  [name]: field.type === 'number' ? (raw === '' ? '' : Number(raw)) : raw,
+                }));
+              }}
             />
           );
         })}
@@ -332,6 +361,8 @@ export function DeclarativePanelView({
   const schema = panel?.schema ?? {};
   const blocks = Array.isArray(schema.blocks) ? schema.blocks : [];
   const subtitle = schema.subtitle || schema.description;
+  const providerName = String(panel?.name || panel?.label || panel?.pluginId || '').trim();
+  const secondaryText = subtitle || (panel?.name && panel.name !== panel.label ? panel.name : '');
   const [actionBusy, setActionBusy] = useState('');
 
   const runAction = async (actionId: string, payload?: Record<string, any>) => {
@@ -346,25 +377,23 @@ export function DeclarativePanelView({
 
   return (
     <div className="pad min-w-0 flex flex-col gap-4 lg:gap-5">
-      <div className="flex items-center flex-wrap gap-2 text-xs text-muted">
-        <Tag accent className="h-5 px-1.5 text-[10.5px] leading-none shrink-0">
-          {panel.group === 'workspace' ? '工作区' : panel.group === 'manage' ? '管理' : '扩展面板'}
-        </Tag>
-        <span className="font-mono text-[11px] text-soft">{panel.pluginId}</span>
-        {(subtitle || (panel.name && panel.name !== panel.label)) && (
-          <>
-            <span aria-hidden="true" className="opacity-50">
-              ·
-            </span>
-            <span className="text-soft">{subtitle || panel.name}</span>
-          </>
-        )}
-        {dynamic && onRefresh && (
-          <Button size="sm" variant="ghost" className="ml-auto" loading={loading} onClick={onRefresh}>
-            刷新
-          </Button>
-        )}
-      </div>
+      {(providerName || secondaryText || (dynamic && onRefresh)) && (
+        <div className="flex items-center justify-between flex-wrap gap-2.5 min-w-0">
+          <div className="flex items-center flex-wrap gap-2 min-w-0">
+            {providerName && (
+              <span className="inline-flex items-center rounded-full border border-edge bg-raised/70 px-2 py-0.5 text-[11px] text-muted shrink-0">
+                由 {providerName} 提供
+              </span>
+            )}
+            {secondaryText && <p className="m-0 text-xs text-soft min-w-0">{secondaryText}</p>}
+          </div>
+          {dynamic && onRefresh && (
+            <Button size="sm" variant="ghost" className="shrink-0" loading={loading} onClick={onRefresh}>
+              刷新
+            </Button>
+          )}
+        </div>
+      )}
 
       {loading && blocks.length === 0 ? (
         <EmptyState loading title="正在加载面板…" description="正在读取最新的声明式面板内容。" />

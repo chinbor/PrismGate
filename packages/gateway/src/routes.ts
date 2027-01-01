@@ -8,6 +8,7 @@ import { requestDigest, type executor } from './executor.js';
 import { type HealthTracker, parseRetryAfterMs } from './health.js';
 import { AccountScheduler, verificationRequired } from './account-scheduler.js';
 import { evaluateEntitlement, formatUnavailableReason, rankAccounts, tierName, type AccountOption, type CatalogModel } from './entitlements.js';
+import { resolveMcpPolicy } from './core-plugins.js';
 
 // 网关子密钥与桌面短时预览分别鉴权，仅共享已授权文件的响应实现。
 export async function sendAsset(req: FastifyRequest, reply: FastifyReply, file: string, mime: string) {
@@ -460,7 +461,11 @@ export function router(run: Run, read: (id: string) => any, save: (id: string, v
         return reply.code(401).send({ error: '需要本机子密钥' });
       const byKey = req.routeOptions.url?.startsWith('/v1/idempotency/');
       const expected = req.headers['x-prism-scope'];
-      const readOnly = byKey || (req.method === 'GET' && req.routeOptions.url === taskContract.quoteDiagnostics.path);
+      const readOnly =
+        byKey ||
+        (req.method === 'GET' &&
+          (req.routeOptions.url === taskContract.quoteDiagnostics.path ||
+            req.routeOptions.url === '/api/v1-gateway/mcp-policy'));
       const identity = await run('verify', { token: auth.slice(7), readOnly });
       if (!identity) return reply.code(401).send({ error: '授权无效' });
       if (byKey && !expected) return reject(reply, 428, 'SCOPE_REQUIRED');
@@ -513,6 +518,15 @@ export function router(run: Run, read: (id: string) => any, save: (id: string, v
         models: (await models()).map(publicModel),
         policies: ['manual', 'priority', 'session'],
       };
+    });
+    app.get('/api/v1-gateway/mcp-policy', async (_req: any, reply) => {
+      reply.header('Cache-Control', 'private, no-store');
+      const coreMap = typeof read === 'function' ? read('core-plugins') : null;
+      const mcpConfig = typeof read === 'function' ? read('core-plugin-config/core.mcp') : null;
+      return resolveMcpPolicy(
+        coreMap && typeof coreMap === 'object' && !Array.isArray(coreMap) ? coreMap : null,
+        mcpConfig,
+      );
     });
     app.get('/api/v1-gateway/analytics', async (req: any, reply) => {
       const days = Number(req.query.days ?? 30);

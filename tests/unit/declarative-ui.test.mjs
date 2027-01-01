@@ -15,7 +15,15 @@ const bundle = await require('esbuild').build({
       export { AccountBenefits, PluginAccountsTab } from './pages/PluginAccountsTab.tsx';
       export { PluginModelsTab } from './pages/PluginModelsTab.tsx';
       export { PluginAboutView } from './pages/PluginAboutView.tsx';
+      export { NonProviderPluginDetail } from './pages/NonProviderPluginDetail.tsx';
+      export { DeclarativePanelView, normalizePanelFormValues } from './pages/DeclarativePanelView.tsx';
+      export { PermissionValueTags, normalizePermissionValues, isUndeclaredCodePlugin } from './pages/PermissionTags.tsx';
+      export { PluginConfigPanel, buildPluginConfigPayload } from './pages/PluginConfigPanel.tsx';
+      export { PluginsPage } from './pages/PluginsPage.tsx';
+      export { RoutesPage } from './pages/RoutesPage.tsx';
       export { AccountModals } from './modals/AccountModals.tsx';
+      export { ConfirmInstallModal } from './modals/InstallPluginModal.tsx';
+      export { McpPage } from '../../plugins/core-mcp/McpPage.tsx';
     `,
   },
   write: false, platform: 'node', format: 'cjs', bundle: true, packages: 'external', jsx: 'automatic',
@@ -41,6 +49,11 @@ test('概览按总量加权计算百分比，合计同名指标且不重复计�
   assert.match(overview([row(11, 72.25)]), />72\.25%</);
   const legacy = [60, 55].map(remaining => ({ quotas: [{ label: '剩余百分比', remaining, total: 100 }] }));
   assert.match(overview(legacy), />57\.5%</);
+  assert.match(html, /正在加载最近任务|暂无近期任务记录/);
+  const hiddenTasks = render('OverviewPage', {
+    jobs: [], expandedQuotas: {}, endpointUrl: 'local', showRecentTasks: false, accountQuotas: [],
+  });
+  assert.doesNotMatch(hiddenTasks, /正在加载最近任务|暂无近期任务记录/);
 });
 
 test('非网页登录账号也展示插件返回的余额', () => {
@@ -110,4 +123,336 @@ test('登录提示按 accountPrompt 声明，说明页只按 kind 过滤授权�
   assert.match(html, /自定义账号驱动/);
   assert.match(html, /登录流程介绍/);
   assert.doesNotMatch(html, /前往下一步/);
+});
+
+test('插件说明页与 PermissionValueTags：拆分为可截断标签、防御非数组输入并去重', () => {
+  const hosts = [
+    'aistudio.google.com',
+    '*.googleapis.com',
+    'accounts.google.com',
+    'one.google.com',
+    'alkalimakersuite-pa.clients6.google.com',
+    'waa-pa.clients6.google.com',
+    'www.google.com',
+  ];
+  const html = render('PluginAboutView', {
+    target: { id: 'aistudio', name: 'AI Studio' },
+    pack: { id: 'aistudio', name: 'AI Studio', permissions: { network: hosts, browser: true, filesystem: 'plugin-data' } },
+    tr: (x) => x,
+    rows: [],
+    onAction: {},
+  });
+  assert.match(html, /声明权限/);
+  assert.match(html, />外网</);
+  for (const host of hosts) assert.match(html, new RegExp(host.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
+  assert.doesNotMatch(html, /外网：aistudio\.google\.com, \*\.googleapis\.com/);
+
+  // 防御非数组输入与重复值
+  for (const invalid of [null, undefined, 'api.example.com', 123, { host: 'a' }]) {
+    assert.equal(render('PermissionValueTags', { values: invalid }), '');
+  }
+  assert.deepEqual(
+    mod.exports.normalizePermissionValues(['dup.example.com', 'dup.example.com', '', '  ', null, 'b.example.com']),
+    ['dup.example.com', 'b.example.com'],
+  );
+  const dedupedHtml = render('PermissionValueTags', {
+    values: ['dup.example.com', 'dup.example.com', 'very-long-subdomain-host.example.invalid'],
+  });
+  assert.equal((dedupedHtml.match(/dup\.example\.com/g) || []).length, 2); // title + text，只渲染 1 个标签
+  assert.match(dedupedHtml, /min-w-0 shrink overflow-hidden/);
+  assert.match(dedupedHtml, /min-w-0 max-w-full truncate/);
+
+  // wrap 模式用于安装弹窗完整显示权限值
+  const wrapHtml = render('PermissionValueTags', {
+    values: ['ultra-long-host-for-install-verification.example.invalid'],
+    wrap: true,
+  });
+  assert.match(wrapHtml, /whitespace-normal/);
+  assert.match(wrapHtml, /break-all/);
+  assert.doesNotMatch(wrapHtml, /\btruncate\b/);
+});
+
+test('声明式面板展示轻量来源标识且不再重复渲染工作区分组与插件 ID 面包屑', () => {
+  const html = render('DeclarativePanelView', {
+    panel: {
+      id: 'quota-radar.main',
+      pluginId: 'quota-radar',
+      name: '配额雷达',
+      label: '配额雷达',
+      group: 'workspace',
+      schema: {
+        subtitle: '工作台实时统计，数据仅保存在本插件私有存储。',
+        blocks: [{ type: 'notice', text: '还没有巡检记录。' }],
+      },
+    },
+    dynamic: true,
+    onRefresh() {},
+  });
+  assert.match(html, /由 配额雷达 提供/);
+  assert.match(html, /工作台实时统计，数据仅保存在本插件私有存储。/);
+  assert.match(html, />刷新</);
+  assert.doesNotMatch(html, /quota-radar/);
+  assert.doesNotMatch(html, />工作区</);
+
+  // 即使无副标题与刷新按钮，带表单的第三方面板仍保留来源标识防仿冒
+  const formOnlyHtml = render('DeclarativePanelView', {
+    panel: {
+      id: 'third-party-form',
+      pluginId: 'third-party-form',
+      name: '第三方表单插件',
+      label: '设置',
+      schema: {
+        blocks: [{ type: 'form', fields: [{ name: 'limit', label: '上限', type: 'number', defaultValue: 5 }] }],
+      },
+    },
+  });
+  assert.match(formOnlyHtml, /由 第三方表单插件 提供/);
+});
+
+test('代码插件未声明 permissions 时在安装弹窗与详情页展示警示且不显示绿色安全通过标识', () => {
+  const undeclaredItem = {
+    id: 'raw-code',
+    name: '未声明权限插件',
+    packageName: 'prismgate-raw-code',
+    version: '1.0.0',
+    kind: 'git',
+    source: 'https://github.com/example/raw-code',
+    codePlugin: true,
+    fileList: ['index.mjs', 'prism-plugin.json'],
+    securityReport: { level: 'pass', findings: [] },
+    capabilities: ['text'],
+  };
+  assert.equal(mod.exports.isUndeclaredCodePlugin(undeclaredItem), true);
+
+  const modalHtml = render('ConfirmInstallModal', {
+    info: { ticket: 't-1', item: undeclaredItem },
+    loading: false,
+    tr: (x) => x,
+    logo: () => null,
+    copyText() {},
+    close() {},
+    mutate() {},
+    preview() {},
+  });
+  assert.match(modalHtml, /未声明权限，将以完整本机权限运行/);
+  assert.doesNotMatch(modalHtml, /安全扫描通过/);
+
+  // 声明权限时安装弹窗完整展示权限值并正常显示安全扫描通过
+  const declaredItem = {
+    ...undeclaredItem,
+    permissions: {
+      network: ['very-long-api-endpoint.example.invalid'],
+      cli: ['ffmpeg'],
+      browser: false,
+      filesystem: 'plugin-data',
+    },
+  };
+  assert.equal(mod.exports.isUndeclaredCodePlugin(declaredItem), false);
+  const declaredModalHtml = render('ConfirmInstallModal', {
+    info: { ticket: 't-2', item: declaredItem },
+    loading: false,
+    tr: (x) => x,
+    logo: () => null,
+    copyText() {},
+    close() {},
+    mutate() {},
+    preview() {},
+  });
+  assert.match(declaredModalHtml, /安全扫描通过/);
+  assert.match(declaredModalHtml, /very-long-api-endpoint\.example\.invalid/);
+  assert.match(declaredModalHtml, /break-all/);
+  assert.match(declaredModalHtml, /复制完整清单/);
+  assert.doesNotMatch(declaredModalHtml, /未声明权限，将以完整本机权限运行/);
+
+  // Provider 详情页
+  const aboutHtml = render('PluginAboutView', {
+    target: undeclaredItem,
+    pack: undeclaredItem,
+    tr: (x) => x,
+    rows: [],
+    onAction: {},
+  });
+  assert.match(aboutHtml, /未声明权限，将以完整本机权限运行/);
+
+  // NonProvider 详情页
+  const nonProviderHtml = render('NonProviderPluginDetail', {
+    tab: 0,
+    setTab() {},
+    ext: { enabled: true, current: { ...undeclaredItem, pluginKind: 'middleware' } },
+    pack: { ...undeclaredItem, pluginKind: 'middleware', middleware: { hooks: ['pre-route'] } },
+    logo: null,
+    loading: false,
+    registeredPanels: [],
+    activeThemeId: '',
+    onToggle() {},
+    onOpenVersions() {},
+    onRollback() {},
+    onUninstall() {},
+    onApplyTheme() {},
+    onOpenPanel() {},
+    onLoadConfig: async () => null,
+    onSaveConfig: async () => null,
+    onCatalogRefresh: async () => null,
+    onToast() {},
+    onCopy() {},
+    onOpenUrl() {},
+  });
+  assert.match(nonProviderHtml, /未声明权限，将以完整本机权限运行/);
+  assert.doesNotMatch(nonProviderHtml, /status success/);
+});
+
+test('PluginConfigPanel 支持 select/color/清空 number，DeclarativePanelView 表单 number 提交数字', () => {
+  const schema = [
+    {
+      key: 'mode',
+      label: '运行模式',
+      type: 'select',
+      default: 'fast',
+      options: [{ value: 'fast', label: '极速' }, { value: 'quality', label: '高质量' }],
+    },
+    { key: 'accent', label: '主题色', type: 'color', default: '#f05110' },
+    { key: 'retries', label: '重试次数', type: 'number', default: 3, min: 0, max: 10 },
+    { key: 'optionalLimit', label: '可选上限', type: 'number', min: 1, max: 100 },
+  ];
+  const html = render('PluginConfigPanel', {
+    pluginId: 'demo',
+    initialSchema: schema,
+    onLoadConfig: async () => ({ configSchema: schema, defaults: { mode: 'fast', accent: '#f05110', retries: 3 }, config: {} }),
+    onSaveConfig: async () => ({}),
+  });
+  assert.match(html, /type="color"/);
+  assert.match(html, /运行模式/);
+  assert.match(html, /极速/);
+
+  // 正常提交 + 清空 number（有 default 回落默认，无 default 省略）
+  const payload = mod.exports.buildPluginConfigPayload(schema, {
+    mode: 'quality',
+    accent: '#22aa88',
+    retries: '',
+    optionalLimit: '',
+  });
+  assert.deepEqual(payload, {
+    mode: 'quality',
+    accent: '#22aa88',
+    retries: 3,
+  });
+  assert.equal('optionalLimit' in payload, false);
+
+  assert.throws(
+    () => mod.exports.buildPluginConfigPayload(schema, { mode: 'fast', retries: 99 }),
+    /不能大于 10/,
+  );
+
+  // DeclarativePanelView 表单 number 字段转为数字
+  const formFields = [
+    { name: 'title', type: 'text' },
+    { name: 'count', type: 'number' },
+    { name: 'emptyNum', type: 'number' },
+    { name: 'enabled', type: 'checkbox' },
+  ];
+  const submitted = mod.exports.normalizePanelFormValues(formFields, {
+    title: '任务',
+    count: '42',
+    emptyNum: '',
+    enabled: 1,
+  });
+  assert.deepEqual(submitted, { title: '任务', count: 42, enabled: true });
+  assert.equal(typeof submitted.count, 'number');
+  assert.equal('emptyNum' in submitted, false);
+});
+
+test('PluginsPage 展示 missingDependencies 非阻断提示，RoutesPage 含 auto/transcribe-best', () => {
+  const pluginsHtml = render('PluginsPage', {
+    viewState: { discoverCap: '', setDiscoverCap() {}, discoverSort: 'default', setDiscoverSort() {} },
+    tab: 0,
+    onTabChange() {},
+    query: '',
+    onQueryChange() {},
+    filterAttention: false,
+    onToggleFilterAttention() {},
+    capFilter: '',
+    onCapFilterChange() {},
+    products: [{ id: 'demo', name: '演示插件', capabilities: ['text'] }],
+    installed: [],
+    topic: [],
+    services: [],
+    online: true,
+    loading: false,
+    busyKey: '',
+    missingDependencies: ['插件「demo」缺少依赖「base-helper」，请安装或启用对应插件'],
+    tr: (x) => x,
+    renderLogo: () => null,
+    onOpenPlugin() {},
+    onPowerAll() {},
+    onPreview() {},
+    onDiscover() {},
+  });
+  assert.match(pluginsHtml, /插件依赖提示/);
+  assert.match(pluginsHtml, /缺少依赖「base-helper」/);
+  assert.match(pluginsHtml, /演示插件/);
+
+  const routesHtml = render('RoutesPage', {
+    viewState: {
+      group: '', setGroup() {}, strategy: 'priority', setStrategy() {},
+      targets: [], setTargets() {}, sessionId: '', setSessionId() {},
+    },
+    groups: [],
+    options: [],
+    model: '',
+    onModelChange() {},
+    loading: false,
+    busyKey: '',
+    tr: (x) => x,
+    work() {},
+    confirm() {},
+    reload: async () => null,
+    showToast() {},
+  });
+  assert.match(routesHtml, /auto\/transcribe-best/);
+});
+
+test('McpPage 使用真实端口与 PRISMGATE_* 环境变量，端口未就绪时禁用复制配置', () => {
+  const readyHtml = render('McpPage', {
+    clientTab: 'claude',
+    setClientTab() {},
+    apiPort: 19001,
+    mcpInfo: {
+      enabled: true,
+      baseUrl: 'http://127.0.0.1:19001',
+      entryPath: '/app/mcp.mjs',
+      nodePath: 'node',
+      config: { exposeImage: true, exposeVideo: false, exposeAudio: true },
+      tools: [
+        { name: 'generate_image', description: '生图' },
+        { name: 'generate_video', description: '生视频' },
+      ],
+    },
+    loading: false,
+    onRefresh() {},
+    onCopy() {},
+  });
+  assert.match(readyHtml, /http:\/\/127\.0\.0\.1:19001/);
+  assert.match(readyHtml, /PRISMGATE_API_BASE/);
+  assert.match(readyHtml, /PRISMGATE_API_KEY_FILE/);
+  assert.doesNotMatch(readyHtml, /8787|GM_BASE_URL|GM_API_KEY_FILE/);
+  assert.match(readyHtml, /1 \/ 2 工具可用/);
+
+  const notReadyHtml = render('McpPage', {
+    clientTab: 'claude',
+    setClientTab() {},
+    apiPort: 0,
+    mcpInfo: {
+      enabled: true,
+      baseUrl: 'http://127.0.0.1:18998',
+      entryPath: '/app/mcp.mjs',
+      nodePath: 'node',
+      tools: [],
+    },
+    loading: false,
+    onRefresh() {},
+    onCopy() {},
+  });
+  assert.match(notReadyHtml, /端口未就绪/);
+  assert.doesNotMatch(notReadyHtml, /18998/);
+  assert.match(notReadyHtml, /disabled=""[^>]*>复制配置 JSON/);
 });

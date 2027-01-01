@@ -217,27 +217,27 @@ export const DEFAULT_CORE_PLUGINS: CorePluginItem[] = [
 export const DEFAULT_WORKSPACE_PROFILES: WorkspaceProfile[] = [
   {
     id: 'full',
-    name: '全能创作工作台',
-    description: '开启全部工作区页面、演练场与系统能力，适合日常完整使用',
+    name: '全能工作台',
+    description: '开启全部内置插件。',
     enabledIds: DEFAULT_CORE_PLUGINS.map((item) => item.id),
   },
   {
-    id: 'gateway',
-    name: '极简纯网关',
-    description: '仅保留概览、路由策略、API 接入与 MCP 服务，专注接口转发',
-    enabledIds: ['core.overview', 'core.routes', 'core.access', 'core.mcp'],
+    id: 'gateway-minimal',
+    name: '极简纯 API 网关',
+    description: '保留概览、路由策略与 API 接入。',
+    enabledIds: ['core.overview', 'core.routes', 'core.access'],
   },
   {
-    id: 'creator',
-    name: '多模态创作台',
-    description: '聚焦概览、演练场、任务与作品、用量统计与存储备份',
-    enabledIds: ['core.overview', 'core.playground', 'core.tasks', 'core.analytics', 'core.storage', 'core.backup'],
+    id: 'creator-studio',
+    name: '创作演练台',
+    description: '专注多模态演练、任务作品与存储治理。',
+    enabledIds: ['core.overview', 'core.playground', 'core.tasks', 'core.storage'],
   },
   {
-    id: 'developer',
-    name: '调试与协议台',
-    description: '聚焦概览、演练场、路由策略、API 接入与 MCP 协议调试',
-    enabledIds: ['core.overview', 'core.playground', 'core.routes', 'core.access', 'core.mcp'],
+    id: 'mcp-developer',
+    name: 'MCP 开发者模式',
+    description: '配置 MCP 与 API 接入，管理路由并查看用量。',
+    enabledIds: ['core.overview', 'core.access', 'core.mcp', 'core.routes', 'core.analytics'],
   },
 ];
 
