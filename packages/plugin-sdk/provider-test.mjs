@@ -25,6 +25,13 @@ test('仓库外打包、离线安装、独立线程和 HTTP 路由', async (t) =
   const { instantiate } = await import(pathToFileURL(join(sdk, 'instantiate.mjs')));
   const google = await import(pathToFileURL(join(sdk, 'google-web.mjs')));
   assert.equal(instantiate(tools => tools.buildSapisidAuth), google.buildSapisidAuth);
+  const sdkExports = await import(pathToFileURL(join(sdk, 'index.mjs')));
+  const declarations = readFileSync(join(sdk, 'index.d.ts'), 'utf8');
+  for (const [, name] of declarations.matchAll(/^export function (\w+)/gm)) {
+    assert.equal(typeof sdkExports[name], 'function', name);
+  }
+  run(dir, join(sdk, 'cli.mjs'), 'new', 'web-sample', '--template', 'web');
+  run(join(dir, 'web-sample'), '--test', 'index.test.mjs');
   const seen = [];
   const upstream = createServer(async (req, res) => {
     const parts = [];
@@ -185,6 +192,31 @@ test('SDK 上下文隔离、默认配置、条件更新与工厂工具', async (
   store.save('stopped', true);
   assert.equal(ctx.lifecycle.isRunning(), false);
   assert.equal(instantiate(({ failoverError }) => failoverError({ scope: 'account' })).cooldownScope, 'account');
+});
+
+test('已脱敏邮箱仅可展示，分项配额保留两位小数和硬限制作用域', async () => {
+  const { createMockPluginContext, webProvider } = await import('@prismgate/plugin-sdk');
+  const names = ['a•••b@x.com', 'ab•••@x.com', 'abc•••@x.com', '<a•••@x.com>'];
+  const ctx = createMockPluginContext({ id: 'demo', accounts: names.map((_, i) => ({ id: String(i) })) });
+  const sdk = webProvider({ id: 'demo', webUrl: 'https://demo.invalid/',
+    externalIdentity: (_, { account }) => names[account.id],
+    readAccountInfo: () => ({ quotas: [
+      { label: '周额度', remaining: 72.25, total: 100, unit: '%' },
+      { label: '时长', remaining: 1.237, total: 2.456 },
+      { label: '图片', remaining: 0, total: 20, enforcement: 'hard', category: 'image' },
+      ...[NaN, Infinity, -1].map(remaining => ({ label: '无效', remaining, total: 10 })),
+    ] }),
+  });
+  const rows = await sdk.accounts(ctx, 'accounts', { includeIdentity: true, includeBenefits: true });
+  assert.deepEqual(rows.map(row => row.identity), [names[0], names[1], undefined, undefined]);
+  assert.deepEqual(rows[0].accountInfo.quotas, [
+    { label: '周额度', remaining: 72.25, total: 100, unit: '%' },
+    { label: '时长', remaining: 1.24, total: 2.46 },
+    { label: '图片', remaining: 0, total: 20, enforcement: 'hard', category: 'image' },
+  ]);
+  await assert.rejects(sdk.accounts(ctx, 'revealIdentity', {
+    id: rows[0].id, profileId: rows[0].profileId, masked: names[0],
+  }), /无法确认/);
 });
 
 test('通用 GPU 名称与配额标点保留，控制字符、HTML 和过长字段被过滤', async () => {

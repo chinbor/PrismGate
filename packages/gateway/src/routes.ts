@@ -176,12 +176,14 @@ function publicModel(model: Partial<Model> & { id: string }) {
     quota: evidence?.quota ?? { remaining: null, unit: null, source: null, asOf: null },
   };
 }
-// 显式分类优先。只有缺失分类的旧目录才允许按模型名推断，不能误用插件名。
+// 显式分类优先。兼容旧目录缺失分类或将转写标为 audio 的情况，只匹配模型名。
 function categoryCandidates<T extends Model>(list: T[], kind: string) {
   const exact = list.filter(m => m.category === kind && !m.inferredCategory);
   const pattern = kind === 'speech' ? /tts|speech/i : kind === 'transcribe' ? /transcribe|whisper|asr|stt/i : null;
-  return [...exact, ...list.filter(m => (!m.category || m.inferredCategory) &&
-    (m.category === kind || pattern?.test(m.id.slice(m.id.indexOf('/') + 1))))];
+  return [...exact, ...list.filter(m => {
+    const legacy = !m.category || m.inferredCategory || (kind === 'transcribe' && m.category === 'audio');
+    return legacy && (m.category === kind || pattern?.test(m.id.slice(m.id.indexOf('/') + 1)));
+  })];
 }
 
 const asyncKinds = new Set(['audio', 'video', 'image', 'transcribe']);
@@ -292,7 +294,7 @@ export function router(run: Run, read: (id: string) => any, save: (id: string, v
       unavailableReason: reason, retryAfterMs });
   }
   function selectError(error: any) {
-    if (error?.code === 'NO_ELIGIBLE_ACCOUNT') throw error;
+    if (error?.code === 'NO_ELIGIBLE_ACCOUNT' || error?.code === 'MANUAL_TARGET_UNAVAILABLE') throw error;
     return null;
   }
   function choose(available: Awaited<ReturnType<typeof models>>, session?: string) {
@@ -320,7 +322,7 @@ export function router(run: Run, read: (id: string) => any, save: (id: string, v
       throw unavailable(blocked.reason, blocked.retry || undefined);
     }
   }
-  async function select(ref: string, session: string) {
+  async function select(ref: string, session: string, requestKind?: string) {
     if (typeof ref !== 'string' || ref.length > 512) throw Error('模型名称无效');
     const aliases: Record<string, string> = {
       'auto/image-best': 'image',
@@ -339,13 +341,22 @@ export function router(run: Run, read: (id: string) => any, save: (id: string, v
       }
       return choose(candidates);
     }
+    if (requestKind === 'transcribe' && !ref.includes('/')) {
+      const matches = (await models()).filter(m => m.id.slice(m.id.indexOf('/') + 1) === ref);
+      return choose(categoryCandidates(matches, requestKind));
+    }
     const group = storedGroups().find((g) => 'group/' + g.name === ref);
-    const configured = group?.targets || [ref];
-    const targets = group ? configured.filter((id) => !targetUnavailable(id)) : configured;
+    const manual = group?.policy === 'manual';
+    const targets = manual ? group.targets.slice(0, 1)
+      : group ? group.targets.filter(id => !targetUnavailable(id)) : [ref];
     const list = await models(targets);
-    const ordered = group?.policy === 'manual' ? targets.slice(0, 1) : targets;
-    const available = ordered.flatMap((id) => list.filter((m) => m.id === id));
-    if (!available.length) rejectBlockedProducts(ordered.map(target => target.split('/')[0]));
+    const available = targets.flatMap(id => list.filter(m => m.id === id));
+    if (!available.length) {
+      rejectBlockedProducts(targets.map(target => target.split('/')[0]));
+      if (manual) throw Object.assign(Error('手动固定的首个模型已停用或不可用，请检查路由策略'), {
+        statusCode: 503, code: 'MANUAL_TARGET_UNAVAILABLE',
+      });
+    }
     return choose(available, group?.policy === 'session' ? session : undefined);
   }
   async function edit(action: string, a: any) {
@@ -424,6 +435,7 @@ export function router(run: Run, read: (id: string) => any, save: (id: string, v
   function createApp() {
     const app = Fastify({ logger: false, bodyLimit: 32 * 1024 * 1024 });
     app.setErrorHandler((err: any, _req, reply) => {
+      if (err.code === 'MANUAL_TARGET_UNAVAILABLE') return reply.code(err.statusCode).send({ code: err.code, error: err.message });
       if (err.code !== 'NO_ELIGIBLE_ACCOUNT') return reply.send(err);
       if (err.retryAfterMs) reply.header('Retry-After', Math.ceil(err.retryAfterMs / 1000));
       return reply.code(err.status).send({ code: err.code, error: err.message,
@@ -595,15 +607,8 @@ export function router(run: Run, read: (id: string) => any, save: (id: string, v
           if (quote.expiresAt <= Date.now() || !pinnedTarget(body.model)) return reject(reply, 409, 'QUOTE_STALE');
           if (quote.digest !== requestDigest(kind, body)) return reject(reply, 409, 'QUOTE_MISMATCH');
         }
-        let ref = body.model;
-        if (kind === 'transcribe' && !ref.includes('/')) {
-          const available = await models();
-          const candidates = categoryCandidates(available, kind);
-          const exact = candidates.find(m => m.id.endsWith('/' + ref));
-          ref = (exact ?? candidates.find(m => !m.unavailableReason) ?? candidates[0])?.id ?? ref;
-        }
         let selectionError: unknown;
-        const choice = await select(ref, req.headers['x-session-id'] || 'default').catch(error => {
+        const choice = await select(body.model, req.headers['x-session-id'] || 'default', kind).catch(error => {
           selectionError = error;
           return null;
         });
@@ -629,8 +634,8 @@ export function router(run: Run, read: (id: string) => any, save: (id: string, v
               external: !!choice.runtime,
               accountId: choice.accountId,
               accountIds: choice.accountIds,
-              accountOptions: choice.accountOptions.map(({ accountId, modelId, revision, requiredTier, quotaState }: AccountOption) =>
-                ({ accountId, modelId, revision, requiredTier, quotaState })),
+              accountOptions: choice.accountOptions.map(({ accountId, modelId, category, revision, requiredTier, quotaState }: AccountOption) =>
+                ({ accountId, modelId, category, revision, requiredTier, quotaState })),
               model: choice.id.slice(choice.id.indexOf('/') + 1),
               body: { ...body, model: choice.model },
             },

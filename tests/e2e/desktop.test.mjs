@@ -530,6 +530,30 @@ test('桌面隔离、交互、关窗重连与持久化', async () => {
   }
 });
 
+test('API Key 与设备授权账号页均主动请求并展示权益', async t => {
+  const { app, page } = await launchDesktop(t);
+  const catalog = await page.evaluate(async () => (await window.gate.call('catalog')).data);
+  await app.evaluate(({ ipcMain }, catalog) => {
+    const drivers = { studio: 'api-key', flow: 'device-oauth' };
+    for (const item of catalog.products) if (drivers[item.id]) item.accountDriver = drivers[item.id];
+    ipcMain.removeHandler('gate');
+    ipcMain.handle('gate', (_, action, args) => {
+      if (action === 'catalog') return { data: catalog };
+      if (action !== 'accounts' || !drivers[args.product]) return { data: [] };
+      const credits = args.product === 'studio' ? 37 : 58;
+      return { data: [{ id: 'a', label: '演示账号', mode: drivers[args.product], enabled: true, status: 'ok',
+        ...(args.includeBenefits === true && { accountInfo: { credits } }) }] };
+    });
+  }, catalog);
+  await page.reload();
+  await page.getByText('Demo Studio', { exact: true }).first().waitFor();
+  for (const [id, credits] of [['studio', 37], ['flow', 58]]) {
+    await app.evaluate(({ BrowserWindow }, product) => BrowserWindow.getAllWindows()[0].webContents.send('navigate', product), id);
+    await page.getByText('剩余 ' + credits + ' 额度', { exact: true }).waitFor();
+    assert.equal(await page.getByText('一键网页登录', { exact: true }).count(), 0);
+  }
+});
+
 test('插件详情返回和面包屑均恢复官方、社区各自的搜索、筛选、排序与滚动位置', async t => {
   const { app, page } = await launchDesktop(t);
   const catalog = await page.evaluate(async () => (await window.gate.call('catalog')).data);

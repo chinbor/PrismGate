@@ -171,7 +171,7 @@
         },
         "model": {
           "type": "string",
-          "default": "gemini-transcribe-1"
+          "default": "auto/transcribe-best"
         },
         "prompt": {
           "type": "string",

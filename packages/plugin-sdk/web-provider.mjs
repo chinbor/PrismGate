@@ -47,6 +47,27 @@ export function normalizeBaseUrl(value) {
   return url.origin + url.pathname.replace(/\/+$/, '');
 }
 
+function isMaskedEmail(value) {
+  return typeof value === 'string' && value.length <= 254 &&
+    /^[a-z0-9._%+-]{1,2}•••[a-z0-9._%+-]{0,2}@[a-z0-9.-]+\.[a-z]{2,}$/i.test(value);
+}
+
+function sanitizeQuota(q) {
+  if (!displayLabel(q?.label) || !Number.isFinite(q.total) || !Number.isFinite(q.remaining) ||
+      q.total < 0 || q.remaining < 0 || q.remaining > q.total) return [];
+  const remaining = Number(q.remaining.toFixed(2));
+  const total = Number(q.total.toFixed(2));
+  const item = { label: q.label, remaining, total, ...(displayLabel(q.unit) ? { unit: q.unit.trim() } : {}) };
+  const fields = ['modelId', 'category', 'modality', 'scope'].filter(key => q[key] !== undefined);
+  // 展示精度不能将正余量变成硬性限额，也不能因过滤非法条件而扩大作用域。
+  if (q.enforcement === 'hard' && (remaining > 0 || q.remaining === 0) &&
+      fields.length && fields.every(key => displayLabel(q[key]))) {
+    item.enforcement = 'hard';
+    for (const key of fields) item[key] = q[key];
+  }
+  return [item];
+}
+
 function maskedEmail(value) {
   if (typeof value !== 'string' || value.length > 254 ||
       !/^[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}$/i.test(value)) return null;
@@ -134,12 +155,7 @@ export function webProvider(spec) {
             ...(typeof item.tone === 'string' ? { tone: item.tone } : {}) }] : []) } : {}),
       ...Object.fromEntries(['computeUnits', 'unitsPerHour', 'tokens'].flatMap(key =>
         Number.isFinite(info?.[key]) && info[key] >= 0 ? [[key, info[key]]] : [])),
-      ...(Array.isArray(info?.quotas) ? { quotas: info.quotas.slice(0, 6).flatMap(q =>
-        displayLabel(q?.label) &&
-          Number.isSafeInteger(q.total) && q.total > 0 && Number.isSafeInteger(q.remaining) &&
-          q.remaining >= 0 && q.remaining <= q.total
-          ? [{ label: q.label, remaining: q.remaining, total: q.total,
-            ...(displayLabel(q.unit) ? { unit: q.unit.trim() } : {}) }] : []) } : {}),
+      ...(Array.isArray(info?.quotas) ? { quotas: info.quotas.slice(0, 6).flatMap(sanitizeQuota) } : {}),
       ...(Number.isSafeInteger(info?.runtimeCount) && info.runtimeCount >= 0 ? { runtimeCount: info.runtimeCount } : {}),
       ...(Array.isArray(info?.eligibleGpus) ? { eligibleGpus: [...new Set(info.eligibleGpus.filter(displayLabel))].slice(0, 10) } : {}),
       modelCount: Number.isSafeInteger(info?.modelCount) && info.modelCount > 0 ? info.modelCount : null,
@@ -162,6 +178,7 @@ export function webProvider(spec) {
     const masked = maskedEmail(text);
     if (masked) return reveal ? text : masked;
     if (reveal) return null;
+    if (isMaskedEmail(text)) return text;
     // 允许插件返回通用脱敏/非邮箱展示名（不含 @、控制符、HTML 标签或长疑似密钥串）
     if (text.length <= 40 && !/[@<>\\\r\n\t]/.test(text) && !/[A-Za-z0-9_-]{24,}/.test(text) &&
         /^[\p{L}\p{N} .·•_-]{1,40}$/u.test(text)) {
@@ -198,8 +215,8 @@ export function webProvider(spec) {
       new Promise(resolve => { timer = setTimeout(resolve, 10000); }),
     ]).then(result => {
       if (spec.pageIdentity) return safeDisplayIdentity(result, reveal);
-      return reveal ? (maskedEmail(result) ? result : null) : typeof result === 'string' && /^[a-z0-9._%+-]{1,2}•••[a-z0-9._%+-]{0,2}@[a-z0-9.-]+\.[a-z]{2,}$/i.test(result)
-      ? result : null;
+      if (reveal) return maskedEmail(result) ? result : null;
+      return isMaskedEmail(result) ? result : null;
     }).catch(() => null).finally(() => clearTimeout(timer));
     if (!reveal) {
       const entry = { value, until: Date.now() + CACHE_TTL_MS };

@@ -9,6 +9,7 @@ export type AccountOption<T = unknown> = {
   accountId: string;
   state?: State;
   modelId?: string;
+  category?: string;
   revision?: string;
   tier?: string | null;
   requiredTier?: string | null;
@@ -46,7 +47,7 @@ export const evaluateEntitlement: (input: {
 
 // option.tier 是账号档位。只有 requiredTier 是该账号看到的模型要求，显式空值不能继承其他账号的要求。
 function optionModel(option: AccountOption) {
-  return { ...option, tier: undefined, unavailableReason: option.unavailableReason ||
+  return { ...option, id: option.modelId, tier: undefined, unavailableReason: option.unavailableReason ||
     (option.state === 'unknown' ? 'unknown' : option.state === 'denied' ? 'unauthorized' : null) };
 }
 
@@ -75,7 +76,7 @@ export function rankAccounts<T>(product: string, model: CatalogModel<T>, account
     const retry = Math.max(modelWait, health?.remainingMs({ modelId, accountId }) ?? 0, state.retryAfterMs);
     const check = evaluateEntitlement({
       account: { ...account, tier: account.tier ?? account.accountInfo?.tier ?? option.tier },
-      model: optionModel(option), evidence: !['static', 'capability'].includes(model.source ?? ''),
+      model: optionModel({ ...option, modelId: model.id, category: model.category }), evidence: !['static', 'capability'].includes(model.source ?? ''),
       tiers: (model as any).tiers ?? (account as any).tiers ?? account.accountInfo?.tiers,
     });
     const reason = state.state !== 'active' ? state.state : retry ? 'cooldown'
@@ -83,7 +84,7 @@ export function rankAccounts<T>(product: string, model: CatalogModel<T>, account
       : model.eligibleAccountCount === 0 ? model.unavailableReasonCode || model.unavailableReason || 'unavailable'
       : check.unavailableReason || (model.accountIds && !model.accountIds.includes(accountId) ? 'unknown'
         : state.busy ? 'busy' : null);
-    return [{ ...check, modelId: model.id, revision: account.sessionRevision ?? account.revision,
+    return [{ ...check, modelId: model.id, category: model.category, revision: account.sessionRevision ?? account.revision,
       evidence: option.evidence, reason, retry, lastUsed: state.lastUsed }];
   });
   const eligible = candidates.filter(x => !x.reason && x.state === 'authorized').sort(sdk.compareCandidates);
