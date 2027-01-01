@@ -59,7 +59,7 @@ import { usePlaygroundPageState, PlaygroundPage } from '../../plugins/core-playg
 import { type ClientTabKey, McpPage } from '../../plugins/core-mcp/McpPage.js';
 import { defaultPromptForModel, type ModelTestInfo } from './modals/ModelTestModal.js';
 import { type CorePluginItem, resolveCorePlugins, resolveWorkbenchState, resolveWorkspaceProfiles } from './workbench/kernel.js';
-import { normalizeMetrics, resolveAccountPrompt } from './compat/legacyPluginUi.js';
+import { creditsDisplayFor, normalizeMetrics } from './format.js';
 declare global {
   interface Window {
     gate: {
@@ -674,7 +674,7 @@ function App() {
     ? undefined
     : ext?.current?.runtime?.type === 'openai-http'
       ? 'api-key'
-      : state(p)?.accountDriver ?? (state(p)?.webUrl && p?.accountDriver === 'api-key' ? 'web' : p?.accountDriver);
+      : state(p)?.accountDriver ?? p?.accountDriver;
   const canDeviceOAuth = !nonProviderExt && driver === 'device-oauth';
   const isHttpExt = !nonProviderExt && (driver === 'api-key' || driver === 'web+api-key');
   const canWebLogin =
@@ -1253,25 +1253,10 @@ function App() {
         })
         .catch(() => {});
       const activeList = [
-        ...products.map((x) => ({
-          id: x.id,
-          name: x.name || x.id,
-          creditsLabel: x.creditsLabel,
-          creditsUnit: x.creditsUnit,
-          creditsCurrency: x.creditsCurrency,
-          metrics: x.metrics,
-        })),
+        ...products,
         ...enabledExtensions
           .map((e: any) => e?.current)
-          .filter((c: any) => c?.id && !products.some((p) => p.id === c.id))
-          .map((c: any) => ({
-            id: c.id,
-            name: c.name || c.id,
-            creditsLabel: c.creditsLabel,
-            creditsUnit: c.creditsUnit,
-            creditsCurrency: c.creditsCurrency,
-            metrics: c.metrics,
-          })),
+          .filter((c: any) => c?.id && !products.some((p) => p.id === c.id)),
       ];
       setOverviewQuotasLoading(true);
       Promise.all(
@@ -1283,6 +1268,8 @@ function App() {
             if (!activeAccs.length) return null;
             const mapped = activeAccs.map((a: any, idx: number) => {
               const info = a.accountInfo || {};
+              const display = creditsDisplayFor(info, item.creditsDisplay);
+              const metrics = normalizeMetrics(info.metrics);
               const hasQuotaData = Boolean(
                 info.tier ||
                   typeof info.credits === 'number' ||
@@ -1291,7 +1278,7 @@ function App() {
                   typeof info.runtimeCount === 'number' ||
                   (Array.isArray(info.eligibleGpus) && info.eligibleGpus.length > 0) ||
                   (Array.isArray(info.quotas) && info.quotas.length > 0) ||
-                  normalizeMetrics(info.metrics).length > 0,
+                  metrics.length > 0,
               );
               return {
                 accountId: String(a.id || a.profileId || idx),
@@ -1299,16 +1286,16 @@ function App() {
                 tier: info.tier ?? null,
                 quotaState: typeof info.quotaState === 'string' ? info.quotaState : undefined,
                 credits: typeof info.credits === 'number' ? info.credits : null,
-                creditsLabel: typeof info.creditsLabel === 'string' ? info.creditsLabel : item.creditsLabel,
-                creditsUnit: typeof info.creditsUnit === 'string' ? info.creditsUnit : item.creditsUnit,
-                creditsCurrency: typeof info.creditsCurrency === 'string' ? info.creditsCurrency : item.creditsCurrency,
+                creditsLabel: display.label,
+                creditsUnit: display.unit,
+                creditsCurrency: display.currency,
                 tokens: typeof info.tokens === 'number' ? info.tokens : null,
                 computeUnits: typeof info.computeUnits === 'number' ? info.computeUnits : null,
                 unitsPerHour: typeof info.unitsPerHour === 'number' ? info.unitsPerHour : null,
                 runtimeCount: typeof info.runtimeCount === 'number' ? info.runtimeCount : null,
                 eligibleGpus: Array.isArray(info.eligibleGpus) ? info.eligibleGpus : undefined,
                 quotas: Array.isArray(info.quotas) ? info.quotas : undefined,
-                metrics: normalizeMetrics(info.metrics),
+                metrics,
                 note: typeof info.note === 'string' ? info.note : undefined,
                 hasQuotaData,
               };
@@ -1317,11 +1304,11 @@ function App() {
             const first = mapped.find((m) => m.hasQuotaData) || mapped[0];
             return {
               pluginId: item.id,
-              pluginName: item.name,
-              creditsLabel: item.creditsLabel || first.creditsLabel,
-              creditsUnit: item.creditsUnit || first.creditsUnit,
-              creditsCurrency: item.creditsCurrency || first.creditsCurrency,
-              metrics: normalizeMetrics(item.metrics).length ? normalizeMetrics(item.metrics) : first.metrics,
+              pluginName: item.name || item.id,
+              creditsLabel: item.creditsDisplay?.label || first.creditsLabel,
+              creditsUnit: item.creditsDisplay?.unit || first.creditsUnit,
+              creditsCurrency: item.creditsDisplay?.currency || first.creditsCurrency,
+              metrics: normalizeMetrics(item.metrics),
               accountCount: mapped.length,
               hasQuotaData: hasAnyQuota,
               tier: first.tier,
@@ -1650,10 +1637,7 @@ function App() {
       M('配置 API Key 账号');
       return;
     }
-    if (resolveAccountPrompt(target) && !id) {
-      V('');
-      M('添加账号');
-    } else mutate('login', { product: target.id, id });
+    mutate('login', { product: target.id, id });
   }
   function mediaPreview(url: string, kind: 'image' | 'audio' | 'video', alt = '') {
     if (url.startsWith('data:' + kind + '/')) {
@@ -2106,10 +2090,7 @@ function App() {
                 showToast(`已按当前账号刷新 ${Array.isArray(fresh) ? fresh.length : 0} 个模型`);
               }, 'refreshModels')
             }
-            onOpenDeployGuide={() => {
-              U(null);
-              T(2);
-            }}
+            onOpenDeployGuide={(url) => work(() => api('openUrl', { url }))}
             onOpenModelTest={openModelTest}
             onOpenRouteCheck={(fullModelId) => {
               R(fullModelId);
@@ -2944,13 +2925,18 @@ function App() {
                     variant="primary"
                     loading={busyKey === 'quickLogin'}
                     disabled={!online || loading}
-                    onClick={() =>
+                    onClick={() => {
+                      if (target.accountPrompt) {
+                        V('');
+                        M('添加账号');
+                        return;
+                      }
                       work(async () => {
                         showToast('请在独立窗口完成登录，账号同步成功后窗口会自动关闭');
                         await api('quickAddProfile', { product: target.id });
                         refresh((n) => n + 1);
-                      }, 'quickLogin')
-                    }
+                      }, 'quickLogin');
+                    }}
                   >
                     一键网页登录
                   </Button>

@@ -312,7 +312,7 @@ export function executor(home: string, host: PluginHost, read: (id: string) => a
   db.exec(
     'CREATE TABLE IF NOT EXISTS node_assets(id TEXT PRIMARY KEY,owner TEXT NOT NULL,mime TEXT NOT NULL)',
   );
-  type JobMedia = { owner: string; product: string; account?: string; kind: string; origin: string };
+  type JobMedia = { owner: string; product: string; account?: string; kind: string };
   function transport(job: JobMedia): PreviewDependencies {
     function account() {
       if (!job.account || !job.product || !host.has?.(job.product)) return;
@@ -324,7 +324,7 @@ export function executor(home: string, host: PluginHost, read: (id: string) => a
       cookies: target => sessionCookies(target, account()?.session?.cookies),
       bridge() {
         const profileId = account()?.profileId;
-        if (profileId) return { home, product: job.product, profileId, origin: job.origin,
+        if (profileId) return { home, product: job.product, profileId,
           manifest: host.manifestFor?.(job.product) };
       },
     };

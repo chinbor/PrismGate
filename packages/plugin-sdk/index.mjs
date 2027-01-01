@@ -135,7 +135,7 @@ export function createOpenAIHttpPlugin({ id, baseUrl, capabilities = ['text'], g
         .map((m) => ({
           id: m.id,
           ...Object.fromEntries(['allowed', 'enabled', 'tier', 'requiredTier', 'quota', 'remaining',
-            'quotaState', 'offline', 'unavailableReason', 'offlineGuide', 'badge', 'canTestWhenOffline']
+            'quotaState', 'offline', 'unavailableReason', 'offlineGuide', 'guideUrl', 'badge', 'canTestWhenOffline']
             .filter(key => Object.hasOwn(m, key)).map(key => [key, m[key]])),
           category: typeof m.category === 'string' ? m.category : capabilities[0] || 'text',
         }));

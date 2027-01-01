@@ -1,13 +1,13 @@
 import React, { useState } from 'react';
 import { Button, CodeBar, EmptyState, Panel, StatCard } from '../components.js';
-import { formatCompactNumber, formatExactNumber } from '../format.js';
 import {
+  creditsDisplayFor,
+  formatCompactNumber,
   formatCreditsAmount,
-  isPercentQuota,
+  formatExactNumber,
   normalizeMetrics,
-  resolveCreditsDisplay,
   type DeclarativeMetric,
-} from '../compat/legacyPluginUi.js';
+} from '../format.js';
 
 export type AccountQuotaItem = {
   accountId?: string;
@@ -162,7 +162,7 @@ function QuotaAccountDetail({
   creditsSource: AccountQuotaItem;
 }) {
   const unitsPerHourText = formatMetricNumber(item.unitsPerHour);
-  const creditsDisplay = resolveCreditsDisplay({ ...creditsSource, ...item });
+  const creditsDisplay = creditsDisplayFor(item, creditsDisplayFor(creditsSource));
   const declaredMetrics = normalizeMetrics(item.metrics);
   const metrics = (
     declaredMetrics.length > 0
@@ -206,7 +206,7 @@ function QuotaAccountDetail({
           {item.quotas.map((quota, index) => {
             const { label, remaining, total } = quota;
             const pct = total > 0 ? Math.min(100, Math.max(0, (100 * remaining) / total)) : 0;
-            const percent = isPercentQuota(quota);
+            const percent = quota.unit === '%';
             return (
               <div key={`${label}-${index}`} className="min-w-0">
                 <div className="flex items-center justify-between gap-2 text-[11px] text-soft">
@@ -248,7 +248,7 @@ function buildCompactPills(entry: OverviewQuotaEntry): Array<{
 }> {
   const accounts = Array.isArray(entry.accounts) && entry.accounts.length > 0 ? entry.accounts : [entry];
   const pills: Array<{ key: string; label: string; value: string; title?: string; pct?: number }> = [];
-  const creditsDisplay = resolveCreditsDisplay(entry);
+  const creditsDisplay = creditsDisplayFor(entry);
   const declaredMetrics = [
     ...normalizeMetrics(entry.metrics),
     ...accounts.flatMap((item) => normalizeMetrics(item.metrics)),
@@ -326,7 +326,7 @@ function buildCompactPills(entry: OverviewQuotaEntry): Array<{
     pills.push({
       key: `q-${label}`,
       label,
-      value: isPercentQuota(q)
+      value: q.unit === '%'
         ? `${formatMetricNumber(q.remaining) ?? q.remaining}%`
         : `${formatMetricNumber(q.remaining) ?? q.remaining}/${formatMetricNumber(q.total) ?? q.total}`,
       pct,
@@ -674,7 +674,7 @@ export function OverviewPage({
             compact
             loading
             title="正在查询各插件实时额度与算力…"
-            description="正在汇总已登录账号的订阅档位、余额积分与算力配额"
+            description="正在汇总已登录账号的订阅档位、额度与算力配额"
           />
         ) : (
           <EmptyState

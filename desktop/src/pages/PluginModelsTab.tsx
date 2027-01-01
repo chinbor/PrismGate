@@ -1,13 +1,6 @@
 import React, { useState } from 'react';
 import { Badge, Button, Empty, Row, SearchBox, Tag, Toolbar } from '../components.js';
-import {
-  isModelVisibleForPack,
-  legacyComputeTierMeta,
-  legacyNotebookGuidedModel,
-  resolveModelBadge,
-  resolveModelGuideAction,
-  resolveOfflineGuide,
-} from '../compat/legacyPluginUi.js';
+import { tierMeta } from '../format.js';
 
 export type ModelProbeResult = {
   id: string;
@@ -41,7 +34,7 @@ export type PluginModelsTabProps = {
   tr: (v: string) => string;
   renderLogo: (item: any, boxed?: boolean) => React.ReactNode;
   onRefreshModels: () => void;
-  onOpenDeployGuide: () => void;
+  onOpenDeployGuide: (url: string) => void;
   onOpenModelTest: (model: any) => void;
   onOpenRouteCheck: (fullModelId: string) => void;
   onProbeModels?: (modelIds?: string[]) => Promise<ModelProbeResult[]>;
@@ -62,28 +55,14 @@ function resolveModalityBucket(category?: unknown): string {
   return key;
 }
 
-function modelTierMeta(raw?: unknown): { label: string; className: string } | null {
-  if (typeof raw !== 'string') return null;
-  const key = raw.trim().toLowerCase();
-  if (!key) return null;
-  switch (key) {
-    case 'free':
-      return { label: 'Free', className: 'bg-positive/10 text-positive border-positive/25' };
-    case 'plus':
-      return { label: 'Plus+', className: 'bg-accent/15 text-accent-bright border-accent/30' };
-    case 'pro':
-      return { label: 'Pro', className: 'bg-warning/15 text-warning border-warning/35' };
-    case 'ultra':
-      return { label: 'Ultra', className: 'bg-critical/15 text-critical border-critical/35' };
-    case 'paid':
-      return { label: '付费', className: 'bg-warning/10 text-warning border-warning/25' };
-    default:
-      return legacyComputeTierMeta(raw) || { label: raw.trim(), className: 'bg-accent/10 text-accent-bright border-accent/25' };
-  }
-}
-
-function isNotebookGuidedModel(model: any): boolean {
-  return legacyNotebookGuidedModel(model);
+function modelBadge(badge: any) {
+  const label = typeof badge === 'string' ? badge : badge?.label;
+  if (typeof label !== 'string' || !label.trim()) return null;
+  return {
+    label: label.trim(),
+    accent: badge.accent === true,
+    title: typeof badge.title === 'string' ? badge.title : undefined,
+  };
 }
 
 const UNAVAILABLE_REASON_LABELS: Record<string, string> = {
@@ -116,8 +95,7 @@ function formatUnavailableReason(raw?: unknown, model?: any): string {
     return UNAVAILABLE_REASON_LABELS.tier;
   }
   if (Object.hasOwn(UNAVAILABLE_REASON_LABELS, key)) return UNAVAILABLE_REASON_LABELS[key];
-  if (/\p{Script=Han}/u.test(text)) return text;
-  return UNAVAILABLE_REASON_LABELS.unavailable;
+  return text;
 }
 
 function probeReasonText(result?: ModelProbeResult | null): string {
@@ -126,36 +104,13 @@ function probeReasonText(result?: ModelProbeResult | null): string {
 }
 
 function offlineReasonMeta(model: any): { label: string; detail: string } {
-  const plan = model?.computePlan;
-  const declaredGuide = resolveOfflineGuide(model);
-  if (declaredGuide) return declaredGuide;
-  if (typeof model?.unavailableReason === 'string' && model.unavailableReason.trim()) {
-    const text = formatUnavailableReason(model.unavailableReason, model);
-    if (plan?.cliBinaryFound === false) return { label: '需安装 CLI', detail: text };
-    if (plan?.cliBinaryFound === true) return { label: '需绑定账号', detail: text };
-    return { label: '前置未就绪', detail: text };
-  }
-  if (plan) {
-    if (plan.cliBinaryFound === false) {
-      return {
-        label: '需安装 CLI',
-        detail: '尚未检测到所需 CLI 可执行文件，请在「使用说明」页完成一键安装',
-      };
-    }
-    if (plan.cliBinaryFound === true && !plan.bound) {
-      return {
-        label: '需绑定账号',
-        detail: '已检测到 CLI，但尚未绑定或登录账号；可点击试运行查看引导提示',
-      };
-    }
-    return {
-      label: '前置未就绪',
-      detail: '部分运行前置条件尚未完成，请检查插件「使用说明」页依赖自检',
-    };
-  }
+  const guide = model.offlineGuide;
+  const label = typeof guide?.label === 'string' ? guide.label.trim() : '';
+  const detail = typeof guide === 'string' ? guide : guide?.detail;
   return {
-    label: '未连接',
-    detail: '当前模型尚未连接可用服务或账号',
+    label: label || '未连接',
+    detail: (typeof detail === 'string' && detail.trim()) || label ||
+      formatUnavailableReason(model.unavailableReason, model) || '当前模型尚未连接可用服务或账号',
   };
 }
 
@@ -190,20 +145,19 @@ export function PluginModelsTab({
   const [probeError, setProbeError] = useState('');
   const [probeResults, setProbeResults] = useState<Record<string, ModelProbeResult>>({});
 
-  const baseModels = rows.filter((x) => isModelVisibleForPack(x, pack, { ext, codeEnabled, isHttpExt }));
+  const capabilities = new Set(
+    Array.isArray(pack?.capabilities) ? pack.capabilities.map(resolveModalityBucket).filter(Boolean) : [],
+  );
+  const baseModels = ext && !codeEnabled && !isHttpExt
+    ? rows.filter((x) => capabilities.has(resolveModalityBucket(x.category)))
+    : rows;
 
   const presentModalitySet = new Set(baseModels.map((x) => resolveModalityBucket(x.category)).filter(Boolean));
   const presentModalities = MODALITY_BUCKETS.filter((item) => presentModalitySet.has(item.key));
   const activeModality = modalityFilter && presentModalitySet.has(modalityFilter) ? modalityFilter : '';
 
   const isModelAvailable = (x: any): boolean => {
-    const notebookGuided = isNotebookGuidedModel(x);
-    const allowOfflineTest = Boolean(
-      x.offline &&
-        !notebookGuided &&
-        (x.canTestWhenOffline === true || x.computePlan?.cliBinaryFound === true),
-    );
-    if (x.offline && !allowOfflineTest) return false;
+    if (x.offline && x.canTestWhenOffline !== true) return false;
     if (x.quotaState === 'exhausted') return false;
     if (typeof x.eligibleAccountCount === 'number' && x.eligibleAccountCount === 0) return false;
     return true;
@@ -371,7 +325,7 @@ export function PluginModelsTab({
       {visibleModels.length > 0 && (
         <div className="mx-[var(--spacing-gutter)] mb-5 rounded-[var(--prism-radius-panel)] border border-edge bg-surface overflow-hidden shadow-sm [&>.line]:px-4 [&>.line:last-child]:border-b-0">
           {visibleModels.map((x) => {
-            const tierInfo = modelTierMeta(x.requiredTier ?? x.tier ?? x.computeTier);
+            const tierInfo = tierMeta(x.requiredTier ?? x.tier ?? x.computeTier, x.tiers ?? pack?.tiers);
             const showSeparateComputeTier = Boolean(x.computeTier && (x.requiredTier || x.tier));
             const isExhausted = x.quotaState === 'exhausted';
             const isLowQuota = x.quotaState === 'low';
@@ -379,15 +333,10 @@ export function PluginModelsTab({
             const hasTotalCount = typeof x.totalAccountCount === 'number';
             const noEligibleAccount = hasEligibleCount && x.eligibleAccountCount === 0;
             const isUnavailable = isExhausted || noEligibleAccount;
-            const notebookGuided = isNotebookGuidedModel(x);
-            const declaredBadge = resolveModelBadge(x);
-            const guideAction = resolveModelGuideAction(x);
+            const declaredBadge = modelBadge(x.badge);
+            const guideUrl = typeof x.guideUrl === 'string' && /^https:\/\//i.test(x.guideUrl) ? x.guideUrl : '';
             const offlineMeta = x.offline ? offlineReasonMeta(x) : null;
-            const allowOfflineTest = Boolean(
-              x.offline &&
-                !notebookGuided &&
-                (x.canTestWhenOffline === true || x.computePlan?.cliBinaryFound === true),
-            );
+            const allowOfflineTest = x.offline && x.canTestWhenOffline === true;
             const disabledReason =
               formatUnavailableReason(x.unavailableReason, x) || '当前无可用账号或额度已耗尽';
             const probe = probeResults[x.id];
@@ -492,14 +441,14 @@ export function PluginModelsTab({
                         重测
                       </Button>
                     )}
-                    {guideAction && (
+                    {guideUrl && (
                       <Button
                         size="sm"
                         variant={x.offline && !allowOfflineTest ? 'primary' : 'ghost'}
-                        title={guideAction.title}
-                        onClick={onOpenDeployGuide}
+                        title="在浏览器打开模型说明"
+                        onClick={() => onOpenDeployGuide(guideUrl)}
                       >
-                        {x.offline && !allowOfflineTest ? guideAction.offlineLabel : guideAction.onlineLabel}
+                        查看说明 ↗
                       </Button>
                     )}
                     {!x.offline || allowOfflineTest ? (

@@ -1,7 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { Badge, Button, Panel, Tag } from '../components.js';
 import { MarkdownView } from './MarkdownView.js';
-import { shouldShowUsageGuide } from '../compat/legacyPluginUi.js';
 
 const driverLabel = (driver?: string) => {
   switch (driver) {
@@ -196,14 +195,14 @@ export function PluginAboutView({
       : serviceState?.usage?.note
         ? [serviceState.usage.note]
         : [];
-  const legacySteps: string[] =
+  const usageSteps: string[] =
     !pack.readme && Array.isArray(pack.usage?.steps)
       ? pack.usage.steps
       : !pack.readme && Array.isArray(serviceState?.usage?.steps)
         ? serviceState.usage.steps
         : [];
   const guides: any[] = (Array.isArray(serviceState?.guides) ? serviceState.guides : []).filter((g: any) =>
-    shouldShowUsageGuide(g),
+    g && (g.localFile || g.kind !== 'auth'),
   );
 
   const npmUrl =
@@ -731,7 +730,7 @@ export function PluginAboutView({
         </Panel>
       )}
 
-      {/* 插件动态交互指引（如云端计算 Notebook / 本地脚本定位） */}
+      {/* 插件动态交互指引 */}
       {guides.map((g: any) => (
         <Panel key={g.id}>
           <div className="text-sm font-medium text-ink">{g.title}</div>
@@ -755,16 +754,16 @@ export function PluginAboutView({
         </Panel>
       ))}
 
-      {/* README.md 正文（旧插件无 README 时自动兼容展示 usage.steps） */}
+      {/* README.md 正文（未声明 README 时展示 usage.steps） */}
       {pack.readme ? (
         <Panel>
           <MarkdownView content={pack.readme} onOpenUrl={onOpenUrl} onCopy={onCopy} />
         </Panel>
-      ) : legacySteps.length > 0 ? (
+      ) : usageSteps.length > 0 ? (
         <Panel>
           <div className="text-xs font-semibold text-ink mb-2">使用步骤</div>
           <ol className="pl-5 list-decimal space-y-1.5 text-xs text-soft leading-relaxed">
-            {legacySteps.map((step, i) => (
+            {usageSteps.map((step, i) => (
               <li key={i}>{step}</li>
             ))}
           </ol>

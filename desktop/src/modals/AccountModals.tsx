@@ -1,5 +1,4 @@
 import { Button, Field } from '../components.js';
-import { formatAccountPromptText, resolveAccountPrompt } from '../compat/legacyPluginUi.js';
 
 export type AccountModalsProps = {
   modal: string;
@@ -176,8 +175,8 @@ export function AccountModals({
     );
   }
 
+  const prompt = target?.accountPrompt;
   if (modal === '添加账号') {
-    const prompt = resolveAccountPrompt(target);
     return (
       <>
         <Field
@@ -194,7 +193,7 @@ export function AccountModals({
             variant="primary"
             loading={loading}
             disabled={loading}
-            onClick={() => mutate('login', { product: target.id, id: spec.trim(), add: true })}
+            onClick={() => mutate('quickAddProfile', { product: target.id, label: spec.trim() })}
           >
             关联并打开登录窗口
           </Button>
@@ -245,14 +244,14 @@ export function AccountModals({
             提交授权码
           </Button>
         )}
-        {resolveAccountPrompt(target) && !state(target)?.guides?.length && (
+        {prompt?.syncLabel && !state(target)?.guides?.some((guide: any) => guide.kind === 'auth') && (
           <Button
             variant="primary"
             loading={loading}
             disabled={loading}
             onClick={() => mutate('sync', { product: target.id, id: info.id })}
           >
-            {formatAccountPromptText(resolveAccountPrompt(target)!.syncLabel, target.name)}
+            {prompt.syncLabel.replaceAll('{name}', () => target.name)}
           </Button>
         )}
       </div>

@@ -12,7 +12,12 @@ import { Readable } from 'node:stream';
 import test from 'node:test';
 import { fetchMediaPreview, sessionCookies } from '../../packages/gateway/src/media-preview.ts';
 
-useProviders({ vids: { capabilities: ['video'] } });
+const providers = useProviders({ demo: { capabilities: ['video'] } });
+const manifestFile = join(providers, 'demo', 'prism-plugin.json');
+writeFileSync(manifestFile, JSON.stringify({
+  ...JSON.parse(readFileSync(manifestFile, 'utf8')),
+  mediaHosts: ['media.example'],
+}));
 
 const url = 'https://media.example/sample.png';
 const denied = { error: '媒体地址不可访问或下载失败' };
@@ -143,6 +148,7 @@ test('401/403 后仅按域名、有效期和目录携带会话，重定向不转
     { name: 'old', value: 'expired', domain: 'media.example', expirationDate: 1 },
     { name: 'path', value: 'unrelated', domain: 'media.example', path: '/sam' },
   ];
+  client.dependencies.bridge = () => ({ manifest: { mediaHosts: ['media.example'] } });
   client.dependencies.cookies = target => sessionCookies(target, cookies);
   const result = await client.preview('https://media.example/sample/track', 'audio');
   assert.equal(result.mime, 'audio/mpeg');
@@ -203,24 +209,33 @@ test('隔离会话桥仅请求受信媒体域，逐段核对偏移，对其他�
   await once(server, 'listening');
   t.after(() => { server.close(); rmSync(home, { recursive: true, force: true }); });
   writeFileSync(join(home, 'web-bridge.json'), JSON.stringify({ port: server.address().port, token: 'local-fixture' }));
-  const client = offline([{ status: 401 }, { status: 403 }, { status: 302, headers: { location: 'https://accounts.google.com/ServiceLogin?continue=x' } }]);
-  client.dependencies.bridge = () => ({ home, product: 'demo', profileId: 'isolated', origin: 'https://docs.google.com/videos/' });
-  assert.ok((await client.preview()).error);
-  assert.deepEqual(seen, []);
-  const result = await client.preview('https://contribution-rt.usercontent.google.com/track', 'audio');
+  const track = 'https://media.example/track';
+  const session = { home, product: 'demo', profileId: 'isolated' };
+  for (const manifest of [undefined, {}, { mediaHosts: [], permissions: { network: ['media.example'] } },
+    { mediaHosts: ['other.example'], permissions: { network: ['media.example'] } }]) {
+    const deniedClient = offline([{ status: 403 }]);
+    deniedClient.dependencies.bridge = () => ({ ...session, manifest });
+    deniedClient.dependencies.cookies = () => 'sid=fixture';
+    assert.deepEqual(await deniedClient.preview(track, 'audio'), { error: '媒体需要授权，请在浏览器打开' });
+    assert.deepEqual(deniedClient.headers, [{}]);
+    assert.deepEqual(seen, []);
+  }
+  const client = offline([{ status: 403 }, { status: 302, headers: { location: 'https://login.example/signin' } }]);
+  client.dependencies.bridge = () => ({ ...session, manifest: { mediaHosts: ['media.example'] } });
+  const result = await client.preview(track, 'audio');
   assert.deepEqual(seen, [0, 3]);
   assert.equal(result.dataUrl, 'data:audio/mpeg;base64,SUQzYWJj');
-  // 302 跳转至登录页（如 Google accounts.google.com）时同样触发隔离会话桥，不误判为 text/html。
+  // 跳转到登录页时只对原始媒体地址重试，不向登录页转发会话。
   seen.length = 0;
-  const redirected = await client.preview('https://contribution-rt.usercontent.google.com/track', 'audio');
+  const redirected = await client.preview(track, 'audio');
+  assert.deepEqual(client.requests, [track, track]);
   assert.deepEqual(seen, [0, 3]);
-  assert.equal(redirected.dataUrl, 'data:audio/mpeg;base64,SUQzYWJj');
+  assert.equal(redirected.dataUrl, result.dataUrl);
 
   for (const manifest of [{ mediaHosts: ['*.example.com'] }, { permissions: { network: ['cdn.example.com'] } }]) {
     seen.length = 0;
     const scoped = offline([{ status: 403 }, { status: 403 }]);
-    scoped.dependencies.bridge = () => ({ home, product: 'demo-vendor', profileId: 'isolated',
-      origin: 'plugin:demo-vendor', manifest });
+    scoped.dependencies.bridge = () => ({ ...session, manifest });
     assert.ok((await scoped.preview('https://cdn.example.com.attacker.com/track', 'audio')).error);
     assert.deepEqual(seen, []);
     assert.equal((await scoped.preview('https://cdn.example.com/track', 'audio')).dataUrl, result.dataUrl);
@@ -272,14 +287,14 @@ test('真实网关与预览 RPC 均按 Range 读取大文件，隔离任务、�
   const config = new DatabaseSync(join(home, 'gate.sqlite'));
   const db = new DatabaseSync(join(home, 'tasks.db'));
   try {
-    config.prepare('INSERT OR REPLACE INTO config VALUES(?,?)').run('ext-accounts/vids', JSON.stringify(
+    config.prepare('INSERT OR REPLACE INTO config VALUES(?,?)').run('ext-accounts/demo', JSON.stringify(
       ['wrong','right'].map(id => ({ id, profileId: id, enabled: true, session: {
         cookies: [{ domain: 'media.example', name: 'sid', value: id }],
       } }))));
     const owner = 'key:' + db.prepare("SELECT id FROM api_keys WHERE name='first'").get().id;
     const original = 'https://media.example/generation';
     const request = { taskId: 'video', url: original, kind: 'video' };
-    const insert = db.prepare("INSERT INTO jobs(id,owner,product,account,status,kind,result) VALUES(?,?,'vids','right','succeeded','video',?)");
+    const insert = db.prepare("INSERT INTO jobs(id,owner,product,account,status,kind,result) VALUES(?,?,'demo','right','succeeded','video',?)");
     insert.run('video', owner, JSON.stringify({ videos: [original], data: [{ url: original }] }));
     insert.run('other', owner, '{}');
     assert.ok((await rpc('fetchMediaPreview', { ...request, taskId: 'other' })).error);

@@ -125,7 +125,7 @@ export async function fetchHttpModels(plugin: any, accountsList: any[], internal
       rows.push({
         id: m.id, requiredTier, quotaState, unavailableReason,
         category: typeof m.category === 'string' ? m.category : plugin.capabilities?.[0] || 'text',
-        ...Object.fromEntries(['offlineGuide', 'badge', 'canTestWhenOffline']
+        ...Object.fromEntries(['offlineGuide', 'guideUrl', 'badge', 'canTestWhenOffline']
           .filter(key => Object.hasOwn(m, key)).map(key => [key, m[key]])),
         ...(internal && !m.category && { inferredCategory: true }),
         ...(internal ? { evidence: localEvidence(plugin, account, m) } : {}),

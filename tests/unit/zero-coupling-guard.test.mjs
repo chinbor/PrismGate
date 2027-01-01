@@ -1,68 +1,80 @@
-import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readdirSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join, relative, resolve } from 'node:path';
+import test from 'node:test';
 
 const root = resolve(import.meta.dirname, '../..');
-const desktopSrc = resolve(root, 'desktop/src');
-const compatDir = resolve(desktopSrc, 'compat');
+const roots = ['desktop/src', 'packages/gateway/src', 'packages/plugin-sdk'];
+const googleAdapter = 'packages/plugin-sdk/google-web.mjs';
+const pluginIds = [
+  'autodl', 'colab', 'muse', 'grok', 'flow', 'flowmusic', 'gemini', 'aistudio', 'vids', 'quota-radar', 'webhook-alerts',
+];
 
-const PLUGIN_IDS = ['autodl', 'colab', 'muse', 'grok', 'flow', 'gemini', 'aistudio', 'vids'];
-const PLUGIN_ID_COMPARE_RE = new RegExp(
-  String.raw`(?:===|!==|==|!=)\s*['"](?:${PLUGIN_IDS.join('|')})['"]|['"](?:${PLUGIN_IDS.join('|')})['"]\s*(?:===|!==|==|!=)`,
-  'g',
-);
-const GOOGLE_FAMILY_RE = /family\s*(?:===|!==|==|!=)\s*['"]Google['"]|['"]Google['"]\s*(?:===|!==|==|!=)\s*[\w.]*family/g;
+// 检查完整字面量，覆盖正反向比较、switch、集合查找和按 ID 建表，避免误报 OAuth Device Flow 等描述。
+const pluginLiteral = new RegExp("(['\"`])(?:" + pluginIds.join('|') + ")\\1", 'gi');
+const pluginKey = new RegExp('(?:[{,]\\s*|\\.)(?:' + pluginIds.join('|') + ')\\b(?=\\s*:|[.?(\\[])', 'gi');
+const googleFamily = /(['"`])google\1/gi;
+const vendorDomain = /\b(?:[\w-]+\.google|(?:google|googleusercontent|googleapis|gstatic|gmail|autodl|grok)\.com|x\.ai)\b/gi;
+const googleSelector = /WIZ_global_data|Google (?:Account:|账号|帐号)|ms-(?:account|user)-menu|account-menu-button/gi;
 
-function walk(dir, files = []) {
-  for (const name of readdirSync(dir)) {
-    const full = join(dir, name);
-    const stat = statSync(full);
-    if (stat.isDirectory()) {
-      if (resolve(full) === compatDir) continue;
-      walk(full, files);
-      continue;
+function sourceFiles(dir) {
+  const files = [];
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const full = join(dir, entry.name);
+    if (entry.isDirectory()) {
+      if (entry.name !== 'node_modules') files.push(...sourceFiles(full));
+    } else if (/\.(?:[cm]?[jt]sx?|json|css|html)$/i.test(entry.name)) {
+      files.push(relative(root, full).replaceAll('\\', '/'));
     }
-    if (/\.(tsx?|jsx?)$/.test(name)) files.push(full);
   }
   return files;
 }
 
-function collectScanTargets() {
-  return [
-    resolve(desktopSrc, 'index.tsx'),
-    ...walk(resolve(desktopSrc, 'pages')),
-    ...walk(resolve(desktopSrc, 'modals')),
-  ].filter((file) => !file.startsWith(compatDir));
-}
-
-test('宿主 UI 主干不得出现具体插件 ID 或 Google family 特判', () => {
-  const files = collectScanTargets();
-  assert.ok(files.length > 0, '未找到需要扫描的桌面端 UI 源码');
-  assert.ok(
-    files.every((file) => !file.includes(`${join('desktop', 'src', 'compat')}`)),
-    '扫描范围必须排除 desktop/src/compat/',
-  );
-
+function violations(file, source) {
+  const rules = [
+    ['插件 ID 字面量', pluginLiteral],
+    ['插件 ID 映射', pluginKey],
+    ['Google family 特判', googleFamily],
+  ];
+  if (file !== googleAdapter) {
+    rules.push(['厂商域名', vendorDomain], ['Google 页面选择器', googleSelector]);
+  }
   const findings = [];
-  for (const file of files) {
-    const source = readFileSync(file, 'utf8');
-    const rel = relative(root, file).replaceAll('\\', '/');
-    for (const match of source.matchAll(PLUGIN_ID_COMPARE_RE)) {
-      findings.push(`${rel}: 插件 ID 特判 ${match[0]}`);
-    }
-    for (const match of source.matchAll(GOOGLE_FAMILY_RE)) {
-      findings.push(`${rel}: Google family 特判 ${match[0]}`);
+  // 同时检查正则表达式中的转义域名。
+  const normalized = source.replaceAll('\\.', '.');
+  for (const [reason, pattern] of rules) {
+    for (const match of normalized.matchAll(pattern)) {
+      const line = normalized.slice(0, match.index).split('\n').length;
+      findings.push(`${file}:${line}: ${reason} ${match[0]}`);
     }
   }
+  return findings;
+}
 
-  assert.deepEqual(findings, [], `宿主 UI 主干出现零耦合违规：\n${findings.join('\n')}`);
+test('桌面端不得恢复 compat 过渡目录', () => {
+  assert.equal(existsSync(join(root, 'desktop/src/compat')), false, '请删除 desktop/src/compat 并改用插件声明');
 });
 
-test('旧插件 UI 适配集中在 compat 过渡层', () => {
-  const compatFile = resolve(compatDir, 'legacyPluginUi.ts');
-  const source = readFileSync(compatFile, 'utf8');
-  assert.match(source, /@deprecated/);
-  assert.match(source, /pluginId === 'autodl'/);
-  assert.match(source, /family === 'Google'/);
+test('桌面、网关与 SDK 的全部源码不得硬编码插件特判、厂商域名或专属选择器', () => {
+  const files = roots.flatMap((dir) => {
+    const targets = sourceFiles(join(root, dir));
+    assert.ok(targets.length, `未找到 ${dir} 源码`);
+    return targets;
+  });
+  assert.ok(files.includes('packages/plugin-sdk/web-provider.mjs'));
+  const findings = files.flatMap((file) => violations(file, readFileSync(join(root, file), 'utf8')));
+  assert.deepEqual(findings, [], `零耦合门禁未通过：\n${findings.join('\n')}`);
+});
+
+test('门禁覆盖反向比较、集合、映射及转义域名，适配器只豁免域名和选择器', () => {
+  const core = 'packages/plugin-sdk/web-provider.mjs';
+  for (const id of pluginIds) assert.ok(violations(core, `if (id === '${id}') {}`).length);
+  for (const source of [
+    '"flowmusic" !== value', 'case `quota-radar`:', "['webhook-alerts'].includes(id)", '{ grok: true }',
+    "p?.family === 'Google'", "'Google' == p.family", '/labs\\.google/i', 'https://flow-content.google/',
+    '*.googleusercontent.com', 'accounts.google.com', 'window.WIZ_global_data',
+  ]) assert.ok(violations(core, source).length, source);
+  assert.deepEqual(violations(googleAdapter, 'accounts.google.com window.WIZ_global_data'), []);
+  assert.ok(violations(googleAdapter, "id === 'flow'").length);
+  assert.deepEqual(violations(core, "'OAuth Device Flow' + workflow.id"), []);
 });
