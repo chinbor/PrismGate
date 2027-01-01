@@ -182,6 +182,7 @@ export function parsePluginPackage(p: any, builtin = false) {
     '版本不匹配',
   );
   const pluginKind = sdkValidation.validatePluginKind(m.pluginKind);
+  if (m.configSchema !== undefined) sdkValidation.validateConfigSchema(m.configSchema);
   if (!builtin && pluginKind !== 'provider') {
     const codePlugin = pluginKind === 'middleware' || (pluginKind === 'panel' && m.entry !== undefined);
     const allowedExtensionKeys = new Set([
@@ -191,6 +192,7 @@ export function parsePluginPackage(p: any, builtin = false) {
       'protocolVersion',
       'name',
       'pluginKind',
+      'configSchema',
       'family',
       'summary',
       'notices',
@@ -257,6 +259,7 @@ export function parsePluginPackage(p: any, builtin = false) {
     'protocolVersion',
     'name',
     'pluginKind',
+    'configSchema',
     'adapter',
     'capabilities',
     'family',
@@ -1326,8 +1329,9 @@ async function previewCore(a: any) {
   check(kind === 'npm', '不支持的安装来源类型');
   const m = spec.match(pkgPattern);
   check(m, 'npm 包名无效');
-  const name = m[1],
-    base = 'https://registry.npmjs.org/',
+  const name = m[1];
+  check(!name.toLowerCase().startsWith('@prismgate/'), OFFICIAL_PACKAGE_SOURCE_ERROR);
+  const base = 'https://registry.npmjs.org/',
     meta = await json(base + name.replace('/', '%2f') + '/' + (m[2] || 'latest'));
   check(
     meta.name === name &&

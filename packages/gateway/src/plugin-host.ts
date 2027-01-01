@@ -1,3 +1,5 @@
+// @ts-expect-error SDK 校验模块没有独立的 .d.mts 声明
+import { resolvePluginConfig } from '../../plugin-sdk/validation.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
@@ -870,15 +872,20 @@ export class PluginHost {
           for (const proc of this.processes) if (proc.id === id) proc.close();
         }, timeoutMs);
       });
-      const invoke = this.loadOne(id).then(proc => proc.invoke('middleware/invoke', { hook, payload }));
+      const invoke = this.loadOne(id).then(proc => proc.invoke('middleware/invoke', {
+        hook, payload, config: resolvePluginConfig(extension.manifest, this.opts.read('ext-config/' + id)).config,
+      }));
       return await Promise.race([invoke, deadline]);
     } finally {
       clearTimeout(timer);
     }
   }
   async callPanel(id: string, method: 'panel/query' | 'panel/action', args: Record<string, unknown>) {
-    if (this.external.get(id)?.manifest.pluginKind !== 'panel') throw Error('动态面板未启用');
-    return (await this.loadOne(id)).invoke(method, args);
+    const manifest = this.external.get(id)?.manifest;
+    if (manifest?.pluginKind !== 'panel') throw Error('动态面板未启用');
+    return (await this.loadOne(id)).invoke(method, {
+      args, config: resolvePluginConfig(manifest, this.opts.read('ext-config/' + id)).config,
+    });
   }
   async callPlugin(id: string, action: string, args: Record<string, unknown> = {}) {
     if (!allowed.has(action)) throw Error('无效插件操作');

@@ -1,14 +1,65 @@
 // 已校验插件的协议适配器，内部 Worker 兼容同步存储 API。
-import { Worker } from 'node:worker_threads';
+import { isMainThread, MessageChannel, parentPort, receiveMessageOnPort, Worker, workerData } from 'node:worker_threads';
 import { createInterface } from 'node:readline';
+import { pathToFileURL } from 'node:url';
+import { instantiate } from '../packages/plugin-sdk/instantiate.mjs';
+
+// 扩展仅暴露私有存储和本次请求的配置快照，避免并发请求共享可变上下文。
+async function runExtension() {
+  const { entryPath, manifest } = workerData;
+  const mod = await import(pathToFileURL(entryPath).href);
+  const plugin = instantiate(mod.default ?? mod);
+  if (plugin?.id !== undefined && plugin.id !== manifest.id) throw Error('扩展标识不匹配');
+  if (manifest.pluginKind === 'middleware' ? typeof plugin?.middleware !== 'function'
+    : typeof plugin?.panelQuery !== 'function' && typeof plugin?.panelAction !== 'function')
+    throw Error('扩展入口无效');
+
+  function storage(op, key, value) {
+    const { port1, port2 } = new MessageChannel();
+    const signal = new Int32Array(new SharedArrayBuffer(4));
+    try {
+      parentPort.postMessage({ type: 'store', op, key, value, signal, reply: port2 }, [port2]);
+      if (Atomics.wait(signal, 0, 0, 5000) === 'timed-out') throw Error('插件存储超时');
+      const result = receiveMessageOnPort(port1)?.message;
+      if (!result?.ok) throw Error('插件存储不可用');
+      return result.value;
+    } finally {
+      port1.close();
+    }
+  }
+  const store = { read: key => storage('read', key), save: (key, value) => storage('save', key, value) };
+  function invoke(action, { config = {}, args = {}, hook, payload } = {}) {
+    const ctx = { manifest, store, config };
+    if (action === 'status') return { id: manifest.id, running: true };
+    if (action === 'middleware/invoke' && manifest.middleware?.hooks.includes(hook))
+      return plugin.middleware(ctx, hook, payload);
+    if (action === 'panel/query') {
+      if (!plugin.panelQuery && manifest.panel?.schema) return manifest.panel.schema;
+      return plugin.panelQuery(ctx, args);
+    }
+    if (action === 'panel/action' && plugin.panelAction) return plugin.panelAction(ctx, args);
+    throw Error('扩展不支持该操作');
+  }
+  parentPort.on('message', async ({ id, action, args, notification }) => {
+    try {
+      const value = await invoke(action, args);
+      if (!notification) parentPort.postMessage({ type: 'result', id, value });
+    } catch (error) {
+      if (!notification) parentPort.postMessage({ type: 'result', id, error: error?.message || '插件执行失败' });
+    }
+  });
+  parentPort.postMessage({ type: 'ready', protocolVersion: manifest.protocolVersion, power: false });
+}
+
+if (!isMainThread) await runExtension();
 const send = (frame) => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...frame }) + '\n');
 let worker, methods;
 let seq = 0;
 const waiting = new Map();
 const stop = () => process.exit(1);
-process.stdin.on('end', stop);
-process.stdout.on('error', stop);
-createInterface({ input: process.stdin }).on('line', (line) => {
+if (isMainThread) process.stdin.on('end', stop);
+if (isMainThread) process.stdout.on('error', stop);
+if (isMainThread) createInterface({ input: process.stdin }).on('line', (line) => {
   const frame = JSON.parse(line);
   if (frame.jsonrpc !== '2.0') return stop();
   const { id, method, params } = frame;
@@ -16,7 +67,7 @@ createInterface({ input: process.stdin }).on('line', (line) => {
     if (params.manifest.protocolVersion !== 1 && params.manifest.protocolVersion !== 2) return stop();
     if (params.manifest.pluginKind === 'middleware') methods = new Set(['middleware/invoke', 'status']);
     if (params.manifest.pluginKind === 'panel') methods = new Set(['panel/query', 'panel/action', 'status']);
-    worker = new Worker(new URL('./plugin-thread.mjs', import.meta.url), {
+    worker = new Worker(new URL(methods ? './plugin-process.mjs' : './plugin-thread.mjs', import.meta.url), {
       workerData: params,
       stdout: true,
       stderr: true,

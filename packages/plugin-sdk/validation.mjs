@@ -49,11 +49,119 @@ export function validateThemeTokens(tokens) {
   return out;
 }
 
+const presets = ['none', 'particles', 'aurora', 'grid-pulse', 'rain', 'spotlight'];
+const ranges = { opacity: [0, 1], speed: [0.2, 3], density: [0.2, 2] };
+const hostFields = [
+  { key: 'effectPreset', type: 'select', options: ['inherit', ...presets].map(value => ({ value })) },
+  ...['effectsEnabled', 'effectInteractive', 'customCssEnabled'].map(key => ({ key, type: 'boolean' })),
+  ...Object.entries(ranges).map(([name, [min, max]]) => ({
+    key: 'effect' + name[0].toUpperCase() + name.slice(1), type: 'number', min, max,
+  })),
+];
+
+function record(value) {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function validColor(value) {
+  if (typeof value !== 'string' || value.length > 128) return false;
+  if (/^#(?:[\da-f]{3,4}|[\da-f]{6}|[\da-f]{8})$/i.test(value)) return true;
+  const match = /^(rgb|rgba|hsl|hsla)\(([^()]+)\)$/i.exec(value);
+  if (!match) return false;
+  const parts = match[2].split(',').map(x => x.trim());
+  if (parts.length !== (match[1].length === 4 ? 4 : 3)) return false;
+  return parts.every((part, i) => {
+    const hsl = /^h/i.test(match[1]);
+    const percent = part.endsWith('%');
+    if (hsl && i < 3 && percent !== (i > 0)) return false;
+    if (!/^(?:\d+|\d*\.\d+)%?$/.test(part)) return false;
+    return Number.parseFloat(part) <= (percent ? 100 : i === 3 ? 1 : hsl ? 360 : 255);
+  });
+}
+
+export function sanitizeThemeCss(css) {
+  if (typeof css !== 'string' || css.length > 32768) throw Error('主题 CSS 无效或超过长度限制');
+  const unsafe = /@import|(?:url|expression|(?:-webkit-)?image-set|src)\s*\(|behavior\s*:|javascript\s*:|-moz-binding|<\/style|\\|\u0000/i;
+  if (unsafe.test(css) || unsafe.test(css.replace(/\/\*[\s\S]*?\*\//g, '')))
+    throw Error('主题 CSS 包含不安全的规则');
+  return css;
+}
+
+function validateEffects(effects) {
+  if (!record(effects) || !presets.includes(effects.preset) ||
+    Object.keys(effects).some(k => !['preset', ...Object.keys(ranges), 'interactive', 'colors'].includes(k)))
+    throw Error('主题 effects 声明无效');
+  for (const [key, [min, max]] of Object.entries(ranges)) {
+    const n = effects[key];
+    if (n !== undefined && (!Number.isFinite(n) || n < min || n > max)) throw Error('主题特效参数无效 ' + key);
+  }
+  const { interactive, colors } = effects;
+  if (interactive !== undefined && typeof interactive !== 'boolean') throw Error('主题 interactive 无效');
+  if (colors !== undefined && (!Array.isArray(colors) || colors.length > 6 || !colors.every(validColor)))
+    throw Error('主题特效颜色无效');
+  return effects;
+}
+
+function validValue(field, value) {
+  switch (field.type) {
+    case 'boolean': return typeof value === 'boolean';
+    case 'string': return typeof value === 'string';
+    case 'color': return validColor(value);
+    case 'select': return field.options.some(option => option.value === value);
+    case 'number': return Number.isFinite(value) &&
+      (field.min === undefined || value >= field.min) && (field.max === undefined || value <= field.max);
+    default: return false;
+  }
+}
+
+export function validateConfigSchema(schema) {
+  if (!Array.isArray(schema) || schema.length > 30) throw Error('configSchema 必须为最多 30 项的数组');
+  const keys = new Set();
+  const text = v => typeof v === 'string' && v.trim().length > 0;
+  for (const field of schema) {
+    if (!record(field) || !text(field.key) || !/^[a-zA-Z_][\w.-]{0,63}$/.test(field.key) ||
+      ['__proto__', 'prototype', 'constructor'].includes(field.key) || keys.has(field.key) || !text(field.label) ||
+      !['boolean', 'string', 'number', 'select', 'color'].includes(field.type) ||
+      Object.keys(field).some(k => !['key','label','type','description','default','placeholder','min','max','step','options'].includes(k)) ||
+      ['description', 'placeholder'].some(k => field[k] !== undefined && typeof field[k] !== 'string'))
+      throw Error('configSchema 字段无效或重复');
+    keys.add(field.key);
+    if (['min', 'max', 'step'].some(k => field[k] !== undefined && (field.type !== 'number' || !Number.isFinite(field[k]))) ||
+      field.min > field.max || field.step <= 0) throw Error('configSchema 数值范围无效');
+    const options = field.options;
+    if (field.type === 'select' ? !Array.isArray(options) || !options.length ||
+      options.some(o => !record(o) || !text(o.value) || !text(o.label) ||
+        Object.keys(o).some(k => !['value', 'label'].includes(k))) ||
+      new Set(options.map(o => o.value)).size !== options.length : options !== undefined)
+      throw Error('configSchema options 无效');
+    if (field.default !== undefined && !validValue(field, field.default)) throw Error('configSchema 默认值无效');
+  }
+  return schema;
+}
+
+// 升级后忽略旧版本遗留的失效字段，主动保存时严格拒绝无效输入。
+export function resolvePluginConfig(manifest, saved, patch = {}) {
+  const configSchema = manifest.configSchema ?? [];
+  const fields = new Map(configSchema.map(field => [field.key, field]));
+  if (manifest.pluginKind === 'theme')
+    for (const field of hostFields) if (!fields.has(field.key)) fields.set(field.key, field);
+  const defaults = Object.fromEntries(configSchema.filter(f => f.default !== undefined).map(f => [f.key, f.default]));
+  if (!record(patch)) throw Error('插件配置必须为对象');
+  const overrides = {};
+  for (const source of [record(saved) ? saved : {}, patch]) {
+    for (const [key, value] of Object.entries(source)) {
+      if (fields.has(key) && validValue(fields.get(key), value)) overrides[key] = value;
+      else if (source === patch) throw Error('插件配置字段或值无效 ' + key);
+    }
+  }
+  return { configSchema, defaults, overrides, config: { ...defaults, ...overrides } };
+}
+
 export function validateThemeContribution(theme) {
   if (!theme || typeof theme !== 'object' || Array.isArray(theme)) {
     throw Error('主题插件缺少有效的 theme 声明');
   }
-  const allowedKeys = new Set(['id', 'name', 'mode', 'tokens', 'variants']);
+  const allowedKeys = new Set(['id', 'name', 'mode', 'tokens', 'variants', 'css', 'effects']);
   if (Object.keys(theme).some((k) => !allowedKeys.has(k))) {
     throw Error('主题声明包含未知字段');
   }
@@ -78,7 +186,9 @@ export function validateThemeContribution(theme) {
     variants = { dark: checked(theme.variants.dark), light: checked(theme.variants.light) };
   }
   const tokens = theme.tokens === undefined && variants ? undefined : validateThemeTokens(theme.tokens);
-  return { id: theme.id, name, mode: theme.mode, ...(tokens && { tokens }), ...(variants && { variants }) };
+  return { id: theme.id, name, mode: theme.mode,
+    ...(theme.css !== undefined && { css: sanitizeThemeCss(theme.css) }),
+    ...(theme.effects !== undefined && { effects: validateEffects(theme.effects) }), ...(tokens && { tokens }), ...(variants && { variants }) };
 }
 
 export const MIDDLEWARE_HOOKS = ['pre-route', 'pre-generate', 'post-generate', 'on-task-error'];
@@ -288,7 +398,7 @@ export function validatePanelContribution(panel, dynamic = false) {
   if (!panel || typeof panel !== 'object' || Array.isArray(panel)) {
     throw Error('面板插件缺少有效的 panel 声明');
   }
-  const allowedKeys = new Set(['label', 'group', 'order', 'schema', 'refreshable']);
+  const allowedKeys = new Set(['label', 'group', 'order', 'schema', 'refreshable', 'icon']);
   if (Object.keys(panel).some((k) => !allowedKeys.has(k))) {
     throw Error('面板声明包含未知字段');
   }
@@ -310,7 +420,9 @@ export function validatePanelContribution(panel, dynamic = false) {
   if (panel.refreshable !== undefined && typeof panel.refreshable !== 'boolean')
     throw Error('面板 refreshable 必须为布尔值');
   const schema = dynamic && panel.schema === undefined ? undefined : validatePanelSchema(panel.schema);
-  return { label, group, order, ...(schema && { schema }),
+  if (panel.icon !== undefined && (typeof panel.icon !== 'string' || !/^[a-z0-9-]{1,32}$/.test(panel.icon)))
+    throw Error('panel.icon 无效');
+  return { label, group, order, ...(panel.icon && { icon: panel.icon }), ...(schema && { schema }),
     ...(panel.refreshable !== undefined && { refreshable: panel.refreshable }) };
 }
 
@@ -796,6 +908,7 @@ export function validatePrerequisites(raw) {
 }
 
 export function codeFiles(pkg, m) {
+  if (m?.configSchema !== undefined) validateConfigSchema(m.configSchema);
   const extension = m?.pluginKind === 'middleware' || m?.pluginKind === 'panel';
   if (m?.pluginKind === 'middleware') validateMiddlewareContribution(m.middleware);
   if (m?.pluginKind === 'panel') validatePanelContribution(m.panel, true);

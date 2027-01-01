@@ -27,7 +27,7 @@ import { executor, resultText, parseBackupPayload, resolveBackupPath } from './e
 import { HealthTracker } from './health.js';
 import { formatUnavailableReason, rankAccounts } from './entitlements.js';
 // @ts-expect-error SDK 校验模块没有独立的 .d.mts 声明
-import { validatePanelSchema } from '../../plugin-sdk/validation.mjs';
+import { resolvePluginConfig, validatePanelSchema } from '../../plugin-sdk/validation.mjs';
 import { router, fetchHttpModels, sendAsset } from './routes.js';
 import { localProviders } from './local-providers.js';
 import { PluginHost } from './plugin-host.js';
@@ -524,6 +524,7 @@ function run(action: string, a: any): Promise<any> {
       'reloadDevPlugin',
       'toggleCorePlugin',
       'saveCorePluginConfig',
+      'savePluginConfig',
       'applyWorkspaceProfile',
     ].includes(action)
   )
@@ -778,6 +779,10 @@ async function dispatch(action: string, a: any): Promise<any> {
           id: cur.theme.id,
           name: cur.theme.name,
           mode: cur.theme.mode,
+          ...('css' in cur.theme && { css: cur.theme.css }),
+          ...(cur.theme.effects && { effects: cur.theme.effects }),
+          configSchema: cur.configSchema ?? [],
+          config: resolvePluginConfig(cur, read('ext-config/' + cur.id)).config,
           builtin: false,
           pluginId: cur.id,
           ...(cur.theme.variants ? { variants: cur.theme.variants } : {}),
@@ -794,6 +799,8 @@ async function dispatch(action: string, a: any): Promise<any> {
             pluginId: cur.id,
             name: cur.name || cur.id,
             label: panel.label,
+            ...(cur.icon && { icon: cur.icon }),
+            ...(panel.icon && { panelIcon: panel.icon }),
             group: panel.group || 'extensions',
             order: typeof panel.order === 'number' && Number.isFinite(panel.order) ? panel.order : 100,
             schema: panel.schema,
@@ -953,6 +960,23 @@ async function dispatch(action: string, a: any): Promise<any> {
       if (httpExt || !pluginHost.has(a.product) || products.some(p => p.id === a.product && p.adapter === 'node-stdio'))
         throw Error('仅支持已启用的网页账号');
       return pluginHost.callPlugin(a.product, action, { id: a.id, profileId: a.profileId, masked: a.masked });
+    }
+    case 'pluginConfig':
+    case 'savePluginConfig': {
+      const { id } = a;
+      const item = devMounts.get(id)?.item ?? (Object.hasOwn(installed, id) && installed[id]?.current);
+      if (typeof id !== 'string' || !item) throw Error('插件不存在');
+      const key = 'ext-config/' + id;
+      const writing = action === 'savePluginConfig';
+      if (writing && a.reset !== undefined && typeof a.reset !== 'boolean') throw Error('reset 必须为布尔值');
+      const reset = writing && a.reset === true;
+      const { configSchema, defaults, overrides, config } = resolvePluginConfig(
+        item, reset ? undefined : read(key), writing && !reset ? a.config : undefined,
+      );
+      if (!writing) return { id, configSchema, defaults, config };
+      if (reset) db.prepare('DELETE FROM config WHERE id=?').run(key);
+      else save(key, overrides);
+      return { id, config };
     }
     case 'panelQuery':
     case 'panelAction': {
@@ -1443,6 +1467,7 @@ async function dispatch(action: string, a: any): Promise<any> {
       }
       if (action === 'uninstall') {
         delete installed[a.id];
+        db.prepare('DELETE FROM config WHERE id=?').run('ext-config/' + a.id);
         if (isProvider(old.current)) saveHttpAccounts(a.id, []);
         db.prepare('DELETE FROM config WHERE id GLOB ? OR id GLOB ?').run('plugin/' + a.id + '/*', 'alias/' + a.id + '/*');
       }

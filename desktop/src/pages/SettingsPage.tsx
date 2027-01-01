@@ -1,14 +1,31 @@
 import React, { useEffect, useState } from 'react';
-import { Badge, Button, Panel, Select, Spinner, type ThemeMode } from '../components.js';
+import {
+  Badge,
+  Button,
+  Panel,
+  Select,
+  Spinner,
+  detectSystemPrefersDark,
+  resolveTheme,
+  type ThemeMode,
+} from '../components.js';
 import { formatAppVersion, type AppUpdateInfo } from '../modals/AppUpdateModal.js';
 
 export type RegisteredThemeItem = {
   id: string;
   name: string;
-  mode: 'dark' | 'light';
+  mode: 'dark' | 'light' | 'dual';
   builtin?: boolean;
   pluginId?: string;
   tokens?: Record<string, string>;
+  variants?: {
+    dark?: Record<string, string> | { tokens?: Record<string, string> };
+    light?: Record<string, string> | { tokens?: Record<string, string> };
+  };
+  effects?: unknown;
+  css?: string;
+  themeCss?: string;
+  config?: Record<string, unknown>;
 };
 
 export type DesktopSettings = {
@@ -186,12 +203,50 @@ function SwitchRow({
 
 const SAFE_SWATCH_COLOR_RE = /^(#[0-9a-fA-F]{3,8}|rgba?\([^;{}()]+\)|hsla?\([^;{}()]+\))$/;
 
-function resolveThemeSwatch(item: RegisteredThemeItem): string {
-  const accent = item.tokens?.['--prism-accent'];
+function tokensFromThemeVariant(variant: unknown): Record<string, string> | undefined {
+  if (!variant || typeof variant !== 'object' || Array.isArray(variant)) return undefined;
+  const rec = variant as { tokens?: Record<string, string> };
+  if (rec.tokens && typeof rec.tokens === 'object' && !Array.isArray(rec.tokens)) {
+    return rec.tokens;
+  }
+  return rec as Record<string, string>;
+}
+
+function resolveThemeTokens(item: RegisteredThemeItem, resolved: 'dark' | 'light'): Record<string, string> | undefined {
+  const fromVariant = tokensFromThemeVariant(item.variants?.[resolved]);
+  if (fromVariant) return fromVariant;
+  return item.tokens;
+}
+
+function resolveThemeSwatch(item: RegisteredThemeItem, resolved: 'dark' | 'light'): string {
+  const tokens = resolveThemeTokens(item, resolved);
+  const accent = tokens?.['--prism-accent'];
   if (typeof accent === 'string' && SAFE_SWATCH_COLOR_RE.test(accent.trim())) {
     return accent.trim();
   }
-  return item.mode === 'light' ? '#4f5ef0' : '#7c8cff';
+  return resolved === 'light' || item.mode === 'light' ? '#4f5ef0' : '#7c8cff';
+}
+
+function themeModeLabel(item: RegisteredThemeItem): string {
+  if (item.mode === 'dual' || Boolean(item.variants?.dark || item.variants?.light)) return '双模式';
+  return item.mode === 'light' ? '浅色' : '深色';
+}
+
+function themeHasEffects(item: RegisteredThemeItem): boolean {
+  if (!item.effects) return false;
+  if (typeof item.effects === 'string') return item.effects.length > 0 && item.effects !== 'off' && item.effects !== 'none';
+  if (typeof item.effects === 'object') {
+    const preset = (item.effects as any).preset ?? (item.effects as any).effectPreset;
+    return typeof preset === 'string' && preset.length > 0 && preset !== 'none' && preset !== 'off';
+  }
+  return false;
+}
+
+function themeHasCss(item: RegisteredThemeItem): boolean {
+  return Boolean(
+    (typeof item.css === 'string' && item.css.trim()) ||
+      (typeof item.themeCss === 'string' && item.themeCss.trim()),
+  );
 }
 
 export function SettingsPage({
@@ -259,6 +314,7 @@ export function SettingsPage({
       ? 'general'
       : section;
   const externalThemes = registeredThemes.filter((item) => item && !item.builtin);
+  const resolvedAppearance = resolveTheme(themeMode, detectSystemPrefersDark());
   const enableTray = settings.enableTray !== false;
   const closeToBackground = settings.closeToBackground !== false;
   const autoLaunch = settings.autoLaunch === true;
@@ -319,6 +375,7 @@ export function SettingsPage({
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                     {externalThemes.map((item) => {
                       const active = activeThemeId === item.id;
+                      const modeLabel = themeModeLabel(item);
                       return (
                         <button
                           key={item.id}
@@ -338,17 +395,27 @@ export function SettingsPage({
                               <span
                                 aria-hidden="true"
                                 className="size-3.5 rounded-full border border-edge-strong shrink-0"
-                                style={{ backgroundColor: resolveThemeSwatch(item) }}
+                                style={{ backgroundColor: resolveThemeSwatch(item, resolvedAppearance) }}
                               />
                               <span className="text-[13px] font-medium text-ink truncate">{item.name}</span>
                             </span>
                             <span className="text-[10.5px] text-muted shrink-0">
-                              {active ? '当前使用' : item.mode === 'light' ? '浅色' : '深色'}
+                              {active ? `当前使用 · ${modeLabel}` : modeLabel}
                             </span>
                           </div>
                           {item.pluginId && (
                             <div className="text-[11px] font-mono text-muted truncate mt-1">
                               {item.pluginId}
+                            </div>
+                          )}
+                          {(themeHasEffects(item) || themeHasCss(item)) && (
+                            <div className="flex items-center flex-wrap gap-1 mt-1.5">
+                              {themeHasEffects(item) && (
+                                <Badge value="含特效" tone="neutral" className="h-5 px-1.5 text-[10.5px] leading-none" />
+                              )}
+                              {themeHasCss(item) && (
+                                <Badge value="动态样式" tone="neutral" className="h-5 px-1.5 text-[10.5px] leading-none" />
+                              )}
                             </div>
                           )}
                         </button>

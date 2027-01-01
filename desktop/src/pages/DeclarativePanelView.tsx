@@ -126,10 +126,12 @@ export type RegisteredPanelItem = {
   schema?: PanelSchema;
   dynamic?: boolean;
   refreshable?: boolean;
+  icon?: string;
+  panelIcon?: string;
 };
 
 export type DeclarativePanelViewProps = {
-  panel: Pick<RegisteredPanelItem, 'id' | 'pluginId' | 'name' | 'label' | 'schema'>;
+  panel: Pick<RegisteredPanelItem, 'id' | 'pluginId' | 'name' | 'label' | 'schema' | 'group'>;
   onCopy?: (text: string, msg?: string) => void;
   dynamic?: boolean;
   loading?: boolean;
@@ -348,7 +350,7 @@ export function DeclarativePanelView({
     <div className="pad min-w-0 flex flex-col gap-4 lg:gap-5">
       <div className="flex items-center flex-wrap gap-2 text-xs text-muted">
         <Tag accent className="h-5 px-1.5 text-[10.5px] leading-none shrink-0">
-          扩展面板
+          {panel.group === 'workspace' ? '工作区' : panel.group === 'manage' ? '管理' : '扩展面板'}
         </Tag>
         <span className="font-mono text-[11px] text-soft">{panel.pluginId}</span>
         {(subtitle || (panel.name && panel.name !== panel.label)) && (
