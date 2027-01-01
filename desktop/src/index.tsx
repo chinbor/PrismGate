@@ -10,7 +10,6 @@ import {
   Button,
   Row,
   Empty,
-  Panel,
   LoadingState,
   Notice,
   PageHeader,
@@ -41,6 +40,13 @@ import { StatsPage } from './pages/StatsPage.js';
 import { AccessPage } from './pages/AccessPage.js';
 import { SettingsPage } from './pages/SettingsPage.js';
 import { PluginAboutView } from './pages/PluginAboutView.js';
+import { NonProviderPluginDetail } from './pages/NonProviderPluginDetail.js';
+import {
+  ThemeEffectsCanvas,
+  applyCustomThemeCss,
+  readThemeCss,
+  resolveThemeEffects,
+} from './ThemeEffectsCanvas.js';
 import { PluginsPage, findCommunityUpdate, findOfficialUpdate } from './pages/PluginsPage.js';
 import { AppModals } from './modals/AppModals.js';
 import { AppUpdateModal, type AppUpdateInfo } from './modals/AppUpdateModal.js';
@@ -241,7 +247,14 @@ function enrichRegisteredThemes(themes: any[], installed: any[]): any[] {
   const byThemeId = new Map<string, any>();
   for (const rec of installed || []) {
     const theme = rec?.current?.theme;
-    if (rec?.current?.pluginKind === 'theme' && theme?.id) byThemeId.set(theme.id, theme);
+    if (rec?.current?.pluginKind === 'theme' && theme?.id) {
+      byThemeId.set(theme.id, {
+        ...theme,
+        pluginId: rec.current.id,
+        css: readThemeCss(theme, rec.current),
+        config: rec.config || rec.current.config || theme.config,
+      });
+    }
   }
   return themes.map((item) => {
     const full = item?.id ? byThemeId.get(item.id) : undefined;
@@ -249,10 +262,193 @@ function enrichRegisteredThemes(themes: any[], installed: any[]): any[] {
     return {
       ...item,
       mode: item.mode || full.mode,
+      pluginId: item.pluginId || full.pluginId,
       ...(full.tokens && !item.tokens ? { tokens: full.tokens } : {}),
       ...(full.variants ? { variants: full.variants } : {}),
+      ...(full.effects && !item.effects ? { effects: full.effects } : {}),
+      ...(full.css && !item.css ? { css: full.css, themeCss: full.css } : {}),
+      ...(full.config && !item.config ? { config: full.config } : {}),
     };
   });
+}
+
+const UNSAFE_PANEL_SVG_RE =
+  /<script\b|<foreignObject\b|<iframe\b|<object\b|<embed\b|\bon[a-z]+\s*=|javascript:|data:|(?:xlink:)?href\s*=\s*["']?\s*(?:https?:|\/\/|javascript:)/i;
+
+function svgIconDataUrl(raw?: string): string | undefined {
+  if (typeof raw !== 'string' || !raw.trim()) return undefined;
+  const trimmed = raw.trim();
+  if (trimmed.startsWith('data:image/svg+xml;base64,')) {
+    return trimmed.length <= 24576 ? trimmed : undefined;
+  }
+  if (trimmed.length > 16384) return undefined;
+  if (!/^(?:<\?xml[^>]*\?>\s*)?<svg\b[\s\S]*<\/svg>$/i.test(trimmed)) return undefined;
+  if (UNSAFE_PANEL_SVG_RE.test(trimmed)) return undefined;
+  return 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(trimmed);
+}
+
+function PanelGlyph({ name }: { name: string }) {
+  const common = {
+    width: 18,
+    height: 18,
+    viewBox: '0 0 24 24',
+    fill: 'none',
+    stroke: 'currentColor',
+    strokeWidth: 1.8,
+    strokeLinecap: 'round' as const,
+    strokeLinejoin: 'round' as const,
+    'aria-hidden': true,
+  };
+  if (name === 'radar') {
+    return (
+      <svg {...common}>
+        <circle cx="12" cy="12" r="8.5" />
+        <circle cx="12" cy="12" r="4.5" />
+        <path d="M12 12 L18.5 7.5" />
+      </svg>
+    );
+  }
+  if (name === 'gauge') {
+    return (
+      <svg {...common}>
+        <path d="M5 16a8 8 0 1 1 14 0" />
+        <path d="M12 16 L16 10" />
+      </svg>
+    );
+  }
+  if (name === 'activity') {
+    return (
+      <svg {...common}>
+        <path d="M3 12h4l2.2-6 3.6 12 2.2-6H21" />
+      </svg>
+    );
+  }
+  if (name === 'chart') {
+    return (
+      <svg {...common}>
+        <path d="M4 19V9" />
+        <path d="M10 19V5" />
+        <path d="M16 19v-7" />
+        <path d="M22 19H2" />
+      </svg>
+    );
+  }
+  if (name === 'shield') {
+    return (
+      <svg {...common}>
+        <path d="M12 3.5 19 6.5v5.2c0 4.2-2.8 7.3-7 8.8-4.2-1.5-7-4.6-7-8.8V6.5L12 3.5Z" />
+      </svg>
+    );
+  }
+  if (name === 'terminal') {
+    return (
+      <svg {...common}>
+        <rect x="3.5" y="5" width="17" height="14" rx="2" />
+        <path d="M7 10.5 10 13 7 15.5" />
+        <path d="M12.5 15.5H17" />
+      </svg>
+    );
+  }
+  if (name === 'layers') {
+    return (
+      <svg {...common}>
+        <path d="M12 4 20 8.5 12 13 4 8.5 12 4Z" />
+        <path d="M4 12.5 12 17l8-4.5" />
+        <path d="M4 16.5 12 21l8-4.5" />
+      </svg>
+    );
+  }
+  if (name === 'grid') {
+    return (
+      <svg {...common}>
+        <rect x="4" y="4" width="6.5" height="6.5" rx="1.2" />
+        <rect x="13.5" y="4" width="6.5" height="6.5" rx="1.2" />
+        <rect x="4" y="13.5" width="6.5" height="6.5" rx="1.2" />
+        <rect x="13.5" y="13.5" width="6.5" height="6.5" rx="1.2" />
+      </svg>
+    );
+  }
+  if (name === 'sparkles') {
+    return (
+      <svg {...common}>
+        <path d="M12 3.5 13.4 8.6 18.5 10 13.4 11.4 12 16.5 10.6 11.4 5.5 10 10.6 8.6 12 3.5Z" />
+        <path d="M18.5 15.5 19.2 17.6 21.3 18.3 19.2 19 18.5 21.1 17.8 19 15.7 18.3 17.8 17.6 18.5 15.5Z" />
+      </svg>
+    );
+  }
+  return (
+    <svg {...common}>
+      <rect x="4" y="4" width="7" height="7" rx="1.4" />
+      <rect x="13" y="4" width="7" height="7" rx="1.4" />
+      <rect x="4" y="13" width="7" height="7" rx="1.4" />
+      <path d="M16.5 13.2v6.6M13.2 16.5h6.6" />
+    </svg>
+  );
+}
+
+function PanelNavIcon({ panel }: { panel: RegisteredPanelItem }) {
+  const dataUrl = svgIconDataUrl(panel.icon);
+  if (dataUrl) {
+    return (
+      <div className="inline-flex size-[18px] items-center justify-center shrink-0 overflow-hidden rounded-[5px]">
+        <img src={dataUrl} alt="" width={18} height={18} className="size-[18px] object-contain" />
+      </div>
+    );
+  }
+  return (
+    <div className="inline-flex size-[18px] items-center justify-center shrink-0 text-soft">
+      <PanelGlyph name={panel.panelIcon || 'puzzle'} />
+    </div>
+  );
+}
+
+function Breadcrumb({
+  items,
+}: {
+  items: Array<{ label: string; onClick?: () => void }>;
+}) {
+  return (
+    <nav aria-label="面包屑" className="flex items-center gap-1.5 min-w-0 overflow-hidden flex-1">
+      {items.map((item, index) => {
+        const last = index === items.length - 1;
+        return (
+          <React.Fragment key={`${item.label}-${index}`}>
+            {index > 0 && <span className="text-muted shrink-0">/</span>}
+            {item.onClick && !last ? (
+              <button
+                type="button"
+                onClick={item.onClick}
+                className="text-soft text-[13px] font-medium hover:text-ink truncate bg-transparent border-0 p-0 cursor-pointer"
+              >
+                {item.label}
+              </button>
+            ) : (
+              <span
+                className={
+                  last
+                    ? 'text-[14px] text-ink font-semibold truncate'
+                    : 'text-soft text-[13px] font-medium truncate'
+                }
+              >
+                {item.label}
+              </span>
+            )}
+          </React.Fragment>
+        );
+      })}
+    </nav>
+  );
+}
+
+function pageGroupLabel(pageIndex: number): '工作区' | '管理' {
+  return [4, 5, 8, 6].includes(pageIndex) ? '管理' : '工作区';
+}
+
+function panelGroupTitle(panel: RegisteredPanelItem): string {
+  const group = panelGroupOf(panel);
+  if (group === 'workspace') return '工作区';
+  if (group === 'manage') return '管理';
+  return '扩展面板';
 }
 
 function extractPanelSchema(payload: any): PanelSchema | null {
@@ -263,126 +459,6 @@ function extractPanelSchema(payload: any): PanelSchema | null {
     return payload as PanelSchema;
   }
   return null;
-}
-
-function NonProviderPluginDetail({
-  ext,
-  pack,
-  logo,
-  loading,
-  registeredPanels,
-  activeThemeId,
-  onToggle,
-  onOpenVersions,
-  onRollback,
-  onUninstall,
-  onApplyTheme,
-  onOpenPanel,
-}: {
-  ext: any;
-  pack: any;
-  logo: React.ReactNode;
-  loading: boolean;
-  registeredPanels: RegisteredPanelItem[];
-  activeThemeId: string;
-  onToggle: () => void;
-  onOpenVersions: () => void;
-  onRollback: () => void;
-  onUninstall: () => void;
-  onApplyTheme: (themeId: string) => void;
-  onOpenPanel: (panelId: string) => void;
-}) {
-  const kind = pluginKindOf(ext) || (pack?.theme ? 'theme' : pack?.panel ? 'panel' : '');
-  const enabled = Boolean(ext?.enabled);
-  const description = pack?.summary || pack?.description || pack?.theme?.name || pack?.panel?.label || '';
-  const permissions = pack?.permissions;
-  const themeId = pack?.theme?.id;
-  const panelItem = registeredPanels.find((item) => item.pluginId === pack?.id || item.id === pack?.id);
-  const canRollback = Boolean(ext?.previous || (Array.isArray(ext?.history) && ext.history.length > 0));
-
-  return (
-    <div className="pad min-w-0 flex flex-col gap-4 lg:gap-5">
-      <Panel className="mb-0">
-        <div className="flex items-start justify-between flex-wrap gap-3">
-          <div className="flex items-center gap-3 min-w-0 flex-1">
-            {logo}
-            <div className="min-w-0">
-              <div className="flex items-center flex-wrap gap-2">
-                <b className="text-[15px] font-semibold text-ink tracking-tight">{pack?.name || pack?.id}</b>
-                {pack?.version && <span className="text-[11px] font-mono text-muted">v{pack.version}</span>}
-                <Tag accent className="h-5 px-1.5 text-[10.5px] leading-none">
-                  {pluginKindLabel(kind)}
-                </Tag>
-                <Badge good={enabled} value={enabled ? '已启用' : '已停用'} />
-              </div>
-              {description && <p className="m-0 mt-1.5 text-xs text-soft leading-relaxed">{description}</p>}
-            </div>
-          </div>
-        </div>
-
-        {permissions && (
-          <div className="mt-4 pt-3 border-t border-edge/70 flex items-center flex-wrap gap-1.5">
-            <small className="text-[11px] text-muted mr-1">声明权限</small>
-            {permissions.network?.length > 0 && (
-              <Tag className="h-6 leading-none">外网：{permissions.network.join(', ')}</Tag>
-            )}
-            {permissions.cli?.length > 0 && <Tag className="h-6 leading-none">CLI：{permissions.cli.join(', ')}</Tag>}
-            {typeof permissions.browser === 'boolean' && (
-              <Tag className="h-6 leading-none">浏览器：{permissions.browser ? '需要' : '不需要'}</Tag>
-            )}
-            {permissions.filesystem && (
-              <Tag className="h-6 leading-none">
-                文件：
-                {permissions.filesystem === 'none'
-                  ? '无'
-                  : permissions.filesystem === 'plugin-data'
-                    ? '插件数据目录'
-                    : '宿主目录'}
-              </Tag>
-            )}
-          </div>
-        )}
-
-        <div className="flex items-center flex-wrap gap-2 mt-4 pt-3 border-t border-edge/70">
-          {kind === 'theme' && themeId && (
-            <Button
-              size="sm"
-              variant="primary"
-              disabled={loading || !enabled}
-              onClick={() => onApplyTheme(activeThemeId === themeId ? '' : themeId)}
-            >
-              {activeThemeId === themeId ? '恢复默认主题' : '一键应用主题'}
-            </Button>
-          )}
-          {kind === 'panel' && (
-            <Button
-              size="sm"
-              variant="primary"
-              disabled={loading || !enabled || !panelItem}
-              onClick={() => panelItem && onOpenPanel(panelItem.id)}
-            >
-              一键打开面板
-            </Button>
-          )}
-          <Button size="sm" disabled={loading} onClick={onToggle}>
-            {enabled ? '停用' : '启用'}
-          </Button>
-          <Button size="sm" disabled={loading} onClick={onOpenVersions}>
-            版本历史
-          </Button>
-          {canRollback && ext?.previous && (
-            <Button size="sm" disabled={loading} onClick={onRollback}>
-              回滚至 v{ext.previous.version}
-            </Button>
-          )}
-          <span className="fill" />
-          <Button size="sm" variant="danger" disabled={loading} onClick={onUninstall}>
-            卸载
-          </Button>
-        </div>
-      </Panel>
-    </div>
-  );
 }
 
 function App() {
@@ -462,7 +538,8 @@ function App() {
       section: 'general' | 'runtime' | 'cache' | 'diag';
       seq: number;
     } | null>(null),
-    [seq, refresh] = useState(0);
+    [seq, refresh] = useState(0),
+    [activeThemePluginConfig, setActiveThemePluginConfig] = useState<Record<string, any>>({});
   const previewSeqRef = useRef(0);
   const versionSeqRef = useRef(0);
 
@@ -478,9 +555,21 @@ function App() {
       ),
     [cat.registeredThemes, cat.installed],
   );
-  const registeredPanels: RegisteredPanelItem[] = Array.isArray(cat.registeredPanels)
-      ? [...cat.registeredPanels].sort((a, b) => (a.order ?? 100) - (b.order ?? 100))
-      : [],
+  const registeredPanels: RegisteredPanelItem[] = useMemo(() => {
+      const raw = Array.isArray(cat.registeredPanels) ? [...cat.registeredPanels] : [];
+      const installed = Array.isArray(cat.installed) ? cat.installed : [];
+      return raw
+        .map((item: RegisteredPanelItem) => {
+          const rec = installed.find((entry: any) => entry?.current?.id === item.pluginId || entry?.current?.id === item.id);
+          const cur = rec?.current;
+          return {
+            ...item,
+            icon: item.icon || cur?.icon,
+            panelIcon: item.panelIcon || cur?.panel?.panelIcon || cur?.panel?.icon || cur?.panelIcon,
+          };
+        })
+        .sort((a, b) => (a.order ?? 100) - (b.order ?? 100));
+    }, [cat.registeredPanels, cat.installed]),
     workspacePanels = registeredPanels.filter((item) => panelGroupOf(item) === 'workspace'),
     managePanels = registeredPanels.filter((item) => panelGroupOf(item) === 'manage'),
     extensionPanels = registeredPanels.filter((item) => panelGroupOf(item) === 'extensions'),
@@ -596,6 +685,61 @@ function App() {
       syncOverlay(prefersDark ? 'dark' : 'light');
     });
   }, [themeMode, activeCustomTheme]);
+
+  const activeThemePack = useMemo(() => {
+    if (!activeCustomTheme) return undefined;
+    const pluginId = activeCustomTheme.pluginId;
+    const rec = (cat.installed || []).find(
+      (entry: any) =>
+        entry?.current?.id === pluginId ||
+        entry?.current?.theme?.id === activeCustomTheme.id,
+    );
+    return rec?.current;
+  }, [activeCustomTheme, cat.installed]);
+
+  const activeThemeConfig = useMemo(() => {
+    return {
+      ...(activeCustomTheme?.config && typeof activeCustomTheme.config === 'object' ? activeCustomTheme.config : {}),
+      ...activeThemePluginConfig,
+    };
+  }, [activeCustomTheme, activeThemePluginConfig]);
+
+  const activeThemeEffects = useMemo(
+    () => (activeCustomTheme ? resolveThemeEffects(activeCustomTheme, activeThemeConfig) : null),
+    [activeCustomTheme, activeThemeConfig],
+  );
+
+  useEffect(() => {
+    const pluginId = activeCustomTheme?.pluginId || activeThemePack?.id;
+    if (!pluginId) {
+      setActiveThemePluginConfig({});
+      return;
+    }
+    let cancelled = false;
+    api('pluginConfig', { id: pluginId })
+      .then((res) => {
+        if (!cancelled) setActiveThemePluginConfig(res?.config && typeof res.config === 'object' ? res.config : {});
+      })
+      .catch(() => {
+        if (!cancelled) setActiveThemePluginConfig({});
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeCustomTheme?.pluginId, activeCustomTheme?.id, activeThemePack?.id, seq]);
+
+  useEffect(() => {
+    if (!activeCustomTheme) {
+      applyCustomThemeCss('');
+      return;
+    }
+    const css = readThemeCss(activeCustomTheme, activeThemePack);
+    const cssEnabled = activeThemeConfig.customCssEnabled !== false;
+    applyCustomThemeCss(cssEnabled ? css : '');
+    return () => {
+      applyCustomThemeCss('');
+    };
+  }, [activeCustomTheme, activeThemePack, activeThemeConfig.customCssEnabled]);
 
   const changeTheme = (next: ThemeMode) => {
     const normalized = normalizeThemeMode(next);
@@ -1499,6 +1643,7 @@ function App() {
     if (details && nonProviderExt && ext?.current) {
       return (
         <NonProviderPluginDetail
+          key={product}
           ext={ext}
           pack={pack}
           logo={logo(pack?.icon ? pack : ext.current)}
@@ -1521,6 +1666,22 @@ function App() {
             M('');
             E('');
           }}
+          onLoadConfig={() => api('pluginConfig', { id: product })}
+          onSaveConfig={async (config, reset) => {
+            const res = await api('savePluginConfig', { id: product, config, reset: Boolean(reset) });
+            if (activeCustomTheme && (activeCustomTheme.pluginId === product || activeThemePack?.id === product)) {
+              setActiveThemePluginConfig(res?.config && typeof res.config === 'object' ? res.config : {});
+            }
+            return res;
+          }}
+          onCatalogRefresh={() => reload()}
+          onToast={showToast}
+          onCopy={copyText}
+          onOpenUrl={(url) =>
+            work(async () => {
+              await api('openUrl', { url });
+            })
+          }
         />
       );
     }
@@ -2124,8 +2285,29 @@ function App() {
         );
     }
   }
+  const effectsVisible = Boolean(activeThemeEffects?.enabled && activeThemeEffects.preset);
+  const breadcrumbItems = activePanel
+    ? [
+        { label: panelGroupTitle(activePanel) },
+        { label: activePanel.label },
+      ]
+    : details
+      ? [
+          { label: '工作区' },
+          { label: '插件', onClick: () => setPage(1) },
+          { label: title || pack?.name || '插件详情' },
+        ]
+      : [
+          { label: pageGroupLabel(page) },
+          { label: nav[page] },
+        ];
   return (
-    <section className={'app' + (sidebarCollapsed ? ' sidebar-collapsed' : '')}>
+    <>
+    <ThemeEffectsCanvas effects={activeThemeEffects} />
+    <section
+      className={'app relative z-[1]' + (sidebarCollapsed ? ' sidebar-collapsed' : '')}
+      style={effectsVisible ? { background: 'transparent' } : undefined}
+    >
       <div className="sidebar-wrap relative flex shrink-0">
       <aside>
         <div className="sidebar-top flex items-center shrink-0">
@@ -2177,7 +2359,7 @@ function App() {
                     E('');
                   }}
                 >
-                  <Icon i={0} />
+                  <PanelNavIcon panel={panelItem} />
                   <span className="truncate">{panelItem.label}</span>
                 </NavItem>
               ))}
@@ -2200,7 +2382,7 @@ function App() {
                         E('');
                       }}
                     >
-                      <Icon i={0} />
+                      <PanelNavIcon panel={panelItem} />
                       <span className="truncate">{panelItem.label}</span>
                     </NavItem>
                   ))}
@@ -2240,7 +2422,7 @@ function App() {
                     E('');
                   }}
                 >
-                  <Icon i={0} />
+                  <PanelNavIcon panel={panelItem} />
                   <span className="truncate">{panelItem.label}</span>
                 </NavItem>
               ))}
@@ -2312,26 +2494,10 @@ function App() {
         </svg>
       </button>
       </div>
-      <div className="main">
+      <div className="main" style={effectsVisible ? { background: 'transparent' } : undefined}>
         <header>
-          {activePanel ? (
-            <>
-              <span className="text-soft text-[13px] font-medium">扩展面板</span>
-              <span className="text-muted">/</span>
-              <span className="text-[14px] text-ink font-semibold truncate">{activePanel.label}</span>
-            </>
-          ) : details ? (
-            <>
-              <Button variant="ghost" size="sm" onClick={() => setPage(page)}>
-                {nav[page]}
-              </Button>
-              <span className="text-muted">/</span>
-              <span className="text-[14px] text-ink font-semibold truncate">{title}</span>
-            </>
-          ) : (
-            <h1 className="sr-only">{mode === 'plugins' ? '产品插件' : nav[page]}</h1>
-          )}
-          <span className="fill" />
+          <Breadcrumb items={breadcrumbItems} />
+          <h1 className="sr-only">{activePanel ? activePanel.label : details ? title : mode === 'plugins' ? '产品插件' : nav[page]}</h1>
           {appUpdate?.hasUpdate && (
             <button
               type="button"
@@ -2627,6 +2793,7 @@ function App() {
         onCopy={copyText}
       />
     </section>
+    </>
   );
 }
 createRoot(document.getElementById('root')!).render(<App />);

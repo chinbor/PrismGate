@@ -481,7 +481,7 @@ test('service RPC discover 持久化 communityUpdatedAt 与 topicUpdatedAt 并�
   `;
   const child = fork(resolve(root, 'desktop/dist/service.cjs'), [], {
     execArgv: ['--import', 'data:text/javascript,' + encodeURIComponent(fetchMockHook)],
-    env: { ...process.env, NODE_ENV: 'test', PRISMGATE_NEXT_HOME: home },
+    env: { ...process.env, NODE_ENV: 'test', PRISMGATE_NEXT_HOME: home, PRISMGATE_REGISTRY_DISABLED: '1' },
   });
   const exited = once(child, 'exit');
   t.after(async () => {
