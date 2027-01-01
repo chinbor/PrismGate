@@ -151,7 +151,8 @@ function writeKeepAlivePlugin(home, id) {
     `export default {
       id: ${JSON.stringify(id)},
       status: () => ({ id: ${JSON.stringify(id)}, running: true, pid: process.pid }),
-      execute: (_ctx, args) => {
+      execute: async (_ctx, args) => {
+        if (args.delay) await new Promise(resolve => setTimeout(resolve, args.delay));
         if (args?.task || args?.remote) {
           return { status: 202, state: 'processing', remote: args.remote || 'remote-a', keepAliveMs: 15 * 60_000 };
         }
@@ -249,6 +250,20 @@ test('保活期内热重载和切换覆盖会在改注册前拒绝，原进程�
   });
 });
 
+for (const reload of [true, false]) test('提交返回 202 前开始' + (reload ? '热重载' : '升级') + '也不得中断原进程', async t => {
+  await withHost(t, async ({ host, id }) => {
+    const proc = await host.loadOne(id);
+    const first = await proc.invoke('status');
+    const result = proc.invoke('execute', { delay: 250, keepAliveMs: 180_000 });
+    assert.equal(host.hasProtectedWork(), true);
+    const replacement = reload ? host.loadOne(id, true) : host.unregisterExternal(id, { drain: true });
+    await assert.rejects(replacement, { message: PLUGIN_KEEP_ALIVE_BUSY });
+    assert.equal((await result).status, 202);
+    assert.equal(host.hasProtectedWork(), true);
+    assert.equal((await host.callPlugin(id, 'status')).pid, first.pid);
+  });
+});
+
 test('保活到期后允许热重载，轮询不会延长替换保护', { timeout: 20_000 }, async (t) => {
   await withHost(t, async ({ host, id }) => {
     t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: Date.now() });
@@ -260,6 +275,7 @@ test('保活到期后允许热重载，轮询不会延长替换保护', { timeou
 
     t.mock.timers.tick(30_000);
     assert.equal(host.keepAliveRemainingMs(id), 0);
+    assert.equal(host.hasProtectedWork(), false);
     const reloaded = await host.loadOne(id, true);
     const after = await reloaded.invoke('status');
     assert.notEqual(after.pid, first.pid);

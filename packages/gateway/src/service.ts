@@ -974,7 +974,7 @@ async function dispatch(action: string, a: any): Promise<any> {
       return { protocol: 'prismgate-service-ipc-v4', version: getAppVersion(), pid: process.pid };
     case 'shutdown': {
       if (!requestShutdown) throw Error('服务尚未就绪');
-      const busy = Math.max(held, executing.size);
+      const busy = Math.max(held, executing.size, pluginHost.hasProtectedWork() ? 1 : 0);
       if (a?.ifIdle === true && busy > 0) {
         return { ok: false, busy, pid: process.pid };
       }

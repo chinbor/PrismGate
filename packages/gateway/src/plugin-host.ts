@@ -192,6 +192,7 @@ class PluginProcess {
   private consecutiveTimeouts = 0;
   private timedOut = new Set<number>();
   private jobs = new Map<number, Job>();
+  private submissions = new Set<Promise<unknown>>();
   private streamListeners = new Map<string, StreamListener>();
   private child: ChildProcessWithoutNullStreams;
   private draining = false;
@@ -505,7 +506,13 @@ class PluginProcess {
     this.child.stdin.write(JSON.stringify({ jsonrpc: '2.0', ...frame }) + '\n');
   }
   async invoke(action: string, args: Record<string, unknown> = {}): Promise<any> {
-    if (!this.shared) return this.request(action, args);
+    if (!this.shared) {
+      const pending = this.request(action, args);
+      if (action !== 'execute' || isExecuteKeepAlivePoll(args)) return pending;
+      this.submissions.add(pending);
+      try { return await pending; }
+      finally { this.submissions.delete(pending); }
+    }
     switch (action) {
       case 'status':
         return {
@@ -609,6 +616,18 @@ class PluginProcess {
   keepAliveRemainingMs(now = Date.now()) {
     if (this.stopped) return 0;
     return this.keepAlive.remainingMs(now);
+  }
+  get submitting() { return this.submissions.size > 0; }
+  async settleSubmissions(timeoutMs: number) {
+    if (!this.submitting) return;
+    // 尚未收到 202 时还没有保活截止时间。等首个响应后再决定能否替换。
+    const timeout = setTimeout(() => {
+      if (this.keepAliveRemainingMs() || !this.submitting) return;
+      this.onLog?.({ level: 'warn', source: 'lifecycle', message: '插件排空超时，请核对任务状态' });
+      this.close();
+    }, timeoutMs);
+    try { await Promise.allSettled([...this.submissions]); }
+    finally { clearTimeout(timeout); }
   }
   // 不传时限时由各请求自身的超时兜底，热重载期间新请求已转到新进程。
   drain(timeoutMs?: number) {
@@ -756,6 +775,17 @@ export class PluginHost {
   assertCanReplace(id: string): void {
     if (this.keepAliveRemainingMs(id) > 0) throw Error(PLUGIN_KEEP_ALIVE_BUSY);
   }
+  hasProtectedWork(): boolean {
+    for (const proc of this.processes) {
+      if (proc.alive && (proc.submitting || proc.keepAliveRemainingMs() > 0)) return true;
+    }
+    return false;
+  }
+  private assertSettled(id: string) {
+    this.assertCanReplace(id);
+    for (const proc of this.processes)
+      if (proc.id === id && proc.submitting) throw Error('插件正在提交任务，请稍后再替换');
+  }
   registerExternal(manifest: any, dir: string) {
     const { id } = manifest || {};
     const isDev = Boolean(manifest?.devMount && manifest?.kind === 'dev');
@@ -793,7 +823,7 @@ export class PluginHost {
       !path.isAbsolute(dir)
     )
       throw Error('热覆盖插件标识或目录无效');
-    this.assertCanReplace(id);
+    this.assertSettled(id);
     const isDev = Boolean(manifest?.devMount && manifest?.kind === 'dev');
     const previous = [...this.processes].filter((t) => t.id === id);
     this.eventProcesses.get(id)?.close();
@@ -814,6 +844,10 @@ export class PluginHost {
     this.retiring.add(id);
     try {
       const threads = [...this.processes].filter(t => t.id === id);
+      if (!options?.force) {
+        await Promise.all(threads.map(t => t.settleSubmissions(this.opts.drainTimeoutMs ?? DRAIN_TIMEOUT_MS)));
+        this.assertSettled(id);
+      }
       for (const t of threads) {
         if (options?.drain) t.drain(this.opts.drainTimeoutMs ?? DRAIN_TIMEOUT_MS);
         else t.close();
@@ -970,6 +1004,16 @@ export class PluginHost {
     if (this.closed || !thread.alive) throw Error('插件宿主已关闭');
     if (eventType) return thread;
     const old = this.loaded.get(id);
+    if (old) {
+      try {
+        if (old.submitting) await old.settleSubmissions(this.opts.drainTimeoutMs ?? DRAIN_TIMEOUT_MS);
+        if (this.closed || this.retiring.has(id) || !thread.alive) throw Error('插件正在排空');
+        this.assertSettled(id);
+      } catch (error) {
+        thread.close();
+        throw error;
+      }
+    }
     this.loaded.set(id, thread);
     this.appendLog(id, {
       level: 'info',
