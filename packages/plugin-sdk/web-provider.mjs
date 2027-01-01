@@ -115,13 +115,31 @@ export function webProvider(spec) {
         ? { refreshAt: info.refreshAt } : {}),
       expiresAt: Number.isSafeInteger(info?.expiresAt) && info.expiresAt >= 1e12 && info.expiresAt < 1e13 ? info.expiresAt : null,
       credits: Number.isFinite(info?.credits) && info.credits >= 0 ? info.credits : null,
+      ...Object.fromEntries(['creditsLabel', 'creditsUnit', 'creditsCurrency', 'identityMissingHint'].flatMap(key =>
+        displayLabel(info?.[key]) ? [[key, info[key].trim()]] : [])),
+      ...(Array.isArray(info?.metrics) ? { metrics: info.metrics.slice(0, 12).flatMap(item => {
+        if (!item || typeof item !== 'object') return [];
+        const key = typeof item.key === 'string' && item.key.trim() ? item.key.trim().slice(0, 64) : '';
+        const label = displayLabel(item.label) ? item.label.trim() : '';
+        if (!key || !label || !(typeof item.value === 'string' || Number.isFinite(item.value))) return [];
+        return [{
+          key, label, value: item.value,
+          ...(displayLabel(item.unit) ? { unit: item.unit.trim() } : {}),
+          ...(Number.isFinite(item.pct) ? { pct: item.pct } : {}),
+        }];
+      }) } : {}),
+      ...(Array.isArray(info?.tiers) ? { tiers: info.tiers.slice(0, 16).flatMap(item =>
+        item && typeof item.id === 'string' && Number.isFinite(item.rank)
+          ? [{ id: item.id, rank: item.rank, ...(displayLabel(item.label) ? { label: item.label.trim() } : {}),
+            ...(typeof item.tone === 'string' ? { tone: item.tone } : {}) }] : []) } : {}),
       ...Object.fromEntries(['computeUnits', 'unitsPerHour', 'tokens'].flatMap(key =>
         Number.isFinite(info?.[key]) && info[key] >= 0 ? [[key, info[key]]] : [])),
       ...(Array.isArray(info?.quotas) ? { quotas: info.quotas.slice(0, 6).flatMap(q =>
         displayLabel(q?.label) &&
           Number.isSafeInteger(q.total) && q.total > 0 && Number.isSafeInteger(q.remaining) &&
           q.remaining >= 0 && q.remaining <= q.total
-          ? [{ label: q.label, remaining: q.remaining, total: q.total }] : []) } : {}),
+          ? [{ label: q.label, remaining: q.remaining, total: q.total,
+            ...(displayLabel(q.unit) ? { unit: q.unit.trim() } : {}) }] : []) } : {}),
       ...(Number.isSafeInteger(info?.runtimeCount) && info.runtimeCount >= 0 ? { runtimeCount: info.runtimeCount } : {}),
       ...(Array.isArray(info?.eligibleGpus) ? { eligibleGpus: [...new Set(info.eligibleGpus.filter(displayLabel))].slice(0, 10) } : {}),
       modelCount: Number.isSafeInteger(info?.modelCount) && info.modelCount > 0 ? info.modelCount : null,
@@ -583,7 +601,7 @@ export function webProvider(spec) {
         revision(a) === revision(previous)));
       return mergeAccountModels(lists, accounts, { pausedAccountIds: args.pausedAccountIds,
         // 无清单的旧 SDK 调用保留机器码，宿主目录直接展示中文。
-        localized: !!ctx.manifest });
+        localized: !!ctx.manifest, tiers: ctx.manifest?.tiers });
     },
     async refreshModels(ctx, args = {}) {
       return this.models(ctx, { ...args, force: true });
@@ -607,7 +625,7 @@ export function webProvider(spec) {
       if (!req.task) {
         const cached = discoverModels && acc.discoveryRevision === revision(acc) && Array.isArray(acc.cachedModels)
           ? acc.cachedModels.find(m => m?.id && m.id === req.model) : undefined;
-        const option = evaluateEntitlement({ account: acc, model: cached, evidence: !!cached });
+        const option = evaluateEntitlement({ account: acc, model: cached, evidence: !!cached, tiers: ctx.manifest?.tiers });
         if (option.state !== 'authorized') {
           const exhausted = option.unavailableReason === 'exhausted';
           return { status: exhausted ? 429 : 403, body: {

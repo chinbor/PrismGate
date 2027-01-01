@@ -721,7 +721,8 @@ export function executor(home: string, host: PluginHost, read: (id: string) => a
       const state = scheduler.snapshot(product, accountId);
       const reason = state.state === 'verification' || state.state === 'expired' ? state.state
         : stdio ? null
-        : executionDenial(product, a.model, accountId, read('ext-accounts/' + product), a.accountOptions);
+        : executionDenial(product, a.model, accountId, read('ext-accounts/' + product), a.accountOptions,
+          host.manifestFor?.(product)?.tiers ?? read('plugins')?.[product]?.current?.tiers);
       if (reason) {
         const exhausted = reason === 'exhausted';
         const code = exhausted ? 'QUOTA_EXHAUSTED' : ['expired', 'verification'].includes(reason)

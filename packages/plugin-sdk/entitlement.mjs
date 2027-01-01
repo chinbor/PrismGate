@@ -19,8 +19,10 @@ export const unavailableReasons = Object.freeze({
 export function formatUnavailableReason(code, detail) {
   if (!code) return null;
   if (code === 'tier') {
-    const tier = tierName(detail?.requiredTier ?? detail);
-    if (tier && tierRank(tier) >= 0) return '账号订阅档位不足，需要 ' + tier + ' 或更高档位';
+    const required = detail?.requiredTier ?? detail;
+    const tier = tierName(typeof required === 'object' ? required?.id ?? required?.tier : required);
+    const rules = resolveTierRules(detail?.tiers, detail);
+    if (tier && (tierRank(required, rules) >= 0 || rules)) return '账号订阅档位不足，需要 ' + tier + ' 或更高档位';
   }
   if (Object.hasOwn(unavailableReasons, code)) return unavailableReasons[code];
   // 保留插件已有的中文操作提示，不回显未知的英文协议码。
@@ -28,26 +30,69 @@ export function formatUnavailableReason(code, detail) {
 }
 
 export function tierName(value) {
+  if (value && typeof value === 'object') return tierName(value.id ?? value.tier);
   return typeof value === 'string' && /^[\p{L}\d +_-]{1,40}$/u.test(value.trim()) ? value.trim() : null;
 }
 
-const tiers = ['free', 'basic', 'plus', 'pro', 'max', 'ultra', 'enterprise'];
-export function tierRank(value) {
-  return tiers.indexOf(tierName(value)?.toLowerCase().split(/[ _-]+/).at(-1));
+const defaultTiers = ['free', 'basic', 'plus', 'pro', 'max', 'ultra', 'enterprise'];
+
+function declaredTiers(tiers) {
+  if (!Array.isArray(tiers)) return [];
+  return tiers.flatMap(item => {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) return [];
+    const id = tierName(item.id);
+    const rank = Number(item.rank);
+    if (!id || !Number.isFinite(rank)) return [];
+    return [{ id, rank }];
+  });
 }
 
-export function meetsTier(actual, required) {
-  if (required == null || required === '' || tierRank(required) === 0) return true;
-  if (!tierName(required)) return false;
-  return tierName(actual)?.toLowerCase() === tierName(required).toLowerCase() ||
-    (tierRank(required) > 0 && tierRank(actual) >= tierRank(required));
+export function resolveTierRules(...sources) {
+  for (const source of sources) {
+    const tiers = declaredTiers(Array.isArray(source) ? source : source?.tiers ?? source?.accountInfo?.tiers);
+    if (tiers.length) return tiers;
+  }
+  return null;
+}
+
+export function tierRank(value, tiers) {
+  if (value && typeof value === 'object' && Number.isFinite(value.tierRank)) return value.tierRank;
+  const name = tierName(value);
+  if (!name) return -1;
+  const rules = declaredTiers(tiers);
+  const declared = rules.find(item => item.id.toLowerCase() === name.toLowerCase());
+  if (declared) return declared.rank;
+  return defaultTiers.indexOf(name.toLowerCase().split(/[ _-]+/).at(-1));
+}
+
+export function meetsTier(actual, required, tiers) {
+  if (required == null || required === '') return true;
+  const rules = declaredTiers(tiers);
+  const requiredRank = tierRank(required, rules);
+  if (requiredRank === 0) return true;
+  if (!tierName(required) && !(required && typeof required === 'object' && Number.isFinite(required.tierRank))) return false;
+  const actualName = tierName(actual)?.toLowerCase();
+  const requiredName = tierName(required)?.toLowerCase();
+  return Boolean(actualName && requiredName && actualName === requiredName) ||
+    (requiredRank > 0 && tierRank(actual, rules) >= requiredRank);
+}
+
+function quotaLists(model, account) {
+  return [model?.quotas, account?.quotas, account?.accountInfo?.quotas];
+}
+
+function quotasExhausted(model, account) {
+  return quotaLists(model, account).some(list =>
+    Array.isArray(list) && list.some(item => Number.isFinite(item?.remaining) && item.remaining <= 0));
 }
 
 export function quotaState(model, account) {
   const info = account?.accountInfo;
   const states = [model?.quotaState, account?.quotaState, info?.quotaState];
-  const values = [model?.quota?.remaining, model?.remaining, account?.quota?.remaining, info?.credits];
-  if (states.includes('exhausted') || values.some(n => Number.isFinite(n) && n <= 0)) return 'exhausted';
+  // credits 只是展示指标，不能单独把账号判为耗尽。
+  const values = [model?.quota?.remaining, model?.remaining, account?.quota?.remaining];
+  if (states.includes('exhausted') || quotasExhausted(model, account) ||
+      values.some(n => Number.isFinite(n) && n <= 0)) return 'exhausted';
   if (states.includes('low')) return 'low';
   const remaining = values.find(Number.isFinite);
   if (remaining == null) return states.includes('ok') ? 'ok' : 'unknown';
@@ -55,8 +100,10 @@ export function quotaState(model, account) {
 }
 
 // model 是该账号独立的模型声明。静态能力列表不能证明任一账号有权限。
-export function evaluateEntitlement({ accountRequired = true, account, model, evidence = false }) {
-  const tier = tierName(account?.tier ?? account?.accountInfo?.tier);
+export function evaluateEntitlement({ accountRequired = true, account, model, evidence = false, tiers } = {}) {
+  const rules = resolveTierRules(tiers, model, account);
+  const tierValue = account?.tier ?? account?.accountInfo?.tier;
+  const tier = tierName(tierValue);
   const required = model?.requiredTier ?? model?.tier;
   const requiredTier = tierName(required);
   const quota = quotaState(model, account);
@@ -66,21 +113,26 @@ export function evaluateEntitlement({ accountRequired = true, account, model, ev
     : model?.unavailableReasonCode || model?.unavailableReason || (model?.offline ? 'offline'
       : quota === 'exhausted' ? 'exhausted'
       : accountRequired && (!account?.id || !evidence || !model || ['static', 'capability'].includes(model.source)) ? 'unknown'
-      : !meetsTier(tier, required) ? 'tier' : null);
+      : !meetsTier(tierValue ?? tier, required, rules) ? 'tier' : null);
   const state = reason === 'unknown' ? 'unknown' : reason ? 'denied'
     : accountRequired ? 'authorized' : 'no_account_required';
-  return { state, accountId: account?.id, tier, requiredTier, quotaState: quota, unavailableReason: reason };
+  return { state, accountId: account?.id, tier, requiredTier, quotaState: quota, unavailableReason: reason,
+    ...(rules ? { tiers: rules } : {}) };
 }
 
 const quotaOrder = ['ok', 'unknown', 'low', 'exhausted'];
-const cost = tier => tierRank(tier) < 0 ? Number.MAX_SAFE_INTEGER : tierRank(tier);
+const cost = (tier, tiers) => {
+  const rank = tierRank(tier, tiers);
+  return rank < 0 ? Number.MAX_SAFE_INTEGER : rank;
+};
 export function compareCandidates(a, b) {
+  const tiers = a?.tiers || b?.tiers;
   return quotaOrder.indexOf(a.quotaState) - quotaOrder.indexOf(b.quotaState) ||
-    cost(a.tier) - cost(b.tier) || (a.lastUsed ?? 0) - (b.lastUsed ?? 0);
+    cost(a.tier, a.tiers ?? tiers) - cost(b.tier, b.tiers ?? tiers) || (a.lastUsed ?? 0) - (b.lastUsed ?? 0);
 }
 
 // 合并时从最终选中的账号取展示字段，不能把首个账号的档位、额度或拒绝原因套到其他账号。
-export function mergeAccountModels(lists, accounts, { pausedAccountIds = [], localized = true } = {}) {
+export function mergeAccountModels(lists, accounts, { pausedAccountIds = [], localized = true, tiers } = {}) {
   const merged = new Map();
   const totalAccountCount = accounts.filter(Boolean).length;
   lists.forEach((list, i) => {
@@ -90,7 +142,7 @@ export function mergeAccountModels(lists, accounts, { pausedAccountIds = [], loc
       if (!model?.id) continue;
       const rows = merged.get(model.id) ?? [];
       if (rows.some(row => row.option.accountId === account.id)) continue;
-      const option = evaluateEntitlement({ model, account, evidence: true });
+      const option = evaluateEntitlement({ model, account, evidence: true, tiers: tiers ?? model.tiers });
       if (pausedAccountIds.includes(account.id)) {
         option.state = 'denied';
         option.unavailableReason = 'busy';

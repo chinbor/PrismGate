@@ -135,7 +135,8 @@ export function createOpenAIHttpPlugin({ id, baseUrl, capabilities = ['text'], g
         .map((m) => ({
           id: m.id,
           ...Object.fromEntries(['allowed', 'enabled', 'tier', 'requiredTier', 'quota', 'remaining',
-            'quotaState', 'offline', 'unavailableReason'].filter(key => Object.hasOwn(m, key)).map(key => [key, m[key]])),
+            'quotaState', 'offline', 'unavailableReason', 'offlineGuide', 'badge', 'canTestWhenOffline']
+            .filter(key => Object.hasOwn(m, key)).map(key => [key, m[key]])),
           category: typeof m.category === 'string' ? m.category : capabilities[0] || 'text',
         }));
       catalog = { id: active.id, apiKey: active.apiKey, models: structuredClone(models), expiresAt: Date.now() + 300000 };
@@ -152,7 +153,8 @@ export function createOpenAIHttpPlugin({ id, baseUrl, capabilities = ['text'], g
       if (!current) return { status: 403, body: { error: '账号已变化，请重新选择' } };
       const model = models.find(m => m.id === body.model);
       // 独立 SDK 宿主的旧账号可能只有密钥，没有持久化 ID。
-      const option = evaluateEntitlement({ account: { ...current, id: current.id || 'local' }, model, evidence: !!model });
+      const option = evaluateEntitlement({ account: { ...current, id: current.id || 'local' }, model, evidence: !!model,
+        tiers: ctx.manifest?.tiers });
       if (option.state !== 'authorized') return { status: option.unavailableReason === 'exhausted' ? 429 : 403,
         body: { error: formatUnavailableReason(option.unavailableReason, option) } };
       const r = await fetch(baseUrl + '/chat/completions', {
