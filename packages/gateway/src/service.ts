@@ -586,7 +586,12 @@ async function testModel(product: string, candidate: any, inputPrompt: unknown, 
   const result = await gateway('execute', {
     product,
     accountId: candidate.accountId,
-    ...(probe && candidate.accountId && { accountOptions: candidate.accountOptions }),
+    ...(!probe && Array.isArray(candidate.accountIds) && candidate.accountIds.length > 0 && {
+      accountIds: candidate.accountIds,
+    }),
+    ...(candidate.accountId && Array.isArray(candidate.accountOptions) && {
+      accountOptions: candidate.accountOptions,
+    }),
     principal: 'desktop',
     model: candidate.id,
     port: apiPort,
@@ -1137,7 +1142,14 @@ async function dispatch(action: string, a: any): Promise<any> {
               (m.canTestWhenOffline === true || m.computePlan?.cliBinaryFound === true))),
       );
       if (!candidate) throw Error('该模型当前无法试运行');
-      return testModel(a.product, candidate, a.prompt, !!httpExt, t0);
+      const provider = devMounts.get(a.product)?.item ?? products.find((p) => p.id === a.product) ?? installed[a.product]?.current;
+      const accountRequired = provider?.accountDriver !== 'none' && provider?.adapter !== 'node-stdio';
+      const activeAccounts = read('ext-accounts/' + a.product) ?? [];
+      const ranked =
+        Array.isArray(activeAccounts) && activeAccounts.length > 0
+          ? rankAccounts(a.product, candidate, activeAccounts, health.scheduler, health, accountRequired)
+          : candidate;
+      return testModel(a.product, ranked?.accountId ? ranked : candidate, a.prompt, !!httpExt, t0);
     }
     case 'settings': {
       const refresh = a.refresh === undefined ? settings.refresh : a.refresh;
