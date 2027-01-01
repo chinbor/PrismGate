@@ -601,8 +601,11 @@ function pluginHasOpenJobs(product: string) {
     } finally {
       tasks.close();
     }
-  } catch {
-    return false;
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException)?.code;
+    if (code === 'ENOENT' || /unable to open|no such file/i.test(String((error as Error)?.message || error)))
+      return false;
+    return true;
   }
 }
 

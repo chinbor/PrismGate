@@ -36,12 +36,7 @@ const MAX_LOG_MESSAGE_LEN = 500;
 export function redactLogText(raw: string): string {
   const input = String(raw ?? '').replace(/\r\n/g, '\n').trim();
   if (!input) return '';
-  let redacted = redactText(input);
-  if (/^[{\[]/.test(input)) {
-    // 结构化 stderr 中 Cookie 等字段也可能是对象或数组。
-    try { redacted = JSON.stringify(redactDiagnostics(JSON.parse(input))); }
-    catch { /* 非完整 JSON 仍使用文本清洗结果。 */ }
-  }
+  const redacted = String(redactDiagnostics(input) ?? '');
   if (redacted.length <= MAX_LOG_MESSAGE_LEN) return redacted;
   return redacted.slice(0, MAX_LOG_MESSAGE_LEN - 3) + '...';
 }

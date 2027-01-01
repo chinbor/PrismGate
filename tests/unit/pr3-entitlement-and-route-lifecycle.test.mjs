@@ -326,7 +326,7 @@ async function startService(t) {
       proc.kill();
       await exited;
     }
-    rmSync(home, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
+    rmSync(home, { recursive: true, force: true, maxRetries: 40, retryDelay: 150 });
   });
   let runtime;
   for (let i = 0; i < 200; i++) {
