@@ -5,12 +5,16 @@ import { tmpdir } from 'node:os';
 import { setTimeout as wait } from 'node:timers/promises';
 import tools from './mcp-tools.json' with { type: 'json' };
 
-const root = new URL(process.env.GM_BASE_URL || 'http://127.0.0.1:18998');
+const root = new URL(
+  process.env.PRISMGATE_API_BASE || process.env.PRISMGATE_BASE_URL || process.env.GM_BASE_URL || 'http://127.0.0.1:18998',
+);
 if (root.protocol !== 'http:' || root.hostname !== '127.0.0.1' || root.username || root.password)
   throw Error('仅支持本机 PrismGate');
+const keyFile = process.env.PRISMGATE_API_KEY_FILE || process.env.GM_API_KEY_FILE;
 const key =
+  process.env.PRISMGATE_API_KEY ||
   process.env.GM_API_KEY ||
-  (process.env.GM_API_KEY_FILE ? (await readFile(process.env.GM_API_KEY_FILE, 'utf8')).trim() : '');
+  (keyFile ? (await readFile(keyFile, 'utf8')).trim() : '');
 async function request(path, data, raw = false) {
   if (!key) throw Error('未配置本机子密钥');
   const url = new URL(path, root);

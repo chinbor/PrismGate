@@ -261,6 +261,11 @@ class PluginProcess {
         if (!this.shared && msg.method === 'storage') {
           const { key, op, value } = msg.params;
           if (typeof key !== 'string' || !['read', 'save'].includes(op)) throw Error();
+          if (op === 'read' && (key === 'plugin-config/' + id || key === 'ext-config/' + id)) {
+            const resolved = resolvePluginConfig(manifest, opts.read('ext-config/' + id)).config;
+            this.send({ id: msg.id, result: resolved ?? null });
+            return;
+          }
           const scoped = !extension && key === 'ext-accounts/' + id ? key : 'plugin/' + id + '/' + key;
           const result = op === 'read' ? opts.read(scoped) : opts.save(scoped, value);
           this.send({ id: msg.id, result: result ?? null });

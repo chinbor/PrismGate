@@ -543,17 +543,46 @@ async function testModel(product: string, candidate: any, inputPrompt: unknown, 
       ['music', 'audio'],
       ['audio', 'audio'],
       ['speech', 'speech'],
+      ['transcribe', 'transcribe'],
     ]).get(candidate.category) || 'chat';
   const samplePrompt =
     typeof candidate.samplePrompt === 'string' ? candidate.samplePrompt.trim() : '';
   const prompt = String(inputPrompt || '').trim() || samplePrompt;
   if (!prompt) throw Error('请输入测试提示词');
+  const needsSampleImage =
+    (kind === 'video' && /(?:^|[_-])i2v(?:[_-]|$)|image.?to.?video/i.test(candidate.id)) ||
+    (kind === 'generate' && /(?:^|[_-])edit(?:[_-]|$)/i.test(candidate.id));
+  const SAMPLE_TEST_PNG =
+    'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+  const makeSampleWavBase64 = () => {
+    const sampleRate = 16000;
+    const numSamples = 4000;
+    const wav = Buffer.alloc(44 + numSamples * 2);
+    wav.write('RIFF', 0);
+    wav.writeUInt32LE(36 + numSamples * 2, 4);
+    wav.write('WAVEfmt ', 8);
+    wav.writeUInt32LE(16, 16);
+    wav.writeUInt16LE(1, 20);
+    wav.writeUInt16LE(1, 22);
+    wav.writeUInt32LE(sampleRate, 24);
+    wav.writeUInt32LE(sampleRate * 2, 28);
+    wav.writeUInt16LE(2, 32);
+    wav.writeUInt16LE(16, 34);
+    wav.write('data', 36);
+    wav.writeUInt32LE(numSamples * 2, 40);
+    for (let i = 0; i < numSamples; i++) {
+      wav.writeInt16LE(Math.round(Math.sin((2 * Math.PI * 440 * i) / sampleRate) * 3000), 44 + i * 2);
+    }
+    return wav.toString('base64');
+  };
   const input =
     kind === 'chat'
       ? { messages: [{ role: 'user', content: prompt }] }
       : kind === 'speech'
         ? { input: prompt }
-        : { prompt };
+        : kind === 'transcribe'
+          ? { prompt, file: makeSampleWavBase64(), content_type: 'audio/wav' }
+          : { prompt, ...(needsSampleImage ? { images: [SAMPLE_TEST_PNG] } : {}) };
   const result = await gateway('execute', {
     product,
     accountId: candidate.accountId,
@@ -640,20 +669,43 @@ async function probeModels(args: any, httpExt: any) {
     const key = candidate.accountId ?? '';
     const group = groups.get(key) ?? [];
     group.push(async () => {
+      if (key) {
+        const snap = health.scheduler.snapshot(product, key);
+        if (snap.state !== 'active') {
+          results[index] = {
+            id,
+            status: 'skipped',
+            reason: formatUnavailableReason(snap.state, model),
+            elapsedMs: 0,
+          };
+          return;
+        }
+      }
       const started = Date.now();
       try {
         const result = await testModel(product, candidate, 'Hi', !!httpExt, started, true);
-        results[index] = { id, status: result.ok ? 'ok' : 'error', elapsedMs: result.elapsed_ms,
-          ...(result.error && { detail: result.error }) };
+        results[index] = {
+          id,
+          status: result.ok ? 'ok' : 'error',
+          elapsedMs: result.elapsed_ms,
+          ...(result.error && { detail: result.error, reason: result.error }),
+        };
       } catch {
-        results[index] = { id, status: 'error', elapsedMs: Date.now() - started, detail: '模型探测失败，请检查账号和服务状态' };
+        const msg = '模型探测失败，请检查账号和服务状态';
+        results[index] = { id, status: 'error', elapsedMs: Date.now() - started, detail: msg, reason: msg };
       }
     });
     groups.set(key, group);
   }
   const queue = groups.values();
+  const gapMs = process.env.NODE_ENV === 'test' ? 0 : 200;
   async function worker() {
-    for (const group of queue) for (const probe of group) await probe();
+    for (const group of queue) {
+      for (let i = 0; i < group.length; i++) {
+        if (i > 0 && gapMs > 0) await new Promise((r) => setTimeout(r, gapMs));
+        await group[i]();
+      }
+    }
   }
   await Promise.all([worker(), worker()]);
   return results;

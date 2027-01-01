@@ -7,6 +7,7 @@ import {
   safeFile,
   isCodeManifest,
   validatePluginKind,
+  validateConfigSchema,
   validateThemeTokens,
   validateThemeContribution,
   validatePanelSchema,
@@ -25,6 +26,7 @@ export {
   safeFile,
   isCodeManifest,
   validatePluginKind,
+  validateConfigSchema,
   validateThemeTokens,
   validateThemeContribution,
   validatePanelSchema,
@@ -61,6 +63,7 @@ function validateCommonDocs(manifest) {
   validatePermissions(manifest.permissions);
   validatePrerequisites(manifest.prerequisites);
   validateMinHostVersion(manifest.minHostVersion);
+  if (manifest.configSchema !== undefined) validateConfigSchema(manifest.configSchema);
 }
 
 export function inspect(dir, { marketStrict = false } = {}) {
@@ -169,6 +172,7 @@ function validateDeclarativeBase(pkg, manifest, kind) {
     'permissions',
     'prerequisites',
     'minHostVersion',
+    'configSchema',
   ];
   if (
     typeof id !== 'string' ||
@@ -215,6 +219,7 @@ export function validateCodePlugin(pkg, manifest) {
     'permissions',
     'prerequisites',
     'minHostVersion',
+    'configSchema',
   ];
   if (
     !/^(@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*$/.test(pkg.name || '') ||
@@ -280,6 +285,7 @@ export function validate(pkg, manifest) {
     'permissions',
     'prerequisites',
     'minHostVersion',
+    'configSchema',
   ];
   if (
     typeof id !== 'string' ||
