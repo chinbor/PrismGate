@@ -124,6 +124,18 @@ test('redactLogText 脱敏凭据/邮箱/Cookie 与 500 字符截断', () => {
   assert.equal(extra.includes('fake-1'), false);
   assert.equal(extra.includes('fake-2'), false);
 
+  const nested = redactLogText(JSON.stringify({
+    body: JSON.stringify({
+      oauth_token: 'FAKE_OAUTH',
+      access_key: 'FAKE_ACCESS',
+      Cookie: 'sid=FAKE_FIRST; second=FAKE_SECOND',
+    }),
+  }));
+  assert.equal(nested.includes('FAKE_OAUTH'), false);
+  assert.equal(nested.includes('FAKE_ACCESS'), false);
+  assert.equal(nested.includes('FAKE_FIRST'), false);
+  assert.equal(nested.includes('FAKE_SECOND'), false);
+
   const longText = 'A'.repeat(650);
   const truncated = redactLogText(longText);
   assert.equal(truncated.length, 500);

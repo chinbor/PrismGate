@@ -288,10 +288,26 @@ test('HTTP 拒绝体同时给出远端任务号时保持未知，不得二次派
 test('HTTP 429 错误消息或响应头带任务号时不得换号重发', async t => {
   for (const respond of [
     () => Response.json({ error: { message: 'Too many requests. task_id=task-A' } }, { status: 429 }),
+    () => Response.json({ error: { message: 'Too many requests. Task ID: task-A' } }, { status: 429 }),
+    () => Response.json({ error: { message: 'failed {"task_id":"task-A"}' } }, { status: 429 }),
     () => new Response('Too many requests', { status: 429, headers: { 'X-Task-Id': 'task-A' } }),
     () => new Response('Too many requests', { status: 429, headers: { Location: 'https://demo.invalid/tasks/task-A' } }),
   ]) {
     const { execute, calls } = fixture(t, respond, { http: true });
+    assert.equal((await execute()).status, 429);
+    assert.equal((await execute()).body.status, 'unknown');
+    assert.equal(calls.length, 1);
+  }
+});
+
+test('代码插件 429 响应头或错误消息带任务号时不得换号重发', async t => {
+  for (const response of [
+    { status: 429, headers: { 'X-Task-Id': 'task-A' }, body: { error: 'rate limited' } },
+    { status: 429, headers: { Location: '/tasks/task-A' }, body: { error: 'rate limited' } },
+    { status: 429, body: { error: { message: 'Task ID: task-A' } } },
+    { status: 429, body: { error: { message: 'failed {"task_id":"task-A"}' } } },
+  ]) {
+    const { execute, calls } = fixture(t, () => response);
     assert.equal((await execute()).status, 429);
     assert.equal((await execute()).body.status, 'unknown');
     assert.equal(calls.length, 1);

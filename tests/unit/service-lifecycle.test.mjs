@@ -247,6 +247,82 @@ createInterface({input:process.stdin}).on('line', line => {
   }
 });
 
+async function installWebPlugin(runtime, id) {
+  const files = {
+    'README.md': '# Discover Busy\n',
+    'index.mjs': `export default ({ webProvider }) => webProvider({
+      id: ${JSON.stringify(id)},
+      webUrl: 'https://example.invalid',
+      discoverModels: async () => {
+        await new Promise((resolve) => setTimeout(resolve, 2500));
+        return [{ id: 'busy-1', category: 'text' }];
+      },
+      execute: () => ({ status: 200, body: { text: 'done' } }),
+    });`,
+  };
+  const preview = await rpc(runtime, 'preview', {
+    kind: 'folder',
+    package: JSON.stringify({
+      name: 'prismgate-plugin-' + id,
+      version: '1.0.0',
+      type: 'module',
+      files: ['README.md', 'prism-plugin.json', 'index.mjs'],
+      prismGate: { manifest: './prism-plugin.json' },
+    }),
+    manifest: JSON.stringify({
+      id,
+      name: 'Discover Busy',
+      adapter: id,
+      version: '1.0.0',
+      protocolVersion: 1,
+      accountDriver: 'web',
+      capabilities: ['text'],
+      entry: 'index.mjs',
+    }),
+    bundleFiles: { ...files, 'prism-plugin.json': JSON.stringify({
+      id,
+      name: 'Discover Busy',
+      adapter: id,
+      version: '1.0.0',
+      protocolVersion: 1,
+      accountDriver: 'web',
+      capabilities: ['text'],
+      entry: 'index.mjs',
+    }) },
+  });
+  assert.equal(preview.error, undefined, preview.error);
+  assert.equal((await rpc(runtime, 'install', { ticket: preview.data.ticket })).error, undefined);
+  assert.equal((await rpc(runtime, 'syncWebAccount', { product: id, profileId: id + '-profile', label: 'Busy' })).error, undefined);
+}
+
+test('桌面试运行和模型体检在发现模型期间视为忙碌', { timeout: 40000 }, async () => {
+  if (!fs.existsSync(servicePath)) throw new Error('请先构建 desktop/dist/service.cjs');
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'pg-discover-busy-'));
+  const child = startService(home);
+  try {
+    const runtime = await waitForRuntime(home);
+    for (const [id, action, args] of [
+      ['discover-test', 'testModel', { product: 'discover-test', model: 'busy-1', prompt: 'hold' }],
+      ['discover-probe', 'probeModels', { product: 'discover-probe', modelIds: ['busy-1'] }],
+    ]) {
+      await installWebPlugin(runtime, id);
+      const pending = rpc(runtime, action, args);
+      await wait(400);
+      const busy = await rpc(runtime, 'shutdown', { ifIdle: true });
+      assert.equal(busy.data.ok, false, action + ' 发现阶段应阻止空闲关停');
+      assert.ok(busy.data.busy >= 1);
+      const result = await pending;
+      assert.equal(result.error, undefined, result.error);
+    }
+    const idle = await rpc(runtime, 'shutdown', { ifIdle: true });
+    assert.equal(idle.data.ok, true);
+    await Promise.race([once(child, 'exit'), wait(10000)]);
+  } finally {
+    await stopChild(child);
+    fs.rmSync(home, { recursive: true, force: true, maxRetries: 5 });
+  }
+});
+
 test('ping 不通时不结束 runtime.json 里被复用的 PID', { timeout: 20000 }, async () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'pg-stale-pid-'));
   const dummy = spawn(process.execPath, ['-e', 'setInterval(()=>{}, 1000)'], { stdio: 'ignore', windowsHide: true });
