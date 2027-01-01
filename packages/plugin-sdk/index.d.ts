@@ -564,6 +564,33 @@ export interface MockPluginContext extends PluginContext {
   webEval: (profileId: string, url: string, script: string, opts?: WebEvalOptions) => Promise<any>;
 }
 
+export type FailoverCooldownScope = 'model' | 'account';
+
+export interface FailoverErrorOptions {
+  status?: 429 | 403;
+  scope?: FailoverCooldownScope;
+  retryAfterMs?: number;
+  code?: string;
+  error?: string;
+}
+
+export interface FailoverErrorResponse {
+  status: 429 | 403;
+  retryable: true;
+  cooldownScope: FailoverCooldownScope;
+  retryAfterMs: number;
+  body: {
+    code: string;
+    retryable: true;
+    error: string;
+  };
+}
+
+export function failoverError(options?: FailoverErrorOptions): FailoverErrorResponse;
 export function createMockStore(initial?: Record<string, any>): MockStore;
 export function createMockWebFetch(routes?: MockWebFetchRoutes): MockWebFetchFn;
 export function createMockPluginContext(options?: MockPluginContextOptions): MockPluginContext;
+export function assertFailoverContract(
+  response: any,
+  expected?: { status?: 429 | 403; scope?: FailoverCooldownScope },
+): any;

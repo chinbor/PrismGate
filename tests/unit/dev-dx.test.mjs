@@ -444,3 +444,22 @@ test('cli.mjs new 多形态模板（theme / panel / web）均通过 inspect 校�
   assert.equal(inspectedWeb.codePlugin, true);
   assert.equal(inspectedWeb.security.level, 'pass');
 });
+
+test('SDK failoverError 与 assertFailoverContract 校验标准故障转移契约', async () => {
+  const { failoverError } = await import('../../packages/plugin-sdk/index.mjs');
+  const { assertFailoverContract } = await import('../../packages/plugin-sdk/testing.mjs');
+
+  const modelErr = failoverError({ scope: 'model', retryAfterMs: 180_000, error: '当前账号限流，将切换账号' });
+  assertFailoverContract(modelErr, { status: 429, scope: 'model' });
+  assert.equal(modelErr.body.code, 'RATE_LIMITED');
+
+  const authErr = failoverError({ status: 403, scope: 'account', retryAfterMs: 300_000, error: '当前账号无权访问' });
+  assertFailoverContract(authErr, { status: 403, scope: 'account' });
+  assert.equal(authErr.body.code, 'ACCOUNT_MODEL_UNAUTHORIZED');
+
+  assert.throws(
+    () => assertFailoverContract({ status: 429, retryable: true, body: { code: 'quota_exceeded', error: 'fail' } }),
+    /计费欠费关键字/,
+  );
+  assert.throws(() => assertFailoverContract({ status: 429, body: { error: 'no retryable' } }), /retryable: true/);
+});
