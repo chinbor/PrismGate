@@ -171,7 +171,7 @@ function publicModel(model: Partial<Model> & { id: string }) {
     quota: evidence?.quota ?? { remaining: null, unit: null, source: null, asOf: null },
   };
 }
-const asyncKinds = new Set(['audio', 'video', 'image']);
+const asyncKinds = new Set(['audio', 'video', 'image', 'transcribe']);
 const taskContract = {
   version: 1,
   quoteDiagnostics: { method: 'GET', path: '/api/v1-gateway/route-preview', query: { diagnostics: '1' } },
