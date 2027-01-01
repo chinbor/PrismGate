@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Badge, Button, Notice } from '../components.js';
+import { Badge, Button, Input, Notice, Switch } from '../components.js';
 
 type ConfigFieldSchema = {
   key: string;
@@ -225,32 +225,17 @@ export function CorePluginConfigModal({
                       </p>
                     )}
                   </div>
-                  <button
+                  <Switch
                     id={inputId}
-                    type="button"
-                    role="switch"
-                    aria-checked={checked}
+                    checked={checked}
                     disabled={loading}
-                    onClick={() =>
+                    onChange={(next) =>
                       setDraft((prev) => ({
                         ...prev,
-                        [field.key]: !checked,
+                        [field.key]: next,
                       }))
                     }
-                    className={
-                      'relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition-colors duration-150 ' +
-                      (checked
-                        ? 'bg-accent border-accent'
-                        : 'bg-hover border-edge-strong')
-                    }
-                  >
-                    <span
-                      className={
-                        'inline-block size-3.5 rounded-full bg-on-accent shadow-sm transition-transform duration-150 ' +
-                        (checked ? 'translate-x-[18px]' : 'translate-x-[2px]')
-                      }
-                    />
-                  </button>
+                  />
                 </div>
               );
             }
@@ -270,7 +255,8 @@ export function CorePluginConfigModal({
                     <span className="text-[11px] font-mono text-muted tabular-nums">{rangeHint}</span>
                   )}
                 </div>
-                <input
+                <Input
+                  compact
                   id={inputId}
                   type={field.type === 'number' ? 'number' : 'text'}
                   min={field.type === 'number' ? field.min : undefined}
@@ -284,7 +270,7 @@ export function CorePluginConfigModal({
                     }))
                   }
                   className={
-                    'field tabular-nums ' +
+                    'w-full bg-base tabular-nums ' +
                     (fieldError ? 'border-critical focus:border-critical focus:ring-critical/20' : '')
                   }
                 />

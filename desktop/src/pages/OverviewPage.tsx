@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React from 'react';
 import { Button, CodeBar, EmptyState, Panel, StatCard } from '../components.js';
 
 export type AccountQuotaItem = {
@@ -15,6 +15,8 @@ export type AccountQuotaItem = {
 };
 
 export type OverviewPageProps = {
+  expandedQuotas: Record<string, boolean>;
+  toggleQuota: (id: string) => void;
   online: boolean;
   runningCount: number;
   totalActivePlugins: number;
@@ -203,8 +205,11 @@ function summarizeMultiAccounts(accounts: AccountQuotaItem[]) {
 
 const MAX_VISIBLE_ACCOUNTS = 2;
 
-function QuotaCard({ entry }: { entry: NonNullable<OverviewPageProps['accountQuotas']>[number] }) {
-  const [expanded, setExpanded] = useState(false);
+function QuotaCard({ entry, expanded, onToggle }: {
+  entry: NonNullable<OverviewPageProps['accountQuotas']>[number];
+  expanded: boolean;
+  onToggle: () => void;
+}) {
   const accounts =
     Array.isArray(entry.accounts) && entry.accounts.length > 0 ? entry.accounts : [entry];
   const hasAny = accounts.some(
@@ -264,7 +269,7 @@ function QuotaCard({ entry }: { entry: NonNullable<OverviewPageProps['accountQuo
       {overflowCount > 0 && (
         <button
           type="button"
-          onClick={() => setExpanded((v) => !v)}
+          onClick={onToggle}
           className="w-full py-1.5 rounded-control border border-edge bg-raised/60 hover:bg-hover text-xs font-medium text-soft hover:text-ink transition-colors cursor-pointer"
         >
           {expanded ? '收起账号明细 ▴' : `展开其余 ${overflowCount} 个账号（共 ${accounts.length} 个）▾`}
@@ -275,6 +280,8 @@ function QuotaCard({ entry }: { entry: NonNullable<OverviewPageProps['accountQuo
 }
 
 export function OverviewPage({
+  expandedQuotas,
+  toggleQuota,
   online,
   runningCount,
   totalActivePlugins,
@@ -417,7 +424,12 @@ export function OverviewPage({
           {quotaEntries && quotaEntries.length > 0 ? (
             <div className="grid grid-cols-1 gap-3.5 lg:gap-4 sm:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4">
               {quotaEntries.map((entry) => (
-                <QuotaCard key={entry.pluginId} entry={entry} />
+                <QuotaCard
+                  key={entry.pluginId}
+                  entry={entry}
+                  expanded={Boolean(expandedQuotas[entry.pluginId])}
+                  onToggle={() => toggleQuota(entry.pluginId)}
+                />
               ))}
             </div>
           ) : quotasLoading ? (

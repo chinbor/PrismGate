@@ -9,7 +9,16 @@ async function callGate(action: string, args: any = {}) {
   return r.data;
 }
 
+export function useRoutesPageState() {
+  const [group, setGroup] = useState('');
+  const [strategy, setStrategy] = useState('priority');
+  const [targets, setTargets] = useState<string[]>([]);
+  const [sessionId, setSessionId] = useState('');
+  return { group, setGroup, strategy, setStrategy, targets, setTargets, sessionId, setSessionId };
+}
+
 export type RoutesPageProps = {
+  viewState: ReturnType<typeof useRoutesPageState>;
   groups: any[];
   options: any[];
   model: string;
@@ -24,6 +33,7 @@ export type RoutesPageProps = {
 };
 
 export function RoutesPage({
+  viewState,
   groups,
   options,
   model,
@@ -36,10 +46,7 @@ export function RoutesPage({
   reload,
   showToast,
 }: RoutesPageProps) {
-  const [group, setGroup] = useState('');
-  const [strategy, setStrategy] = useState('priority');
-  const [targets, setTargets] = useState<string[]>([]);
-  const [sessionId, setSessionId] = useState('');
+  const { group, setGroup, strategy, setStrategy, targets, setTargets, sessionId, setSessionId } = viewState;
   const [routeResult, setRouteResult] = useState<string | null>(null);
 
   const isEditing = groups.some((g: any) => g.name === group);

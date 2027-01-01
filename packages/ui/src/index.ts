@@ -41,6 +41,28 @@ export {
   Toolbar,
 } from './layout.js';
 export type { DataTableColumn } from './layout.js';
-export { Field, Input, SearchBox, Select, ThemeSwitcher, ThemeToggle } from './forms.js';
-export type { SelectOption, SelectProps } from './forms.js';
+export {
+  Checkbox,
+  ColorInput,
+  Field,
+  Input,
+  Range,
+  SearchBox,
+  Select,
+  Switch,
+  Textarea,
+  ThemeSwitcher,
+  ThemeToggle,
+} from './forms.js';
+export type {
+  CheckboxProps,
+  ColorInputProps,
+  FieldProps,
+  RangeProps,
+  SelectOption,
+  SelectProps,
+  SwitchProps,
+  TextareaProps,
+} from './forms.js';
 export { Modal } from './overlay.js';
+export { Pagination, type PaginationProps } from './pagination.js';

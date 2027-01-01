@@ -40,6 +40,7 @@ export function pair(dir: string) {
     readme: readOptionalText(dir, ['README.md', 'readme.md']),
     changelog: readOptionalText(dir, ['CHANGELOG.md', 'changelog.md']),
     icon: readOptionalText(dir, ['icon.svg'], 16384),
+    panelNavIcon: readOptionalText(dir, ['panel-icon.svg'], 16384),
   };
 }
 const pkgPattern = /^((?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*)(?:@(latest|\d+\.\d+\.\d+))?$/;
@@ -110,6 +111,7 @@ function extractDocsFields(meta: any, m: any, p: any) {
   const repository = cleanPublicUrl(meta?.repository);
   const homepage = cleanPublicUrl(meta?.homepage);
   const icon = safeSvgDataUrl(p?.icon) || safeIconDataUrl(p?.icon);
+  const panelNavIcon = safeSvgDataUrl(p?.panelNavIcon) || safeIconDataUrl(p?.panelNavIcon);
   return {
     ...(summary ? { summary } : {}),
     ...(notices.length ? { notices } : {}),
@@ -118,6 +120,7 @@ function extractDocsFields(meta: any, m: any, p: any) {
     ...(repository ? { repository } : {}),
     ...(homepage ? { homepage } : {}),
     ...(icon ? { icon } : {}),
+    ...(panelNavIcon ? { panelNavIcon } : {}),
     ...(readme ? { readme } : {}),
     ...(changelog ? { changelog } : {}),
   };
@@ -838,6 +841,12 @@ function normalizeSecuritySummary(raw: any) {
   return { level: raw.level as 'pass' | 'warn' | 'block', findings };
 }
 
+function normalizeCatalogPluginKind(raw: any): 'provider' | 'theme' | 'panel' | 'middleware' | undefined {
+  const value = typeof raw?.pluginKind === 'string' ? raw.pluginKind.trim() : typeof raw?.pluginType === 'string' ? raw.pluginType.trim() : '';
+  if (value === 'provider' || value === 'theme' || value === 'panel' || value === 'middleware') return value;
+  return undefined;
+}
+
 function normalizeSignedOfficialEntry(x: any, verified: boolean) {
   if (!x || typeof x !== 'object') return null;
   const id = typeof x.id === 'string' ? x.id.trim() : '';
@@ -848,6 +857,7 @@ function normalizeSignedOfficialEntry(x: any, verified: boolean) {
     ? x.capabilities.filter((c: unknown) => typeof c === 'string' && allowedCapabilities.includes(c))
     : undefined;
   const icon = safeIconDataUrl(x.icon) || safeSvgDataUrl(x.icon);
+  const pluginKind = normalizeCatalogPluginKind(x);
   const security = normalizeSecuritySummary(x.security);
   let minHostVersion: string | undefined;
   let permissions: any;
@@ -867,6 +877,7 @@ function normalizeSignedOfficialEntry(x: any, verified: boolean) {
     family: typeof x.family === 'string' ? x.family.trim().slice(0, 64) : '',
     summary: typeof x.summary === 'string' ? x.summary.slice(0, 400) : '',
     ...(capabilities?.length ? { capabilities } : {}),
+    ...(pluginKind ? { pluginKind } : {}),
     ...(typeof x.accountDriver === 'string' ? { accountDriver: x.accountDriver.slice(0, 32) } : {}),
     ...(typeof x.license === 'string' ? { license: x.license.slice(0, 64) } : {}),
     ...(typeof x.riskNote === 'string' ? { riskNote: x.riskNote.slice(0, 48) } : {}),
@@ -905,6 +916,7 @@ function normalizeSignedCommunityEntry(x: any) {
     typeof x.avatarUrl === 'string' && x.avatarUrl.startsWith('https://avatars.githubusercontent.com/')
       ? x.avatarUrl
       : undefined;
+  const pluginKind = normalizeCatalogPluginKind(x);
   const security = normalizeSecuritySummary(x.security);
   let minHostVersion: string | undefined;
   try { minHostVersion = sdkValidation.validateMinHostVersion(x.minHostVersion); } catch {}
@@ -912,6 +924,7 @@ function normalizeSignedCommunityEntry(x: any) {
     kind: x.kind === 'npm' ? 'npm' : 'git',
     spec: spec.slice(0, 300),
     ...(id ? { id } : {}),
+    ...(pluginKind ? { pluginKind } : {}),
     name: typeof x.name === 'string' && x.name.trim() ? x.name.trim().slice(0, 48) : id || fullName || spec,
     ...(fullName ? { fullName } : {}),
     ...(typeof x.version === 'string' && /^\d+\.\d+\.\d+$/.test(x.version.trim()) ? { version: x.version.trim() } : {}),
@@ -1100,10 +1113,12 @@ export async function discover(kind: string) {
           typeof manifestMeta?.summary === 'string' && manifestMeta.summary.trim()
             ? manifestMeta.summary.trim().slice(0, 240)
             : undefined;
+        const manifestPluginKind = normalizeCatalogPluginKind(manifestMeta);
         return {
           kind: 'git',
           spec: 'https://github.com/' + fullName,
           ...(manifestId ? { id: manifestId } : {}),
+          ...(manifestPluginKind ? { pluginKind: manifestPluginKind } : {}),
           name: manifestName || x.name,
           fullName,
           ...(manifestVersion ? { version: manifestVersion } : {}),
@@ -1188,9 +1203,11 @@ function extractTgzFiles(raw: Buffer): Map<string, string> {
               ? 'package/CHANGELOG.md'
               : lower === 'package/icon.svg'
                 ? 'package/icon.svg'
-                : entry.path.startsWith('package/') && safeFile(entry.path.slice(8))
-                  ? entry.path
-                  : '';
+                : lower === 'package/panel-icon.svg'
+                  ? 'package/panel-icon.svg'
+                  : entry.path.startsWith('package/') && safeFile(entry.path.slice(8))
+                    ? entry.path
+                    : '';
       if (!normalized) return;
       check(entry.type === 'File' && entry.size <= 262144 && !chunksByFile.has(normalized));
       const chunks: Buffer[] = [];
@@ -1238,6 +1255,7 @@ async function previewCore(a: any) {
           readme: files.get('package/README.md'),
           changelog: files.get('package/CHANGELOG.md'),
           icon: files.get('package/icon.svg'),
+          panelNavIcon: files.get('package/panel-icon.svg'),
         },
         async (name) => files.get('package/' + name),
       ),
@@ -1298,12 +1316,13 @@ async function previewCore(a: any) {
         return await get(cdnBase + rel, limit, { noCache: true });
       }
     };
-    const [pkgBuf, manifestBuf, readmeBuf, changelogBuf, iconBuf] = await Promise.all([
+    const [pkgBuf, manifestBuf, readmeBuf, changelogBuf, iconBuf, panelNavIconBuf] = await Promise.all([
       fetchGitFile('package.json', 262144),
       fetchGitFile('prism-plugin.json', 262144),
       fetchGitFile('README.md', 262144).catch(() => null),
       fetchGitFile('CHANGELOG.md', 262144).catch(() => null),
       fetchGitFile('icon.svg', 16384).catch(() => null),
+      fetchGitFile('panel-icon.svg', 16384).catch(() => null),
     ]);
     const parsed = await bundled({
         package: pkgBuf.toString(),
@@ -1311,6 +1330,7 @@ async function previewCore(a: any) {
         readme: readmeBuf?.toString(),
         changelog: changelogBuf?.toString(),
         icon: iconBuf?.toString('utf8'),
+        panelNavIcon: panelNavIconBuf?.toString('utf8'),
       }, async name => (await fetchGitFile(name, 262144)).toString());
     if (parsed.officialOverride || parsed.tier === 'official') {
       const normalizedRepo = canonicalRepo.replace(/\.git$/i, '').toLowerCase();
@@ -1352,6 +1372,7 @@ async function previewCore(a: any) {
     readme: files.get('package/README.md'),
     changelog: files.get('package/CHANGELOG.md'),
     icon: files.get('package/icon.svg'),
+    panelNavIcon: files.get('package/panel-icon.svg'),
   }, async name => files.get('package/' + name)), 'npm');
   check(parsed.packageName === name && parsed.version === meta.version);
   return { ...parsed, source: spec, kind, integrity: meta.dist.integrity };

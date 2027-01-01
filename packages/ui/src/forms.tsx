@@ -3,29 +3,147 @@ import { createPortal } from 'react-dom';
 import { Icon, cn } from './primitives.js';
 import { THEME_OPTIONS, type ThemeMode } from './theme.js';
 
-export function Field({
-  label,
-  className,
-  ...props
-}: React.InputHTMLAttributes<HTMLInputElement> & { label?: string }) {
+export type FieldProps = Omit<React.InputHTMLAttributes<HTMLInputElement>, 'size'> & {
+  label?: string;
+  compact?: boolean;
+  size?: 'md' | 'sm';
+};
+
+export function Field({ label, compact, size = 'md', className, ...props }: FieldProps) {
   const input = (
     <input
+      className={cn('field', compact && 'compact', size === 'sm' && 'sm', className)}
+      aria-label={props['aria-label'] || label || props.placeholder}
+      {...props}
+    />
+  );
+  if (label) {
+    return (
+      <label className="field-group">
+        <span className="field-label">{label}</span>
+        {input}
+      </label>
+    );
+  }
+  return compact ? input : <div className="mb-3">{input}</div>;
+}
+
+export const Input = Field;
+
+export type TextareaProps = React.TextareaHTMLAttributes<HTMLTextAreaElement> & {
+  label?: string;
+  compact?: boolean;
+};
+
+export function Textarea({ label, compact, className, ...props }: TextareaProps) {
+  const textarea = (
+    <textarea
       className={cn('field', className)}
       aria-label={props['aria-label'] || label || props.placeholder}
       {...props}
     />
   );
-  return label ? (
-    <label className="field-group">
-      <span className="field-label">{label}</span>
+  if (label) {
+    return (
+      <label className="field-group">
+        <span className="field-label">{label}</span>
+        {textarea}
+      </label>
+    );
+  }
+  return compact ? textarea : <div className="mb-3">{textarea}</div>;
+}
+
+export type CheckboxProps = Omit<React.InputHTMLAttributes<HTMLInputElement>, 'type'> & {
+  label?: React.ReactNode;
+};
+
+export function Checkbox({ label, className, disabled, ...props }: CheckboxProps) {
+  const input = (
+    <input
+      type="checkbox"
+      disabled={disabled}
+      className={cn('size-3.5 rounded border-edge-strong accent-accent cursor-pointer disabled:cursor-not-allowed', !label && className)}
+      {...props}
+    />
+  );
+  if (!label) return input;
+  return (
+    <label
+      className={cn(
+        'inline-flex items-center gap-2 text-xs text-soft select-none',
+        disabled ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer',
+        className,
+      )}
+    >
       {input}
+      <span>{label}</span>
     </label>
-  ) : (
-    <div className="mb-3">{input}</div>
   );
 }
 
-export const Input = Field;
+export type SwitchProps = {
+  checked: boolean;
+  onChange: (checked: boolean) => void;
+  disabled?: boolean;
+  size?: 'sm' | 'md';
+  id?: string;
+  className?: string;
+  'aria-label'?: string;
+};
+
+export function Switch({ checked, onChange, disabled, size = 'sm', id, className, 'aria-label': ariaLabel }: SwitchProps) {
+  const md = size === 'md';
+  return (
+    <button
+      id={id}
+      type="button"
+      role="switch"
+      aria-checked={checked}
+      aria-label={ariaLabel}
+      disabled={disabled}
+      onClick={() => onChange(!checked)}
+      className={cn(
+        'relative inline-flex shrink-0 items-center rounded-full border transition-[background-color,border-color] duration-150',
+        md ? 'h-6 w-11' : 'h-5 w-9',
+        checked ? 'bg-accent border-accent' : md ? 'bg-base border-edge-strong' : 'bg-hover border-edge-strong',
+        className,
+      )}
+    >
+      <span
+        className={cn(
+          'inline-block rounded-full bg-on-accent shadow-sm transition-transform duration-150',
+          md ? 'size-[18px]' : 'size-3.5',
+          checked
+            ? md
+              ? 'translate-x-[22px]'
+              : 'translate-x-[18px]'
+            : md
+              ? 'translate-x-0.5 border border-edge-strong/70'
+              : 'translate-x-[2px]',
+        )}
+      />
+    </button>
+  );
+}
+
+export type RangeProps = Omit<React.InputHTMLAttributes<HTMLInputElement>, 'type'>;
+
+export function Range({ className, ...props }: RangeProps) {
+  return <input type="range" className={cn('accent-accent cursor-pointer disabled:cursor-not-allowed', className)} {...props} />;
+}
+
+export type ColorInputProps = Omit<React.InputHTMLAttributes<HTMLInputElement>, 'type'>;
+
+export function ColorInput({ className, ...props }: ColorInputProps) {
+  return (
+    <input
+      type="color"
+      className={cn('h-9 w-12 shrink-0 rounded-control border border-edge bg-base cursor-pointer disabled:cursor-not-allowed', className)}
+      {...props}
+    />
+  );
+}
 
 export type SelectOption = {
   value: string | number;
@@ -42,6 +160,7 @@ export type SelectProps = {
   children?: React.ReactNode;
   onChange?: (event: SelectChangeEvent) => void;
   compact?: boolean;
+  size?: 'md' | 'sm';
   label?: string;
   placeholder?: string;
   disabled?: boolean;
@@ -73,6 +192,7 @@ function extractOptions(children: React.ReactNode): SelectOption[] {
 
 export function Select({
   compact,
+  size = 'md',
   label,
   options,
   children,
@@ -173,7 +293,7 @@ export function Select({
   };
 
   const control = (
-    <div ref={wrapRef} className={cn('select-wrap', compact && 'compact', className)}>
+    <div ref={wrapRef} className={cn('select-wrap', compact && 'compact', size === 'sm' && 'sm', className)}>
       <button
         ref={triggerRef}
         type="button"
@@ -182,7 +302,7 @@ export function Select({
         aria-haspopup="listbox"
         aria-label={ariaLabel || label || placeholder}
         disabled={disabled}
-        className={cn('select-trigger', compact && 'compact', open && 'open')}
+        className={cn('select-trigger', compact && 'compact', size === 'sm' && 'sm', open && 'open')}
         onClick={() => !disabled && setOpen((v) => !v)}
         onKeyDown={onKeyDown}
       >

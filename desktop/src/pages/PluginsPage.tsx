@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Badge, Button, Empty, Icon, SearchBox, Select, Tabs, Tag, Toolbar } from '../components.js';
+import { Badge, Button, Empty, Icon, SearchBox, Select, Switch, Tabs, Tag, Toolbar } from '../components.js';
 import {
   CORE_PLUGIN_CATEGORY_LABELS,
   resolveCorePlugins,
@@ -40,7 +40,14 @@ export type TopicUpdateInfo = {
   compareUrl?: string;
 };
 
+export function usePluginsPageState() {
+  const [discoverCap, setDiscoverCap] = useState('');
+  const [discoverSort, setDiscoverSort] = useState<'default' | 'stars' | 'updated' | 'name'>('default');
+  return { discoverCap, setDiscoverCap, discoverSort, setDiscoverSort };
+}
+
 export type PluginsPageProps = {
+  viewState: ReturnType<typeof usePluginsPageState>;
   tab: number;
   onTabChange: (index: number) => void;
   query: string;
@@ -98,21 +105,11 @@ function extensionSourceLabel(current: any): string {
   return '社区';
 }
 
-function pluginKindLabel(kind?: string): string | null {
+function pluginKindLabel(kind?: string): string {
   if (kind === 'theme') return '主题';
   if (kind === 'panel') return '扩展面板';
   if (kind === 'middleware') return '网关钩子';
-  return null;
-}
-
-function renderPluginKindTag(kind?: string) {
-  const label = pluginKindLabel(kind);
-  if (!label) return null;
-  return (
-    <Tag className="h-5 px-1.5 text-[10.5px] leading-none shrink-0 bg-accent/10 text-accent-bright border-accent/25">
-      {label}
-    </Tag>
-  );
+  return '模型服务';
 }
 
 function normalizeGitBase(spec?: string): string {
@@ -301,6 +298,7 @@ function handleRowKeyDown(e: React.KeyboardEvent, action: () => void) {
 }
 
 export function PluginsPage({
+  viewState,
   tab,
   onTabChange,
   headerActions,
@@ -339,8 +337,7 @@ export function PluginsPage({
   onToggleCorePlugin,
   onApplyWorkspaceProfile,
 }: PluginsPageProps) {
-  const [discoverCap, setDiscoverCap] = useState('');
-  const [discoverSort, setDiscoverSort] = useState<'default' | 'stars' | 'updated' | 'name'>('default');
+  const { discoverCap, setDiscoverCap, discoverSort, setDiscoverSort } = viewState;
   const [nowTick, setNowTick] = useState(() => Date.now());
   const autoFetched = useRef<{ official: boolean; topic: boolean }>({ official: false, topic: false });
 
@@ -391,6 +388,7 @@ export function PluginsPage({
       x.name || '',
       x.id || '',
       x.family || '',
+      pluginKindLabel(x.pluginKind),
       x.summary || '',
       x.usage?.summary || '',
       x.devMount ? '本地开发 dev' : '',
@@ -415,6 +413,7 @@ export function PluginsPage({
       c.version || '',
       c.packageName || '',
       c.summary || '',
+      pluginKindLabel(c.pluginKind),
       c.devMount ? '本地开发 dev' : '',
       extensionSourceLabel(c),
       ...(c.capabilities || []).map(tr),
@@ -566,7 +565,6 @@ export function PluginsPage({
                         {x.version && (
                           <span className="text-[11px] font-mono text-muted shrink-0">v{x.version}</span>
                         )}
-                        {renderPluginKindTag(x.pluginKind)}
                         {x.devMount ? (
                           <span
                             className="inline-flex items-center h-5 px-1.5 rounded border border-accent/40 bg-accent/10 text-[10.5px] font-medium text-accent leading-none shrink-0"
@@ -683,7 +681,6 @@ export function PluginsPage({
                           </span>
                         )}
                         <Tag className="h-5 px-1.5 text-[10.5px] leading-none shrink-0">{sourceLabel}</Tag>
-                        {renderPluginKindTag(c.pluginKind)}
                       </div>
                       {summary && (
                         <div className="text-xs text-soft truncate mt-0.5" title={summary}>
@@ -775,9 +772,15 @@ export function PluginsPage({
       .filter((x) => matchesDiscoverCap(x.capabilities || []))
       .filter((x) =>
         match(
-          [x.name || '', x.fullName || '', x.spec || '', x.summary || '', x.author || '', ...(x.capabilities || []).map(tr)].join(
-            ' ',
-          ),
+          [
+            x.name || '',
+            x.fullName || '',
+            x.spec || '',
+            x.summary || '',
+            x.author || '',
+            pluginKindLabel(x.pluginKind),
+            ...(x.capabilities || []).map(tr),
+          ].join(' '),
         ),
       )
       .slice()
@@ -895,11 +898,10 @@ export function PluginsPage({
                   {renderLogo(x)}
                   <div className="flex-1 min-w-0">
                     <div className="flex items-center gap-2 min-w-0">
-                      <b className="text-[13.5px] font-semibold text-ink tracking-tight truncate" title={title}>
+                      <b className="text-[13.5px] font-semibold text-ink tracking-tight truncate min-w-0" title={title}>
                         {title}
                       </b>
                       <Tag className="h-5 px-1.5 text-[10.5px] leading-none shrink-0">社区开源</Tag>
-                      {renderPluginKindTag(x.pluginKind)}
                       <span className="inline-flex items-center h-5 rounded px-1.5 text-[10px] font-medium text-warning bg-warning/10 border border-warning/25 shrink-0">
                         未审核
                       </span>
@@ -919,7 +921,7 @@ export function PluginsPage({
                       {metaParts.length > 0 && (
                         <span
                           className={
-                            'text-[11px] font-mono truncate ' +
+                            'text-[11px] font-mono truncate min-w-0 ' +
                             (versionDisplay.relation === 'upgrade' ? 'text-accent-bright font-medium' : 'text-muted')
                           }
                           title={versionDisplay.title}
@@ -1105,7 +1107,6 @@ export function PluginsPage({
                       <Tag accent className="h-5 px-1.5 text-[10.5px] leading-none shrink-0">
                         官方
                       </Tag>
-                      {renderPluginKindTag(x.pluginKind)}
                       {versionDisplay.text && (
                         <span
                           className={
@@ -1262,25 +1263,13 @@ export function PluginsPage({
                         配置 ⚙
                       </Button>
                     )}
-                    <button
-                      type="button"
-                      role="switch"
-                      aria-checked={enabled}
+                    <Switch
+                      size="md"
+                      checked={enabled}
                       aria-label={item.name}
                       disabled={disabledToggle}
-                      onClick={() => onToggleCorePlugin?.(item.id, !enabled)}
-                      className={
-                        'relative h-6 w-11 shrink-0 rounded-full border transition-[background-color,border-color] duration-150 disabled:opacity-60 disabled:cursor-not-allowed ' +
-                        (enabled ? 'bg-accent border-accent' : 'bg-base border-edge-strong')
-                      }
-                    >
-                      <span
-                        className={
-                          'absolute top-1/2 -translate-y-1/2 left-0 h-[18px] w-[18px] rounded-full bg-white shadow-sm transition-transform duration-150 ' +
-                          (enabled ? 'translate-x-[22px]' : 'translate-x-0.5 border border-edge-strong/70')
-                        }
-                      />
-                    </button>
+                      onChange={(next) => onToggleCorePlugin?.(item.id, next)}
+                    />
                   </div>
                 </div>
               );

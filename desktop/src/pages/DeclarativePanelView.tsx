@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Button, EmptyState, Input, Notice, Panel, Select, StatCard, Tag } from '../components.js';
+import { Button, Checkbox, EmptyState, Input, Notice, Panel, Select, StatCard, Tag, Textarea } from '../components.js';
 import { MarkdownView } from './MarkdownView.js';
 
 export type PanelStatsItem = {
@@ -127,6 +127,7 @@ export type RegisteredPanelItem = {
   dynamic?: boolean;
   refreshable?: boolean;
   icon?: string;
+  navIcon?: string;
   panelIcon?: string;
 };
 
@@ -269,29 +270,26 @@ function PanelFormView({
           }
           if (field.type === 'checkbox') {
             return (
-              <label key={name} className="flex items-center gap-2 text-xs text-soft">
-                <input
-                  type="checkbox"
-                  checked={Boolean(current)}
-                  disabled={busy || submitting}
-                  onChange={(event) => setValues((prev) => ({ ...prev, [name]: event.target.checked }))}
-                />
-                <span>{label}</span>
-              </label>
+              <Checkbox
+                key={name}
+                label={label}
+                checked={Boolean(current)}
+                disabled={busy || submitting}
+                onChange={(event) => setValues((prev) => ({ ...prev, [name]: event.target.checked }))}
+              />
             );
           }
           if (field.type === 'textarea') {
             return (
-              <label key={name} className="field-group">
-                <span className="field-label">{label}</span>
-                <textarea
-                  className="field min-h-[88px]"
-                  value={String(current ?? '')}
-                  placeholder={field.placeholder}
-                  disabled={busy || submitting}
-                  onChange={(event) => setValues((prev) => ({ ...prev, [name]: event.target.value }))}
-                />
-              </label>
+              <Textarea
+                key={name}
+                label={label}
+                className="min-h-[88px]"
+                value={String(current ?? '')}
+                placeholder={field.placeholder}
+                disabled={busy || submitting}
+                onChange={(event) => setValues((prev) => ({ ...prev, [name]: event.target.value }))}
+              />
             );
           }
           return (

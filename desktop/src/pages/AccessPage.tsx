@@ -36,7 +36,14 @@ function clientSnippets(endpointUrl: string) {
   ];
 }
 
+export function useAccessPageState() {
+  const [tab, setTab] = useState(0);
+  const [hideRevoked, setHideRevoked] = useState(false);
+  return { tab, setTab, hideRevoked, setHideRevoked };
+}
+
 export type AccessPageProps = {
+  viewState: ReturnType<typeof useAccessPageState>;
   endpointUrl: string;
   loaded: boolean;
   rows: any[];
@@ -45,9 +52,8 @@ export type AccessPageProps = {
   onRevoke: (id: string) => void;
 };
 
-export function AccessPage({ endpointUrl, loaded, rows, onCreateKey, onCopyEndpoint, onRevoke }: AccessPageProps) {
-  const [tab, setTab] = useState(0);
-  const [hideRevoked, setHideRevoked] = useState(false);
+export function AccessPage({ viewState, endpointUrl, loaded, rows, onCreateKey, onCopyEndpoint, onRevoke }: AccessPageProps) {
+  const { tab, setTab, hideRevoked, setHideRevoked } = viewState;
   const [copyStatus, setCopyStatus] = useState('');
   const snippet = clientSnippets(endpointUrl)[tab];
   const visible = hideRevoked ? rows.filter((row) => !row.revoked) : rows;

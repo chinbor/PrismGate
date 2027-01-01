@@ -1,7 +1,9 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo } from 'react';
 import { Badge, Button, CodeBar, EmptyState, Panel, Tag } from '../../desktop/src/components.js';
 
 export type McpPageProps = {
+  clientTab: ClientTabKey;
+  setClientTab: (tab: ClientTabKey) => void;
   mcpInfo: {
     enabled?: boolean;
     baseUrl?: string;
@@ -17,7 +19,7 @@ export type McpPageProps = {
   onEnableMcp?: () => void;
 };
 
-type ClientTabKey = 'claude' | 'cursor' | 'generic';
+export type ClientTabKey = 'claude' | 'cursor' | 'generic';
 
 const CLIENT_TABS: Array<{
   key: ClientTabKey;
@@ -58,8 +60,7 @@ function isToolEnabled(toolName: string, mcpEnabled: boolean, config?: Record<st
   return true;
 }
 
-export function McpPage({ mcpInfo, loading, onRefresh, onCopy, onOpenConfig, onEnableMcp }: McpPageProps) {
-  const [clientTab, setClientTab] = useState<ClientTabKey>('claude');
+export function McpPage({ clientTab, setClientTab, mcpInfo, loading, onRefresh, onCopy, onOpenConfig, onEnableMcp }: McpPageProps) {
 
   const enabled = mcpInfo ? mcpInfo.enabled !== false : false;
   const baseUrl = mcpInfo?.baseUrl || 'http://127.0.0.1:8787';
