@@ -70,6 +70,7 @@ export type OverviewPageProps = {
   }>;
   accountQuotas?: OverviewQuotaEntry[];
   quotasLoading?: boolean;
+  showRecentTasks?: boolean;
   onOpenPlayground?: () => void;
   onOpenDiagnostics?: () => void;
   onOpenTasks?: () => void;
@@ -498,6 +499,7 @@ export function OverviewPage({
   dailySeries,
   accountQuotas,
   quotasLoading = false,
+  showRecentTasks = true,
   onOpenPlayground,
   onOpenDiagnostics,
   onOpenTasks,
@@ -713,36 +715,38 @@ export function OverviewPage({
         )}
       </section>
 
-      <section className="min-w-0">
-        <div className="mb-2 flex items-center justify-between gap-2">
-          <span className="inline-flex items-center gap-2">
-            <span className="text-xs font-semibold tracking-wide text-soft">最近任务</span>
-            {typeof recentTasksCount === 'number' && (
-              <span className="inline-flex items-center justify-center min-w-[20px] h-[18px] px-1.5 rounded-full bg-hover/90 border border-edge text-[10.5px] font-mono font-medium text-soft tabular-nums">
-                {recentTasksCount}
-              </span>
+      {showRecentTasks && (
+        <section className="min-w-0">
+          <div className="mb-2 flex items-center justify-between gap-2">
+            <span className="inline-flex items-center gap-2">
+              <span className="text-xs font-semibold tracking-wide text-soft">最近任务</span>
+              {typeof recentTasksCount === 'number' && (
+                <span className="inline-flex items-center justify-center min-w-[20px] h-[18px] px-1.5 rounded-full bg-hover/90 border border-edge text-[10.5px] font-mono font-medium text-soft tabular-nums">
+                  {recentTasksCount}
+                </span>
+              )}
+            </span>
+            {onOpenTasks && (
+              <Button size="sm" variant="ghost" className="!h-6 !min-h-6 !px-2 text-[11px]" onClick={onOpenTasks}>
+                查看全部 →
+              </Button>
             )}
-          </span>
-          {onOpenTasks && (
-            <Button size="sm" variant="ghost" className="!h-6 !min-h-6 !px-2 text-[11px]" onClick={onOpenTasks}>
-              查看全部 →
-            </Button>
-          )}
-        </div>
-        <div className="card-list shadow-sm min-w-0 [&_.line]:flex-wrap sm:[&_.line]:flex-nowrap [&_.line>.fill]:min-w-0 [&_.line>.fill>b]:block [&_.line>.fill>b]:truncate [&_.line>.fill>br]:hidden [&_.line>.fill>small]:block [&_.line>.fill>small]:mt-0.5 [&_.line>.fill>small]:truncate [&_.status]:min-w-[74px] [&_.status]:justify-center [&_.status]:shrink-0 [&_.btn]:shrink-0 [&_.tag]:shrink-0">
-          {jobs.length ? (
-            jobs
-          ) : recentTasksCount === undefined ? (
-            <EmptyState compact loading title="正在加载最近任务…" />
-          ) : (
-            <EmptyState
-              compact
-              title="暂无近期任务记录"
-              description="在演练场运行模型或通过本机统一网关发起调用后，任务与生成作品会自动记录在此。"
-            />
-          )}
-        </div>
-      </section>
+          </div>
+          <div className="card-list shadow-sm min-w-0 [&_.line]:flex-wrap sm:[&_.line]:flex-nowrap [&_.line>.fill]:min-w-0 [&_.line>.fill>b]:block [&_.line>.fill>b]:truncate [&_.line>.fill>br]:hidden [&_.line>.fill>small]:block [&_.line>.fill>small]:mt-0.5 [&_.line>.fill>small]:truncate [&_.status]:min-w-[74px] [&_.status]:justify-center [&_.status]:shrink-0 [&_.btn]:shrink-0 [&_.tag]:shrink-0">
+            {jobs.length ? (
+              jobs
+            ) : recentTasksCount === undefined ? (
+              <EmptyState compact loading title="正在加载最近任务…" />
+            ) : (
+              <EmptyState
+                compact
+                title="暂无近期任务记录"
+                description="在演练场运行模型或通过本机统一网关发起调用后，任务与生成作品会自动记录在此。"
+              />
+            )}
+          </div>
+        </section>
+      )}
     </div>
   );
 }
