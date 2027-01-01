@@ -3,6 +3,7 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { bundleDigest, safeFile } from './code-bundle.js';
 import { isOfficialOverridePackage } from './plugin-registry.js';
+import { listActiveCheckpoints } from './task-checkpoint.js';
 import type { PluginHost } from './plugin-host.js';
 
 const RENAME_WAIT_BUF = new Int32Array(new SharedArrayBuffer(4));
@@ -27,6 +28,12 @@ type CodeInstallDependencies = {
   pluginHost: Pick<PluginHost, 'registerExternal' | 'unregisterExternal' | 'has'> & {
     registerOverride?: PluginHost['registerOverride'];
     loadOne?: (id: string, reload?: boolean) => Promise<unknown>;
+    callPlugin?: (id: string, action: string, args?: Record<string, unknown>) => Promise<unknown>;
+    list?: () => Array<{
+      id?: string;
+      invoke?: (action: string, args?: Record<string, unknown>) => Promise<unknown>;
+      drain?: () => void;
+    }>;
   };
   products: readonly { id?: string; service: string; version?: string }[];
   saveCodeVersion: (id: string, installed: Record<string, any>) => void;
@@ -324,6 +331,47 @@ export function createCodeInstaller({
 }: CodeInstallDependencies) {
   const installedRoot = path.resolve(home, 'installed-plugins');
   fs.mkdirSync(installedRoot, { recursive: true, mode: 0o700 });
+  const DRAIN_TIMEOUT_MS = 2000;
+  async function drainBeforeReplace(id: string) {
+    let active: ReturnType<typeof listActiveCheckpoints> = [];
+    try {
+      active = listActiveCheckpoints(id, home);
+    } catch {
+      active = [];
+    }
+    const notify = async () => {
+      if (typeof pluginHost.list === 'function') {
+        const proc = pluginHost.list().find((item) => item?.id === id);
+        if (proc && typeof proc.invoke === 'function') {
+          await proc.invoke('drain', { product: id, checkpoints: active });
+        }
+      }
+      if (typeof pluginHost.callPlugin === 'function' && pluginHost.has(id)) {
+        await pluginHost.callPlugin(id, 'drain', { product: id, checkpoints: active });
+      }
+    };
+    const canNotify =
+      typeof pluginHost.list === 'function' ||
+      (typeof pluginHost.callPlugin === 'function' && pluginHost.has(id));
+    if (!canNotify && !active.length) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([
+        notify().catch(() => {}),
+        new Promise<void>((resolve) => {
+          timer = setTimeout(resolve, DRAIN_TIMEOUT_MS);
+        }),
+      ]);
+    } catch {
+      // 排空失败或超时都不得阻塞热升级。
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+  async function retirePlugin(id: string) {
+    await drainBeforeReplace(id);
+    await pluginHost.unregisterExternal(id);
+  }
   function codeDir(id: string) {
     if (!/^[a-z][a-z0-9-]{1,62}$/.test(id) || !fs.lstatSync(installedRoot).isDirectory())
       throw Error('插件目录无效');
@@ -485,7 +533,7 @@ export function createCodeInstaller({
         fs.mkdirSync(path.dirname(dest), { recursive: true, mode: 0o700 });
         fs.writeFileSync(dest, files[name], { flag: 'wx', mode: 0o600 });
       }
-      if (executable) await pluginHost.unregisterExternal(id);
+      if (executable) await retirePlugin(id);
       if (fs.existsSync(dir)) {
         const isDir = fs.lstatSync(dir).isDirectory();
         if (!isDir || (!executable && !old?.current?.bundleSha256)) throw Error('插件目录冲突');
@@ -522,7 +570,7 @@ export function createCodeInstaller({
       }
     } catch (error) {
       if (replaced) {
-        if (executable) await pluginHost.unregisterExternal(id);
+        if (executable) await retirePlugin(id);
         renameDirSync(dir, stage);
       }
       if (moved) renameDirSync(snapshotSaved ? prevDir : backup, dir);
@@ -566,7 +614,7 @@ export function createCodeInstaller({
     const temp = path.join(installedRoot, '.rollback-' + randomUUID().slice(0, 8));
     let movedCur = false, restoredPrev = false;
     try {
-      if (executable) await pluginHost.unregisterExternal(id);
+      if (executable) await retirePlugin(id);
       if ((executable || old.current.bundleSha256) && fs.existsSync(dir)) {
         renameDirSync(dir, temp);
         movedCur = true;
@@ -589,7 +637,7 @@ export function createCodeInstaller({
     } catch (error) {
       installed[id] = old;
       if (restoredPrev) {
-        if (executable) await pluginHost.unregisterExternal(id);
+        if (executable) await retirePlugin(id);
         renameDirSync(dir, prevDir);
       }
       if (movedCur) renameDirSync(temp, dir);
@@ -652,7 +700,7 @@ export function createCodeInstaller({
         fs.mkdirSync(path.dirname(dest), { recursive: true, mode: 0o700 });
         fs.writeFileSync(dest, files[name], { flag: 'wx', mode: 0o600 });
       }
-      await pluginHost.unregisterExternal(id);
+      await retirePlugin(id);
       if (fs.existsSync(dir)) {
         if (!fs.lstatSync(dir).isDirectory()) throw Error('插件目录冲突');
         renameDirSync(dir, backup);
@@ -688,7 +736,7 @@ export function createCodeInstaller({
       }
     } catch (error) {
       if (replaced) {
-        await pluginHost.unregisterExternal(id);
+        await retirePlugin(id);
         renameDirSync(dir, stage);
       }
       if (moved) renameDirSync(snapshotSaved ? prevDir : backup, dir);
@@ -726,7 +774,7 @@ export function createCodeInstaller({
     let movedCur = false, movedPrev = false;
     const persist = saveOverrideVersion ?? saveCodeVersion;
     try {
-      await pluginHost.unregisterExternal(id);
+      await retirePlugin(id);
       if (fs.existsSync(dir)) {
         renameDirSync(dir, tempDir);
         movedCur = true;
@@ -787,7 +835,7 @@ export function createCodeInstaller({
       const tempPrev = tempDir + '-prev';
       let movedCur = false, movedPrev = false;
       try {
-        await pluginHost.unregisterExternal(id);
+        await retirePlugin(id);
         if (fs.existsSync(dir)) {
           renameDirSync(dir, tempDir);
           movedCur = true;
@@ -884,7 +932,7 @@ export function createCodeInstaller({
 
     let movedCur = false, replaced = false, savedPrev = false, retiredPrev = false, hostRegistered = false;
     try {
-      await pluginHost.unregisterExternal(id);
+      await retirePlugin(id);
       if (fs.existsSync(dir)) {
         renameDirSync(dir, backup);
         movedCur = true;
@@ -936,7 +984,7 @@ export function createCodeInstaller({
       }
     } catch (error) {
       if (replaced) {
-        await pluginHost.unregisterExternal(id);
+        await retirePlugin(id);
         renameDirSync(dir, stage);
       }
       if (movedCur) renameDirSync(savedPrev ? prevDir : backup, dir);

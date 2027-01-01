@@ -12,6 +12,16 @@ import type { PluginHost } from './plugin-host.js';
 import { verificationRequired } from './account-scheduler.js';
 import { executionDenial, formatUnavailableReason } from './entitlements.js';
 import { parseRetryAfterMs, HealthTracker } from './health.js';
+import {
+  clearTaskCheckpoint,
+  ensureTaskCheckpointTable,
+  getTaskCheckpoint,
+  isTerminalTaskStatus,
+  listActiveCheckpoints as listActiveCheckpointsFromHome,
+  pureProviderModel,
+  recoverProviderModel,
+  saveTaskCheckpoint,
+} from './task-checkpoint.js';
 
 export type RestorableBackupData = {
   settings?: {
@@ -294,6 +304,7 @@ export function executor(home: string, host: PluginHost, read: (id: string) => a
     BEGIN
       INSERT INTO request_claims(owner,request,kind,task) VALUES(NEW.owner,NEW.request,NEW.kind,NEW.id);
     END;`);
+  ensureTaskCheckpointTable(db);
   const activeScope = initializeContinuity(db, home);
   const columns = new Set(
     db
@@ -538,6 +549,19 @@ export function executor(home: string, host: PluginHost, read: (id: string) => a
     db.prepare(
       "UPDATE jobs SET status=?,result=?,updated=?,failure=? WHERE id=? AND status NOT IN ('cancelled','succeeded','failed')",
     ).run(status, JSON.stringify(result), Date.now() / 1000, failure ? 'HTTP ' + failure : null, id);
+    if (isTerminalTaskStatus(status)) clearTaskCheckpoint(db, id);
+  }
+  function rememberCheckpoint(jobId: string, product: string, accountId: string | undefined, providerModel: string | undefined, remote: unknown, origin: string, state: unknown) {
+    if (typeof remote !== 'string' || !remote) return;
+    saveTaskCheckpoint(db, {
+      jobId,
+      product,
+      accountId,
+      providerModel: pureProviderModel(product, providerModel) || providerModel,
+      remote,
+      origin,
+      state,
+    });
   }
   const claim = db.prepare('SELECT kind,task FROM request_claims WHERE owner=? AND request=?');
   async function notifyCancel(job: any, id: string) {
@@ -580,6 +604,7 @@ export function executor(home: string, host: PluginHost, read: (id: string) => a
     if (bound) {
       if (!cancelled) return { status: 409, body: { code: 'TASK_NOT_CANCELLABLE' } };
       const cancel_scope = await notifyCancel(cancelled, a.task);
+      clearTaskCheckpoint(db, a.task);
       return { status: 200, body: { ...identity, taskId: a.task, ok: true, cancel_scope } };
     }
     if (row && row.kind !== kind) return { status: 409, body: { code: 'ENDPOINT_CONFLICT' } };
@@ -680,12 +705,11 @@ export function executor(home: string, host: PluginHost, read: (id: string) => a
     if (selected ? ep.accountId !== selected : !stdio || ep.accountId !== 'local')
       return { status: 403, body: { code: 'ACCOUNT_MISMATCH', error: '实际执行账号与已选账号不一致' } };
     if (prior && (prior.origin !== ep.baseUrl || !prior.remote)) return missing;
-    const rawModel = a.model || prior?.model;
-    const providerModel = rawModel
-      ? rawModel.startsWith(product + '/')
-        ? rawModel.slice(product.length + 1)
-        : rawModel
-      : undefined;
+    const checkpoint = prior ? getTaskCheckpoint(db, prior.id) : null;
+    const rawModel = a.model || (task ? recoverProviderModel(product, prior?.model, checkpoint) : prior?.model);
+    const providerModel = task
+      ? recoverProviderModel(product, rawModel, checkpoint)
+      : pureProviderModel(product, rawModel);
     const modelId =
       product && rawModel
         ? rawModel.startsWith(product + '/')
@@ -860,6 +884,8 @@ export function executor(home: string, host: PluginHost, read: (id: string) => a
         if (normalized === 'processing' && (typeof remote !== 'string' || !remote))
           throw Error('未收到可查询的上游任务编号');
         if (remote) db.prepare('UPDATE jobs SET remote=? WHERE id=?').run(String(remote), id);
+        if (normalized === 'processing' || status === 202)
+          rememberCheckpoint(id, product, accountId, providerModel, remote, ep.baseUrl, { status: normalized, kind, remote });
         if (normalized === 'succeeded') await materialize(result, job, a.port);
         const response = { ...result, id, status: normalized, ...(result.task_id ? { task_id: id } : {}) };
         finish(id, normalized, response);
@@ -923,6 +949,8 @@ export function executor(home: string, host: PluginHost, read: (id: string) => a
       if (typeof remote === 'string' && remote && remote !== '.' && remote !== '..')
         db.prepare('UPDATE jobs SET remote=? WHERE id=?').run(remote, id);
       else if (normalized === 'processing') throw Error('上游未返回有效任务编号');
+      if (normalized === 'processing' || status === 202)
+        rememberCheckpoint(id, product, accountId, providerModel, remote, ep.baseUrl, { status: normalized, kind, remote });
       if (normalized === 'succeeded') await materialize(result, job, a.port);
       const response = { ...result, id, status: normalized, ...(result.task_id ? { task_id: id } : {}) };
       finish(id, normalized, response);
@@ -1029,6 +1057,7 @@ export function executor(home: string, host: PluginHost, read: (id: string) => a
             "UPDATE jobs SET status='cancelled' WHERE id=? AND status IN ('queued','running','processing')",
           )
           .run(id).changes;
+        if (ok) clearTaskCheckpoint(db, id);
         const job = db.prepare('SELECT product,origin FROM jobs WHERE id=?').get(id);
         const cancel_scope = ok ? await notifyCancel(job, id) : 'local';
         if (action === 'cancel') {
@@ -1077,5 +1106,13 @@ export function executor(home: string, host: PluginHost, read: (id: string) => a
         throw Error('未知操作');
     }
   }
-  return Object.assign(run, { scheduler, close: () => db.close() });
+  return Object.assign(run, {
+    scheduler,
+    close: () => db.close(),
+    listActiveCheckpoints: (product: string) => listActiveCheckpointsFromHome(product, home),
+  });
+}
+
+export function listActiveCheckpoints(product: string, home: string) {
+  return listActiveCheckpointsFromHome(product, home);
 }
