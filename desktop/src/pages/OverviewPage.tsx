@@ -7,6 +7,7 @@ export type AccountQuotaItem = {
   tier?: string | null;
   quotaState?: string;
   credits?: number | null;
+  tokens?: number | null;
   computeUnits?: number | null;
   unitsPerHour?: number | null;
   runtimeCount?: number | null;
@@ -113,6 +114,7 @@ function entryHasQuotaData(entry: OverviewQuotaEntry): boolean {
     Boolean(
       item.tier ||
         item.credits != null ||
+        item.tokens != null ||
         item.computeUnits != null ||
         item.unitsPerHour != null ||
         item.runtimeCount != null ||
@@ -145,6 +147,7 @@ function QuotaAccountDetail({ item, showLabel }: { item: AccountQuotaItem; showL
   const metrics = [
     ['订阅档位', item.tier],
     ['余额 / 积分', formatMetricNumber(item.credits)],
+    ['可用 Tokens', formatMetricNumber(item.tokens)],
     ['计算单元', formatMetricNumber(item.computeUnits)],
     ['每小时消耗', unitsPerHourText == null ? null : `${unitsPerHourText} 单元/小时`],
     ['在线实例', item.runtimeCount],
@@ -220,6 +223,18 @@ function buildCompactPills(entry: OverviewQuotaEntry): Array<{
       key: 'credits',
       label: entry.pluginId === 'autodl' ? '余额' : '积分',
       value: entry.pluginId === 'autodl' ? `¥${formatMetricNumber(totalCredits) ?? '0'}` : (formatMetricNumber(totalCredits) ?? '0'),
+    });
+  }
+
+  const totalTokens = accounts.reduce(
+    (sum, item) => (typeof item.tokens === 'number' && Number.isFinite(item.tokens) ? sum + item.tokens : sum),
+    0,
+  );
+  if (accounts.some((item) => typeof item.tokens === 'number' && Number.isFinite(item.tokens))) {
+    pills.push({
+      key: 'tokens',
+      label: 'Tokens',
+      value: formatMetricNumber(totalTokens) ?? '0',
     });
   }
 

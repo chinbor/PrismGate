@@ -1280,6 +1280,7 @@ function App() {
               const hasQuotaData = Boolean(
                 info.tier ||
                   typeof info.credits === 'number' ||
+                  typeof info.tokens === 'number' ||
                   typeof info.computeUnits === 'number' ||
                   typeof info.runtimeCount === 'number' ||
                   (Array.isArray(info.eligibleGpus) && info.eligibleGpus.length > 0) ||
@@ -1291,6 +1292,7 @@ function App() {
                 tier: info.tier ?? null,
                 quotaState: typeof info.quotaState === 'string' ? info.quotaState : undefined,
                 credits: typeof info.credits === 'number' ? info.credits : null,
+                tokens: typeof info.tokens === 'number' ? info.tokens : null,
                 computeUnits: typeof info.computeUnits === 'number' ? info.computeUnits : null,
                 unitsPerHour: typeof info.unitsPerHour === 'number' ? info.unitsPerHour : null,
                 runtimeCount: typeof info.runtimeCount === 'number' ? info.runtimeCount : null,
@@ -1310,6 +1312,7 @@ function App() {
               tier: first.tier,
               quotaState: first.quotaState,
               credits: first.credits,
+              tokens: first.tokens,
               computeUnits: first.computeUnits,
               unitsPerHour: first.unitsPerHour,
               runtimeCount: first.runtimeCount,
