@@ -1,6 +1,7 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import { Button, Field, Notice, Spinner, Tabs, Tag } from '../components.js';
 import { MarkdownView } from '../pages/MarkdownView.js';
+import { PermissionValueTags } from '../pages/PermissionTags.js';
 import { compareSemver } from '../pages/PluginsPage.js';
 
 export function isSamePluginVersion(info: any): boolean {
@@ -712,9 +713,19 @@ export function ConfirmInstallModal({
       {perms && (
         <div className="my-2.5 rounded-panel border border-edge bg-base/45 p-3 space-y-1.5">
           <div className="text-xs font-medium text-ink">声明权限清单</div>
-          <div className="flex flex-wrap gap-1.5 text-[11px]">
-            {perms.network?.length > 0 && <Tag>外网域名：{perms.network.join(', ')}</Tag>}
-            {perms.cli?.length > 0 && <Tag>外部 CLI：{perms.cli.join(', ')}</Tag>}
+          <div className="flex flex-wrap gap-1.5 text-[11px] min-w-0">
+            {perms.network?.length > 0 && (
+              <>
+                <small className="text-[11px] text-muted self-center">外网域名</small>
+                <PermissionValueTags values={perms.network} className="" />
+              </>
+            )}
+            {perms.cli?.length > 0 && (
+              <>
+                <small className="text-[11px] text-muted self-center">外部 CLI</small>
+                <PermissionValueTags values={perms.cli} className="" />
+              </>
+            )}
             {typeof perms.browser === 'boolean' && (
               <Tag>浏览器控制：{perms.browser ? '需要' : '不需要'}</Tag>
             )}

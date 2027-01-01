@@ -15,6 +15,7 @@ const bundle = await require('esbuild').build({
       export { AccountBenefits, PluginAccountsTab } from './pages/PluginAccountsTab.tsx';
       export { PluginModelsTab } from './pages/PluginModelsTab.tsx';
       export { PluginAboutView } from './pages/PluginAboutView.tsx';
+      export { DeclarativePanelView } from './pages/DeclarativePanelView.tsx';
       export { AccountModals } from './modals/AccountModals.tsx';
     `,
   },
@@ -110,4 +111,49 @@ test('登录提示按 accountPrompt 声明，说明页只按 kind 过滤授权�
   assert.match(html, /自定义账号驱动/);
   assert.match(html, /登录流程介绍/);
   assert.doesNotMatch(html, /前往下一步/);
+});
+
+test('插件说明页把外网域名拆成可换行标签，避免单行溢出', () => {
+  const hosts = [
+    'aistudio.google.com',
+    '*.googleapis.com',
+    'accounts.google.com',
+    'one.google.com',
+    'alkalimakersuite-pa.clients6.google.com',
+    'waa-pa.clients6.google.com',
+    'www.google.com',
+  ];
+  const html = render('PluginAboutView', {
+    target: { id: 'aistudio', name: 'AI Studio' },
+    pack: { id: 'aistudio', name: 'AI Studio', permissions: { network: hosts, browser: true, filesystem: 'plugin-data' } },
+    tr: (x) => x,
+    rows: [],
+    onAction: {},
+  });
+  assert.match(html, /声明权限/);
+  assert.match(html, />外网</);
+  for (const host of hosts) assert.match(html, new RegExp(host.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
+  assert.doesNotMatch(html, /外网：aistudio\.google\.com, \*\.googleapis\.com/);
+});
+
+test('声明式面板不再重复渲染工作区分组和插件 ID 面包屑', () => {
+  const html = render('DeclarativePanelView', {
+    panel: {
+      id: 'quota-radar.main',
+      pluginId: 'quota-radar',
+      name: '配额雷达',
+      label: '配额雷达',
+      group: 'workspace',
+      schema: {
+        subtitle: '工作台实时统计，数据仅保存在本插件私有存储。',
+        blocks: [{ type: 'notice', text: '还没有巡检记录。' }],
+      },
+    },
+    dynamic: true,
+    onRefresh() {},
+  });
+  assert.match(html, /工作台实时统计，数据仅保存在本插件私有存储。/);
+  assert.match(html, />刷新</);
+  assert.doesNotMatch(html, /quota-radar/);
+  assert.doesNotMatch(html, />工作区</);
 });

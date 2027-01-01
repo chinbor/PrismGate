@@ -3,6 +3,7 @@ import { Badge, Button, ColorInput, EmptyState, Input, Notice, Panel, Range, Sel
 import { MarkdownView } from './MarkdownView.js';
 import { PluginLogsPanel } from './PluginLogsPanel.js';
 import type { RegisteredPanelItem } from './DeclarativePanelView.js';
+import { PermissionValueTags } from './PermissionTags.js';
 import { readThemeCss, themeDefaultPreset, themeHasCustomCss } from '../ThemeEffectsCanvas.js';
 
 const MIDDLEWARE_STAGES = [
@@ -547,10 +548,20 @@ export function NonProviderPluginDetail({
 
           <Panel className="mb-0">
             <div className="panel-title mb-3">权限与安全体检</div>
-            <div className="flex items-center flex-wrap gap-1.5">
+            <div className="flex items-center flex-wrap gap-1.5 min-w-0">
               <small className="text-[11px] text-muted mr-1">声明权限</small>
-              {permissions?.network?.length > 0 && <Tag className="h-6 leading-none">外网：{permissions.network.join(', ')}</Tag>}
-              {permissions?.cli?.length > 0 && <Tag className="h-6 leading-none">CLI：{permissions.cli.join(', ')}</Tag>}
+              {permissions?.network?.length > 0 && (
+                <>
+                  <small className="text-[11px] text-muted">外网</small>
+                  <PermissionValueTags values={permissions.network} />
+                </>
+              )}
+              {permissions?.cli?.length > 0 && (
+                <>
+                  <small className="text-[11px] text-muted">CLI</small>
+                  <PermissionValueTags values={permissions.cli} />
+                </>
+              )}
               {typeof permissions?.browser === 'boolean' && (
                 <Tag className="h-6 leading-none">浏览器：{permissions.browser ? '需要' : '不需要'}</Tag>
               )}

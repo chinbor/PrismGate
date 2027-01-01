@@ -43,7 +43,7 @@ include(
 include('desktop/src/workbench', 'kernel.ts');
 include(
   'desktop/src/pages',
-  'AccessPage.tsx DeclarativePanelView.tsx MarkdownView.tsx MediaPreview.tsx NonProviderPluginDetail.tsx OverviewPage.tsx PluginAboutView.tsx PluginAccountsTab.tsx PluginConfigPanel.tsx PluginLogsPanel.tsx PluginModelsTab.tsx PluginsPage.tsx RoutesPage.tsx SettingsPage.tsx StatsPage.tsx TasksPage.tsx',
+  'AccessPage.tsx DeclarativePanelView.tsx MarkdownView.tsx MediaPreview.tsx NonProviderPluginDetail.tsx OverviewPage.tsx PermissionTags.tsx PluginAboutView.tsx PluginAccountsTab.tsx PluginConfigPanel.tsx PluginLogsPanel.tsx PluginModelsTab.tsx PluginsPage.tsx RoutesPage.tsx SettingsPage.tsx StatsPage.tsx TasksPage.tsx',
 );
 include(
   'desktop/src/modals',

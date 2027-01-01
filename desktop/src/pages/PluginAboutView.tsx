@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Badge, Button, Panel, Tag } from '../components.js';
 import { MarkdownView } from './MarkdownView.js';
+import { PermissionValueTags } from './PermissionTags.js';
 
 const driverLabel = (driver?: string) => {
   switch (driver) {
@@ -375,13 +376,19 @@ export function PluginAboutView({
             </button>
           </div>
           {pack.permissions && (
-            <div className="col-span-2 sm:col-span-4 pt-2.5 border-t border-edge/70 flex items-center flex-wrap gap-1.5">
+            <div className="col-span-2 sm:col-span-4 pt-2.5 border-t border-edge/70 flex items-center flex-wrap gap-1.5 min-w-0">
               <small className="text-[11px] text-muted mr-1">声明权限</small>
               {pack.permissions.network?.length > 0 && (
-                <Tag className="h-6 leading-none">外网：{pack.permissions.network.join(', ')}</Tag>
+                <>
+                  <small className="text-[11px] text-muted">外网</small>
+                  <PermissionValueTags values={pack.permissions.network} />
+                </>
               )}
               {pack.permissions.cli?.length > 0 && (
-                <Tag className="h-6 leading-none">CLI：{pack.permissions.cli.join(', ')}</Tag>
+                <>
+                  <small className="text-[11px] text-muted">CLI</small>
+                  <PermissionValueTags values={pack.permissions.cli} />
+                </>
               )}
               {typeof pack.permissions.browser === 'boolean' && (
                 <Tag className="h-6 leading-none">浏览器：{pack.permissions.browser ? '需要' : '不需要'}</Tag>

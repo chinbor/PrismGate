@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Button, Checkbox, EmptyState, Input, Notice, Panel, Select, StatCard, Tag, Textarea } from '../components.js';
+import { Button, Checkbox, EmptyState, Input, Notice, Panel, Select, StatCard, Textarea } from '../components.js';
 import { MarkdownView } from './MarkdownView.js';
 
 export type PanelStatsItem = {
@@ -346,25 +346,20 @@ export function DeclarativePanelView({
 
   return (
     <div className="pad min-w-0 flex flex-col gap-4 lg:gap-5">
-      <div className="flex items-center flex-wrap gap-2 text-xs text-muted">
-        <Tag accent className="h-5 px-1.5 text-[10.5px] leading-none shrink-0">
-          {panel.group === 'workspace' ? '工作区' : panel.group === 'manage' ? '管理' : '扩展面板'}
-        </Tag>
-        <span className="font-mono text-[11px] text-soft">{panel.pluginId}</span>
-        {(subtitle || (panel.name && panel.name !== panel.label)) && (
-          <>
-            <span aria-hidden="true" className="opacity-50">
-              ·
-            </span>
-            <span className="text-soft">{subtitle || panel.name}</span>
-          </>
-        )}
-        {dynamic && onRefresh && (
-          <Button size="sm" variant="ghost" className="ml-auto" loading={loading} onClick={onRefresh}>
-            刷新
-          </Button>
-        )}
-      </div>
+      {(subtitle || (panel.name && panel.name !== panel.label) || (dynamic && onRefresh)) && (
+        <div className="flex items-center justify-between gap-3 min-w-0">
+          {subtitle || (panel.name && panel.name !== panel.label) ? (
+            <p className="text-xs text-soft min-w-0">{subtitle || panel.name}</p>
+          ) : (
+            <span />
+          )}
+          {dynamic && onRefresh && (
+            <Button size="sm" variant="ghost" className="shrink-0" loading={loading} onClick={onRefresh}>
+              刷新
+            </Button>
+          )}
+        </div>
+      )}
 
       {loading && blocks.length === 0 ? (
         <EmptyState loading title="正在加载面板…" description="正在读取最新的声明式面板内容。" />
