@@ -300,6 +300,7 @@ test('HTTP 429 错误消息或响应头带任务号时不得换号重发', async
     () => Response.json({ error: { message: 'Too many requests. Task ID: /tasks/task-A' } }, { status: 429 }),
     () => Response.json({ error: { message: 'Too many requests. upstreamTaskId: task-A' } }, { status: 429 }),
     () => Response.json({ error: { message: 'Too many requests. [upstream {"task":{"id":"task-A"}}]' } }, { status: 429 }),
+    () => Response.json({ error: { upstreamTaskId: 'task-A', message: 'Too many requests.' } }, { status: 429 }),
     () => new Response('Too many requests', { status: 429, headers: { 'X-Task-Id': 'task-A' } }),
     () => new Response('Too many requests', { status: 429, headers: { Location: 'https://demo.invalid/tasks/task-A' } }),
   ]) {
@@ -326,6 +327,7 @@ test('代码插件 429 响应头或错误消息带任务号时不得换号重发
     { status: 429, body: { error: { message: 'Too many requests. Task ID: /tasks/task-A' } } },
     { status: 429, body: { error: { message: 'Too many requests. upstreamTaskId: task-A' } } },
     { status: 429, body: { error: { message: 'Too many requests. [upstream {"task":{"id":"task-A"}}]' } } },
+    { status: 429, body: { error: { upstreamTaskId: 'task-A', message: 'Too many requests.' } } },
   ]) {
     const { execute, calls } = fixture(t, () => response);
     assert.equal((await execute()).status, 429);

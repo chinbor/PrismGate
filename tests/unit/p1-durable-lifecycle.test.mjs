@@ -435,6 +435,7 @@ test('混合引号和带前缀的嵌套错误不得泄漏凭据', async t => {
     'meta={} Upstream: ' + JSON.stringify(JSON.stringify(JSON.stringify({
       oauth_token: 'FAKE_OAUTH', access_key: 'FAKE_ACCESS', Cookie: 'sid=FAKE_FIRST; second=FAKE_SECOND',
     }))),
+    'Upstream: ' + JSON.stringify(JSON.stringify('password="demo\\" FAKE_PASSWORD"')),
   ]) {
     const { db, run } = jobsFixture(t, () => ({
       status: 200, state: 'failed', body: { error: { message } },

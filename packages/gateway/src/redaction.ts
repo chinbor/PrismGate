@@ -47,6 +47,18 @@ function unescapeJsonish(value: string) {
   ));
 }
 
+function extractJsonString(text: string, start: number) {
+  if (text[start] !== '"') return null;
+  let esc = false;
+  for (let i = start + 1; i < text.length; i++) {
+    const ch = text[i];
+    if (esc) { esc = false; continue; }
+    if (ch === '\\') { esc = true; continue; }
+    if (ch === '"') return text.slice(start, i + 1);
+  }
+  return null;
+}
+
 function redactEmbedded(value: string, depth: number): string {
   if (depth > 12) return redactText(value);
   const trimmed = value.trim();
@@ -70,6 +82,20 @@ function redactEmbedded(value: string, depth: number): string {
             continue;
           }
         } catch { /* 片段不是完整 JSON，继续向内扫描。 */ }
+      }
+    }
+    if (value[i] === '"') {
+      const chunk = extractJsonString(value, i);
+      if (chunk) {
+        try {
+          const parsed = JSON.parse(chunk);
+          if (typeof parsed === 'string' && (/^[{\["]/.test(parsed.trim())
+              || /password|token|cookie|api[-_]?key|secret|authorization|credential/i.test(parsed))) {
+            out += JSON.stringify(redactEmbedded(parsed, depth + 1));
+            i += chunk.length;
+            continue;
+          }
+        } catch { /* 片段不是完整 JSON 字符串。 */ }
       }
     }
     out += value[i++];

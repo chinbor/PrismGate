@@ -64,7 +64,8 @@ export function submissionEvidence(response) {
       if ((field === 'retryable' && value === false) || (field === 'marksessionfailure' && value) ||
           (field === 'verification' && value === true)) blocked = true;
       if (value == null || value === false || value === '' || (Array.isArray(value) && !value.length)) continue;
-      if (/^(accepted|submitted|remote|remoteid|remotetaskid|taskid|jobid|operationid|xtaskid|xjobid|xremoteid|location|streamstarted|unknown|uncertain)$/.test(field))
+      if (/^(accepted|submitted|remote|remoteid|remotetaskid|taskid|jobid|operationid|xtaskid|xjobid|xremoteid|location|streamstarted|unknown|uncertain)$/.test(field)
+          || /(?:task|job|operation|remote)id$/.test(field))
         return true;
       // 裸 id 仅在任务/响应信封内有意义。request.id、trace.id 以及请求头不表示已建单。
       if (field === 'id' && /^(root|body|data|result|task|job|operation|response)$/.test(parent)) return true;
