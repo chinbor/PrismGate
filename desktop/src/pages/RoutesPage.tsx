@@ -106,8 +106,17 @@ export function RoutesPage({
                     <Tag accent>{tr(g.policy)}</Tag>
                   </span>
                   <small className="block mt-0.5 font-mono text-muted leading-4 break-all">
-                    {g.targets.join(' → ')}
+                    {(Array.isArray(g.targetStates) ? g.targetStates : (g.targets || []).map((id: string) => ({ id }))).map((item: any, index: number) => (
+                      <span key={item.id || index} className={item.unavailable ? 'opacity-50 line-through' : undefined} title={item.reason || item.id}>
+                        {index ? ' → ' : ''}
+                        {item.id}
+                        {item.unavailable ? '（不可用）' : ''}
+                      </span>
+                    ))}
                   </small>
+                  {g.unavailable ? (
+                    <small className="mt-0.5 block text-muted">{g.unavailableReason || '插件已卸载或未启用，重装后自动恢复'}</small>
+                  ) : null}
                 </span>
                 <div className="r wrap max-w-full gap-2">
                   <Button

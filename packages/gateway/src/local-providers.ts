@@ -116,10 +116,6 @@ export function localProviders(
         products.findIndex((p) => p.id === id),
         1,
       );
-      const groups = (read('groups') || [])
-        .map((g: any) => ({ ...g, targets: g.targets.filter((x: string) => !x.startsWith(id + '/')) }))
-        .filter((g: any) => g.targets.length);
-      save('groups', groups);
       return true;
     },
   };

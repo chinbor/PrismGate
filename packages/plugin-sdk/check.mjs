@@ -19,6 +19,8 @@ import {
   checkHostCompatibility,
   scanPluginSecurity,
   bundleDigest,
+  PROVIDER_DECLARATIVE_FIELDS,
+  validateDeclarativeManifestFields,
 } from '@prismgate/plugin-sdk/validation';
 
 export {
@@ -61,6 +63,7 @@ function validateCommonDocs(manifest) {
       throw Error('插件使用说明格式无效');
   }
   if (manifest.mediaHosts !== undefined) validatePermissions({ network: manifest.mediaHosts });
+  validateDeclarativeManifestFields(manifest);
   validatePermissions(manifest.permissions);
   validatePrerequisites(manifest.prerequisites);
   validateMinHostVersion(manifest.minHostVersion);
@@ -129,6 +132,7 @@ export function inspect(dir, { marketStrict = false } = {}) {
     const security = scanPluginSecurity(files, manifest);
     return {
       ...manifest,
+      ...validateDeclarativeManifestFields(manifest),
       ...(minHostVersion ? { minHostVersion } : {}),
       codePlugin: true,
       bundleSha256: bundleDigest(names, files),
@@ -143,6 +147,7 @@ export function inspect(dir, { marketStrict = false } = {}) {
   const minHostVersion = validateMinHostVersion(checked.minHostVersion);
   return {
     ...checked,
+    ...validateDeclarativeManifestFields(checked),
     ...(minHostVersion ? { minHostVersion } : {}),
     security: { level: 'pass', findings: [] },
   };
@@ -222,6 +227,7 @@ export function validateCodePlugin(pkg, manifest) {
     'prerequisites',
     'minHostVersion',
     'configSchema',
+    ...PROVIDER_DECLARATIVE_FIELDS,
   ];
   if (
     !/^(@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*$/.test(pkg.name || '') ||
@@ -289,6 +295,7 @@ export function validate(pkg, manifest) {
     'prerequisites',
     'minHostVersion',
     'configSchema',
+    ...PROVIDER_DECLARATIVE_FIELDS,
   ];
   if (
     typeof id !== 'string' ||

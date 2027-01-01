@@ -27,7 +27,7 @@ import { executor, resultText, parseBackupPayload, resolveBackupPath } from './e
 import { HealthTracker } from './health.js';
 import { formatUnavailableReason, rankAccounts } from './entitlements.js';
 // @ts-expect-error SDK 校验模块没有独立的 .d.mts 声明
-import { resolvePluginConfig, validatePanelSchema } from '../../plugin-sdk/validation.mjs';
+import { resolvePluginConfig, validateDeclarativeManifestFields, validatePanelSchema } from '../../plugin-sdk/validation.mjs';
 import { router, fetchHttpModels, sendAsset } from './routes.js';
 import { localProviders } from './local-providers.js';
 import { PluginHost } from './plugin-host.js';
@@ -670,7 +670,7 @@ async function probeModels(args: any, httpExt: any) {
   const groups = new Map<string, Array<() => Promise<void>>>();
   for (const [index, id] of ids.entries()) {
     const model = byId.get(id);
-    const candidate = model && rankAccounts(product, model, accounts, health.scheduler, health, accountRequired);
+    const candidate = model && rankAccounts(product, { ...model, tiers: model.tiers ?? provider?.tiers }, accounts, health.scheduler, health, accountRequired);
     let reason = model ? model.unavailableReasonCode || model.unavailableReason : 'unknown';
     if (!reason && model.offline) reason = 'offline';
     if (!reason && (model.allowed === false || model.enabled === false || model.eligibleAccountCount === 0 ||
@@ -878,13 +878,15 @@ async function dispatch(action: string, a: any): Promise<any> {
         })
         .sort((x, y) => x.order - y.order || String(x.id).localeCompare(String(y.id)));
       return {
-        products: view.products,
+        products: view.products.map((p) => ({ ...p, ...validateDeclarativeManifestFields(p) })),
         hostVersion: getAppVersion(),
         removedBuiltins,
         hasArchive: !!read('archivePath'),
         groups: routes.groups(),
         apiPort,
-        installed: view.installed,
+        installed: view.installed.map((rec) => rec?.current
+          ? { ...rec, current: { ...rec.current, ...validateDeclarativeManifestFields(rec.current) } }
+          : rec),
         overrides: view.overrides,
         settings: { ...settings, proxyUrl: undefined },
         official: read('official') || [],
@@ -1163,7 +1165,7 @@ async function dispatch(action: string, a: any): Promise<any> {
       const activeAccounts = read('ext-accounts/' + a.product) ?? [];
       const ranked =
         Array.isArray(activeAccounts) && activeAccounts.length > 0
-          ? rankAccounts(a.product, candidate, activeAccounts, health.scheduler, health, accountRequired)
+          ? rankAccounts(a.product, { ...candidate, tiers: candidate.tiers ?? provider?.tiers }, activeAccounts, health.scheduler, health, accountRequired)
           : candidate;
       return testModel(a.product, ranked?.accountId ? ranked : candidate, a.prompt, !!httpExt, t0);
     }

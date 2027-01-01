@@ -276,6 +276,7 @@ export function parsePluginPackage(p: any, builtin = false) {
     'runtime',
     'permissions',
     'prerequisites',
+    ...sdkValidation.PROVIDER_DECLARATIVE_FIELDS,
     ...(builtin || isCodePlugin ? ['entry'] : []),
   ]);
   check(
@@ -291,6 +292,7 @@ export function parsePluginPackage(p: any, builtin = false) {
   const permissions = validatePermissions(m.permissions);
   const prerequisites = validatePrerequisites(m.prerequisites);
   if (m.mediaHosts !== undefined) m.mediaHosts = validatePermissions({ network: m.mediaHosts })!.network;
+  const declarative = sdkValidation.validateDeclarativeManifestFields(m);
   const isHttpRuntime = !builtin && m.adapter === 'openai-http';
   // 本地目录自行声明入口，外部声明式别名仍只允许引用已登记的适配器。
   check(isCodePlugin || isHttpRuntime || (ids.includes(m.adapter) && (builtin || preinstalled.includes(m.adapter))), '不支持的产品适配器');
@@ -320,6 +322,7 @@ export function parsePluginPackage(p: any, builtin = false) {
   const builtinTarget = officialOverride ? products.find((x) => x.id === m.id) : undefined;
   return {
     ...m,
+    ...declarative,
     ...(minHostVersion ? { minHostVersion } : {}),
     ...(permissions ? { permissions } : {}),
     ...(prerequisites ? { prerequisites } : {}),

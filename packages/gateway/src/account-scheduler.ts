@@ -11,11 +11,38 @@ type Entry = {
   flight?: Promise<unknown>;
 };
 
+function declaredTiers(tiers: unknown) {
+  if (!Array.isArray(tiers)) return [] as Array<{ id: string; rank: number }>;
+  return tiers.flatMap((item) => {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) return [];
+    const id = tierName((item as any).id);
+    const rank = Number((item as any).rank);
+    if (!id || !Number.isFinite(rank)) return [];
+    return [{ id, rank }];
+  });
+}
+
+function resolveTierRules(...sources: unknown[]) {
+  for (const source of sources) {
+    const tiers = declaredTiers(Array.isArray(source) ? source : (source as any)?.tiers ?? (source as any)?.accountInfo?.tiers);
+    if (tiers.length) return tiers;
+  }
+  return null;
+}
+
+function quotasExhausted(model: any, account?: any) {
+  return [model?.quotas, account?.quotas, account?.accountInfo?.quotas].some(
+    (list) => Array.isArray(list) && list.some((item) => Number.isFinite(item?.remaining) && item.remaining <= 0),
+  );
+}
+
 export function quotaState(model: any, account?: any): QuotaState {
-  const remaining = model?.quota?.remaining ?? model?.remaining ?? account?.quota?.remaining ?? account?.accountInfo?.credits;
+  const remaining = model?.quota?.remaining ?? model?.remaining ?? account?.quota?.remaining;
   const state = model?.quotaState ?? account?.quotaState ?? account?.accountInfo?.quotaState;
+  // credits 只用于展示，耗尽只看显式 quotaState、quotas[] 或模型/账号配额余量。
   if ([state, account?.quotaState, account?.accountInfo?.quotaState].includes('exhausted') ||
-      [remaining, account?.quota?.remaining, account?.accountInfo?.credits].some(n => Number.isFinite(n) && n <= 0))
+      quotasExhausted(model, account) ||
+      [remaining, account?.quota?.remaining].some(n => Number.isFinite(n) && n <= 0))
     return 'exhausted';
   if (state === 'low' || state === 'ok') return state;
   if (!Number.isFinite(remaining)) return 'unknown';
@@ -23,18 +50,30 @@ export function quotaState(model: any, account?: any): QuotaState {
 }
 
 export function tierName(value: unknown): string | null {
+  if (value && typeof value === 'object') return tierName((value as any).id ?? (value as any).tier);
   return typeof value === 'string' && /^[\p{L}\d +_-]{1,40}$/u.test(value.trim()) ? value.trim() : null;
 }
 
-export function tierRank(tier: unknown) {
-  const key = tierName(tier)?.toLowerCase().split(/[ _-]+/).at(-1);
+export function tierRank(tier: unknown, tiers?: unknown) {
+  if (tier && typeof tier === 'object' && Number.isFinite((tier as any).tierRank)) return (tier as any).tierRank;
+  const name = tierName(tier);
+  if (!name) return -1;
+  const rules = declaredTiers(tiers);
+  const declared = rules.find((item) => item.id.toLowerCase() === name.toLowerCase());
+  if (declared) return declared.rank;
+  const key = name.toLowerCase().split(/[ _-]+/).at(-1);
   return ['free', 'basic', 'plus', 'pro', 'max', 'ultra', 'enterprise'].indexOf(key || '');
 }
 
-export function meetsTier(actual: unknown, required: unknown) {
-  if (!required || tierRank(required) === 0) return true;
+export function meetsTier(actual: unknown, required: unknown, tiers?: unknown) {
+  if (required == null || required === '') return true;
+  const rules = declaredTiers(tiers ?? resolveTierRules(actual, required));
+  const requiredRank = tierRank(required, rules);
+  if (requiredRank === 0) return true;
+  if (!tierName(required) && !(required && typeof required === 'object' && Number.isFinite((required as any).tierRank)))
+    return false;
   if (tierName(actual)?.toLowerCase() === tierName(required)?.toLowerCase() && tierName(actual)) return true;
-  return tierRank(required) > 0 && tierRank(actual) >= tierRank(required);
+  return requiredRank > 0 && tierRank(actual, rules) >= requiredRank;
 }
 
 export function verificationRequired(value: any) {

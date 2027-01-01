@@ -907,8 +907,104 @@ export function validatePrerequisites(raw) {
   return out.length ? out : undefined;
 }
 
+const ACCOUNT_PROMPT_KEYS = ['title', 'identifierLabel', 'identifierPlaceholder', 'syncLabel'];
+const CREDITS_DISPLAY_KEYS = ['label', 'unit', 'currency'];
+const TIER_KEYS = ['id', 'rank', 'label', 'tone'];
+const TIER_TONES = new Set(['info', 'warn', 'success', 'muted', 'accent']);
+
+function optionalText(value, field, max) {
+  if (value === undefined) return undefined;
+  if (typeof value !== 'string' || !value.trim() || value.trim().length > max)
+    throw Error(`插件清单字段 ${field} 格式无效`);
+  return value.trim();
+}
+
+export function validateAccountPrompt(raw) {
+  if (raw === undefined) return undefined;
+  if (!record(raw) || Object.keys(raw).some((k) => !ACCOUNT_PROMPT_KEYS.includes(k)))
+    throw Error('插件 accountPrompt 声明无效');
+  const out = {};
+  for (const key of ACCOUNT_PROMPT_KEYS) {
+    const value = optionalText(raw[key], 'accountPrompt.' + key, key === 'identifierPlaceholder' ? 120 : 64);
+    if (value) out[key] = value;
+  }
+  return Object.keys(out).length ? out : undefined;
+}
+
+export function validateCreditsDisplay(raw) {
+  if (raw === undefined) return undefined;
+  if (!record(raw) || Object.keys(raw).some((k) => !CREDITS_DISPLAY_KEYS.includes(k)))
+    throw Error('插件 creditsDisplay 声明无效');
+  const out = {};
+  for (const key of CREDITS_DISPLAY_KEYS) {
+    const value = optionalText(raw[key], 'creditsDisplay.' + key, 24);
+    if (value) out[key] = value;
+  }
+  return Object.keys(out).length ? out : undefined;
+}
+
+export function validateTiers(raw) {
+  if (raw === undefined) return undefined;
+  if (!Array.isArray(raw) || raw.length > 16) throw Error('插件 tiers 声明无效');
+  const out = raw.map((item) => {
+    if (!record(item) || Object.keys(item).some((k) => !TIER_KEYS.includes(k)))
+      throw Error('插件 tiers 条目无效');
+    const id = optionalText(item.id, 'tiers.id', 40);
+    if (!id || !/^[\p{L}\d +_-]{1,40}$/u.test(id)) throw Error('插件 tiers.id 格式无效');
+    if (!Number.isFinite(item.rank)) throw Error('插件 tiers.rank 必须是有限数字');
+    const entry = { id, rank: item.rank };
+    const label = optionalText(item.label, 'tiers.label', 40);
+    if (label) entry.label = label;
+    if (item.tone !== undefined) {
+      if (typeof item.tone !== 'string' || !TIER_TONES.has(item.tone)) throw Error('插件 tiers.tone 无效');
+      entry.tone = item.tone;
+    }
+    return entry;
+  });
+  if (new Set(out.map((item) => item.id.toLowerCase())).size !== out.length) throw Error('插件 tiers.id 重复');
+  return out;
+}
+
+export function validateIdentityMissingHint(raw) {
+  return optionalText(raw, 'identityMissingHint', 200);
+}
+
+export function validatePanelIcon(raw) {
+  if (raw === undefined) return undefined;
+  if (typeof raw !== 'string' || !/^[a-z0-9./_-]{1,64}$/i.test(raw.trim()))
+    throw Error('插件 panelIcon 格式无效');
+  return raw.trim();
+}
+
+export const PROVIDER_DECLARATIVE_FIELDS = [
+  'accountPrompt',
+  'identityMissingHint',
+  'creditsDisplay',
+  'mediaHosts',
+  'tiers',
+  'panelIcon',
+];
+
+export function validateDeclarativeManifestFields(manifest) {
+  if (!manifest || typeof manifest !== 'object') return {};
+  const accountPrompt = validateAccountPrompt(manifest.accountPrompt);
+  const identityMissingHint = validateIdentityMissingHint(manifest.identityMissingHint);
+  const creditsDisplay = validateCreditsDisplay(manifest.creditsDisplay);
+  const tiers = validateTiers(manifest.tiers);
+  const panelIcon = validatePanelIcon(manifest.panelIcon);
+  if (manifest.mediaHosts !== undefined) validatePermissions({ network: manifest.mediaHosts });
+  return {
+    ...(accountPrompt ? { accountPrompt } : {}),
+    ...(identityMissingHint ? { identityMissingHint } : {}),
+    ...(creditsDisplay ? { creditsDisplay } : {}),
+    ...(tiers ? { tiers } : {}),
+    ...(panelIcon ? { panelIcon } : {}),
+  };
+}
+
 export function codeFiles(pkg, m) {
   if (m?.configSchema !== undefined) validateConfigSchema(m.configSchema);
+  validateDeclarativeManifestFields(m);
   const extension = m?.pluginKind === 'middleware' || m?.pluginKind === 'panel';
   if (m?.pluginKind === 'middleware') validateMiddlewareContribution(m.middleware);
   if (m?.pluginKind === 'panel') validatePanelContribution(m.panel, true);

@@ -35,12 +35,13 @@ export type CatalogModel<T> = {
   allowed?: boolean;
   offline?: boolean;
   source?: string;
+  tiers?: Array<{ id: string; rank: number; label?: string; tone?: string }>;
 };
 export const formatUnavailableReason: (code?: string | null, detail?: unknown) => string | null = sdk.formatUnavailableReason;
 export const tierName: (tier: unknown) => string | null = sdk.tierName;
 export const quotaState: (model: unknown, account?: unknown) => QuotaState = sdk.quotaState;
 export const evaluateEntitlement: (input: {
-  model?: unknown; account?: any; evidence?: boolean; accountRequired?: boolean;
+  model?: unknown; account?: any; evidence?: boolean; accountRequired?: boolean; tiers?: unknown;
 }) => AccountOption & { state: State; quotaState: QuotaState } = sdk.evaluateEntitlement;
 
 // option.tier 是账号档位。只有 requiredTier 是该账号看到的模型要求，显式空值不能继承其他账号的要求。
@@ -75,6 +76,7 @@ export function rankAccounts<T>(product: string, model: CatalogModel<T>, account
     const check = evaluateEntitlement({
       account: { ...account, tier: account.tier ?? account.accountInfo?.tier ?? option.tier },
       model: optionModel(option), evidence: !['static', 'capability'].includes(model.source ?? ''),
+      tiers: (model as any).tiers ?? (account as any).tiers ?? account.accountInfo?.tiers,
     });
     const reason = state.state !== 'active' ? state.state : retry ? 'cooldown'
       : model.enabled === false || model.allowed === false || model.offline ? 'unauthorized'
@@ -104,7 +106,7 @@ export function rankAccounts<T>(product: string, model: CatalogModel<T>, account
 
 // endpoint RPC 等待期间账号可能被删除、降级或重新登录。网页生成必须再读当前版本的逐账号缓存。
 export function executionDenial(product: string, modelId: string, accountId: string, accounts: any[] | undefined,
-  options?: AccountOption[]) {
+  options?: AccountOption[], tiers?: unknown) {
   const account = accounts?.find(a => a.id === accountId);
   const option = options?.find(o => o.accountId === accountId);
   if (!accountId || (accounts && !account) || (options && (!account || !option))) return 'unknown';
@@ -114,11 +116,12 @@ export function executionDenial(product: string, modelId: string, accountId: str
   const needsCache = account?.mode === 'web' || account?.profileId || account?.cachedModels !== undefined;
   if (account && !needsCache && !account.apiKey && !option) return 'unknown';
   const current = account ?? { id: accountId };
+  const rules = tiers ?? (current as any).tiers ?? current.accountInfo?.tiers ?? (cached as any)?.tiers;
   if (needsCache) {
-    const check = evaluateEntitlement({ account: current, model: cached, evidence: !!cached });
+    const check = evaluateEntitlement({ account: current, model: cached, evidence: !!cached, tiers: rules });
     if (check.unavailableReason) return check.unavailableReason;
   }
   // 旧的单账号 API 调用由调用方指定已发现的账号，没有网页会话缓存。
   return evaluateEntitlement({ account: current, model: option ? optionModel(option) : cached ?? { id: modelId },
-    evidence: true }).unavailableReason;
+    evidence: true, tiers: rules }).unavailableReason;
 }

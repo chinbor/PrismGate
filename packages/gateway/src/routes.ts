@@ -119,10 +119,14 @@ export async function fetchHttpModels(plugin: any, accountsList: any[], internal
     const rows: Model[] = [];
     for (const m of body.data) {
       if (typeof m?.id !== 'string' || !m.id) continue;
-      const { requiredTier, quotaState, unavailableReason } = evaluateEntitlement({ account, model: m, evidence: true });
+      const { requiredTier, quotaState, unavailableReason } = evaluateEntitlement({
+        account, model: m, evidence: true, tiers: plugin.tiers ?? m.tiers,
+      });
       rows.push({
         id: m.id, requiredTier, quotaState, unavailableReason,
         category: typeof m.category === 'string' ? m.category : plugin.capabilities?.[0] || 'text',
+        ...Object.fromEntries(['offlineGuide', 'badge', 'canTestWhenOffline']
+          .filter(key => Object.hasOwn(m, key)).map(key => [key, m[key]])),
         ...(internal && !m.category && { inferredCategory: true }),
         ...(internal ? { evidence: localEvidence(plugin, account, m) } : {}),
       });
@@ -153,7 +157,7 @@ export async function fetchHttpModels(plugin: any, accountsList: any[], internal
     }
   });
   return [...merged.values()].map(m => {
-    const result = rankAccounts(plugin.id, m, active, scheduler, health);
+    const result = rankAccounts(plugin.id, { ...m, tiers: m.tiers ?? plugin.tiers }, active, scheduler, health);
     // 桌面试运行只识别 offline，不能让未选中账号的模型落入默认端点。
     if (internal) return result;
     return { ...result, accountOptions: result.accountOptions.map(({ revision, ...option }) => option),
@@ -217,13 +221,14 @@ export function quoteExpiry(now: number, evidenceExpiresAt: number) {
 }
 
 type Group = { name: string; policy: 'priority' | 'manual' | 'session'; targets: string[] };
+const UNAVAILABLE_TARGET_REASON = '插件已卸载或未启用，重装后自动恢复';
 type Run = ReturnType<typeof executor>;
 export function router(run: Run, read: (id: string) => any, save: (id: string, v: any) => void, health?: HealthTracker, hosted?: (id: string) => boolean,
   isRoutesPluginEnabled: () => boolean = () => true) {
   const routesDisabled = (model: unknown) =>
     typeof model === 'string' && model.startsWith('group/') && !isRoutesPluginEnabled();
   const disabledError = '路由策略内置插件已停用，请改用直连模型或重新开启路由策略';
-  const groups = (): Group[] => read('groups') || [];
+  const storedGroups = (): Group[] => read('groups') || [];
   function providers() {
     const removed = new Set(Array.isArray(read('removed-builtins')) ? read('removed-builtins') : []);
     const activeBuiltins = products.filter((p) => !removed.has(p.id) && (!hosted || hosted(p.id)));
@@ -239,6 +244,26 @@ export function router(run: Run, read: (id: string) => any, save: (id: string, v
       (x: any) => x?.enabled && x?.current?.runtime?.type === 'openai-http',
     ) as any[];
   }
+  function pluginAvailable(id: string) {
+    return providers().some((p) => p.id === id) || httpPlugins().some((x) => x.current.id === id);
+  }
+  function targetUnavailable(target: string) {
+    const pluginId = String(target || '').split('/')[0];
+    return !pluginId || !pluginAvailable(pluginId);
+  }
+  function decorateGroup(group: Group) {
+    const targets = Array.isArray(group?.targets) ? group.targets : [];
+    const targetStates = targets.map((id) => targetUnavailable(id)
+      ? { id, unavailable: true as const, reason: UNAVAILABLE_TARGET_REASON }
+      : { id });
+    return {
+      ...group,
+      targets,
+      targetStates,
+      ...(targetStates.some((item) => item.unavailable) ? { unavailable: true, unavailableReason: UNAVAILABLE_TARGET_REASON } : {}),
+    };
+  }
+  const groups = () => storedGroups().map(decorateGroup);
   const scheduler = health?.scheduler ?? run.scheduler ?? new AccountScheduler();
   async function models(targets?: string[]) {
     const status = await run('status');
@@ -249,7 +274,7 @@ export function router(run: Run, read: (id: string) => any, save: (id: string, v
       // 模型发现可能更新会话和目录，按 RPC 完成后的账号状态筛选。
       const accounts: any[] = read('ext-accounts/' + p.id) || [];
       return list.filter((m: any) => !m.offline).map(m => ({
-        ...rankAccounts(p.id, m, accounts, scheduler, health, p.accountDriver !== 'none' && p.adapter !== 'node-stdio'),
+        ...rankAccounts(p.id, { ...m, tiers: m.tiers ?? p.tiers }, accounts, scheduler, health, p.accountDriver !== 'none' && p.adapter !== 'node-stdio'),
         id: p.id + '/' + m.id, model: p.service + '/' + m.id, runtime: false,
       }));
     }));
@@ -314,8 +339,9 @@ export function router(run: Run, read: (id: string) => any, save: (id: string, v
       }
       return choose(candidates);
     }
-    const group = groups().find((g) => 'group/' + g.name === ref);
-    const targets = group?.targets || [ref];
+    const group = storedGroups().find((g) => 'group/' + g.name === ref);
+    const configured = group?.targets || [ref];
+    const targets = group ? configured.filter((id) => !targetUnavailable(id)) : configured;
     const list = await models(targets);
     const ordered = group?.policy === 'manual' ? targets.slice(0, 1) : targets;
     const available = ordered.flatMap((id) => list.filter((m) => m.id === id));
@@ -342,7 +368,7 @@ export function router(run: Run, read: (id: string) => any, save: (id: string, v
       const kinds = new Set(a.targets.map((id: string) => list.find((m) => m.id === id)?.category));
       if (kinds.size !== 1 || kinds.has(undefined)) throw Error('请选择相同类型的在线模型');
     }
-    const next = groups().filter((g) => g.name !== a.name);
+    const next = storedGroups().filter((g) => g.name !== a.name);
     if (action === 'saveGroup') next.push({ name: a.name, policy: a.policy, targets: a.targets });
     save('groups', next);
     return true;

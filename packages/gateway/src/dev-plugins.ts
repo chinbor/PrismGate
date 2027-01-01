@@ -12,7 +12,11 @@ import {
 } from './code-bundle.js';
 import { pair, parsePluginPackage } from './packages.js';
 // @ts-expect-error SDK 校验模块没有独立的 .d.mts 声明
-import { scanPluginSecurity, validatePluginKind } from '../../plugin-sdk/validation.mjs';
+import { scanPluginSecurity, validateDeclarativeManifestFields, validatePluginKind } from '../../plugin-sdk/validation.mjs';
+
+function declarativeFields(manifest: Record<string, any>) {
+  return validateDeclarativeManifestFields(manifest);
+}
 
 export type DevPluginMount = {
   id: string;
@@ -327,6 +331,7 @@ export function readDevPluginDir(
     entry: m.entry,
     accountDriver: m.accountDriver ?? 'web',
     ...(m.mediaHosts !== undefined && { mediaHosts: validatePermissions({ network: m.mediaHosts })!.network }),
+    ...declarativeFields(m),
     capabilities: m.capabilities,
     ...(summary ? { summary } : {}),
     ...(riskNote ? { riskNote } : {}),
