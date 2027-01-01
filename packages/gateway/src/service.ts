@@ -529,6 +529,8 @@ const storageManager = createStorageManager({
 const execute = executor(home, pluginHost, read, health);
 // jobs 仅持久化提示词和结果，执行期间还需保护请求体里的输入资产。
 const executing = new Set<{ body: unknown }>();
+let held = 0;
+let closing = false;
 const gateway = Object.assign(async (action: string, args: any = {}, chunk?: (data: Buffer) => void) => {
   let terminal: 'task.finished' | 'task.failed' | undefined;
   const report = (id: string, event: 'task.started' | 'task.finished' | 'task.failed') => {
@@ -536,6 +538,7 @@ const gateway = Object.assign(async (action: string, args: any = {}, chunk?: (da
     eventBus.publish(event, { requestId: id, taskId: id });
   };
   if (action !== 'execute' && action !== 'refreshTask') return execute(action, args, chunk, report);
+  if (closing) return { status: 503, body: { error: '网关正在停止，请稍后重试' } };
   let current = action === 'refreshTask' ? execute.refreshRequest(args.id, args.port) : args;
   const request = { body: current.originalBody ?? current.body };
   executing.add(request);
@@ -568,7 +571,12 @@ const gateway = Object.assign(async (action: string, args: any = {}, chunk?: (da
   } finally {
     executing.delete(request);
   }
-}, execute);
+}, execute, {
+  hold() { held++; },
+  release() { held = Math.max(0, held - 1); },
+  busy() { return Math.max(held, executing.size); },
+  closing() { return closing; },
+});
 
 function scanActiveJobs(collect?: (value: unknown) => void, automatic = false) {
   const tasks = new DatabaseSync(path.join(home, 'tasks.db'), { readOnly: true });
@@ -934,9 +942,11 @@ async function dispatch(action: string, a: any): Promise<any> {
       return { protocol: 'prismgate-service-ipc-v4', version: getAppVersion(), pid: process.pid };
     case 'shutdown': {
       if (!requestShutdown) throw Error('服务尚未就绪');
-      if (a?.ifIdle === true && executing.size > 0) {
-        return { ok: false, busy: executing.size, pid: process.pid };
+      const busy = Math.max(held, executing.size);
+      if (a?.ifIdle === true && busy > 0) {
+        return { ok: false, busy, pid: process.pid };
       }
+      closing = true;
       setTimeout(() => {
         void requestShutdown?.();
       }, 20);
@@ -1663,7 +1673,7 @@ async function dispatch(action: string, a: any): Promise<any> {
         throw Error('该插件正通过本地开发模式挂载，请移除 PRISMGATE_DEV_PLUGINS 配置后管理');
       }
       if (action === 'uninstall' && !Object.hasOwn(installed, a.id) && builtinIds.includes(targetId)) {
-        await pluginHost.unregisterExternal(targetId);
+        await pluginHost.unregisterExternal(targetId, { drain: true });
         const dir = codeDir(targetId);
         fs.rmSync(dir, { recursive: true, force: true });
         fs.rmSync(prevCodeDir(targetId), { recursive: true, force: true });
@@ -1689,7 +1699,7 @@ async function dispatch(action: string, a: any): Promise<any> {
         if (action === 'toggle' && !old.enabled) {
           if (!fs.lstatSync(dir).isDirectory()) throw Error('插件目录无效');
           pluginHost.registerExternal(old.current, dir);
-        } else await pluginHost.unregisterExternal(a.id);
+        } else await pluginHost.unregisterExternal(a.id, { drain: true });
       }
       if (action === 'uninstall' && (old.current.codePlugin || old.current.bundleSha256)) {
         fs.rmSync(codeDir(a.id), { recursive: true, force: true });

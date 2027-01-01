@@ -118,6 +118,12 @@ test('redactLogText 脱敏凭据/邮箱/Cookie 与 500 字符截断', () => {
   assert.ok(bearerOnly.includes('Bearer ***'));
   assert.ok(bearerOnly.includes('***@***'));
 
+  const extra = redactLogText('oauth_token=fake-oauth access_key=fake-access Cookie=sid=fake-1; session=fake-2');
+  assert.equal(extra.includes('fake-oauth'), false);
+  assert.equal(extra.includes('fake-access'), false);
+  assert.equal(extra.includes('fake-1'), false);
+  assert.equal(extra.includes('fake-2'), false);
+
   const longText = 'A'.repeat(650);
   const truncated = redactLogText(longText);
   assert.equal(truncated.length, 500);

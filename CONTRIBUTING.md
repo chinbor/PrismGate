@@ -75,7 +75,7 @@ npm run plugin:check -- "$lab" --strict
 
 ```powershell
 # Windows PowerShell
-$env:PRISMGATE_DEV_PLUGINS = "D:\path\to\mist-desk;D:\path\to\mist-http"
+$env:PRISMGATE_DEV_PLUGINS = "D:\path\to\mist-desk;D:\path\to\mist-panel"
 $env:PRISMGATE_NEXT_HOME = Join-Path ([IO.Path]::GetTempPath()) "prismgate-dev-home\service"
 $env:PRISMGATE_API_PORT = "0"
 npm run build
@@ -84,7 +84,7 @@ node desktop/node_modules/electron/cli.js desktop "--user-data-dir=$env:TEMP/pri
 
 ```bash
 # macOS / Linux
-export PRISMGATE_DEV_PLUGINS="/path/to/mist-desk;/path/to/mist-http"
+export PRISMGATE_DEV_PLUGINS="/path/to/mist-desk;/path/to/mist-panel"
 export PRISMGATE_NEXT_HOME="/tmp/prismgate-dev-home/service"
 export PRISMGATE_API_PORT=0
 npm run build
@@ -97,7 +97,7 @@ node desktop/node_modules/electron/cli.js desktop --user-data-dir=/tmp/prismgate
 {
   "plugins": [
     "../mist-desk",
-    "../mist-http"
+    "../mist-panel"
   ]
 }
 ```

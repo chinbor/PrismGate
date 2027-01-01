@@ -285,6 +285,19 @@ test('HTTP 拒绝体同时给出远端任务号时保持未知，不得二次派
   assert.equal(calls.length, 1);
 });
 
+test('HTTP 429 错误消息或响应头带任务号时不得换号重发', async t => {
+  for (const respond of [
+    () => Response.json({ error: { message: 'Too many requests. task_id=task-A' } }, { status: 429 }),
+    () => new Response('Too many requests', { status: 429, headers: { 'X-Task-Id': 'task-A' } }),
+    () => new Response('Too many requests', { status: 429, headers: { Location: 'https://demo.invalid/tasks/task-A' } }),
+  ]) {
+    const { execute, calls } = fixture(t, respond, { http: true });
+    assert.equal((await execute()).status, 429);
+    assert.equal((await execute()).body.status, 'unknown');
+    assert.equal(calls.length, 1);
+  }
+});
+
 test('路由证据仅适用于同一模型和账号版本，密钥更新后不向上游提交', async t => {
   const { execute, rows, calls, health } = fixture(t, () => assert.fail(), { http: true });
   const { accountOptions } = rankAccounts('demo', { ...model, accountId: 'a' }, rows, health.scheduler, health);

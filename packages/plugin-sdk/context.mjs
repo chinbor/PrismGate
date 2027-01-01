@@ -7,6 +7,7 @@ export function submissionEvidence(response) {
   let budget = 512;
   let blocked = false;
   const marker = /unknown|uncertain|accepted|submitted|pending|queued|running|processing|in[_ -]?progress|completed|succeeded|^(?:success|done|finished)$|已受理|结果未知/i;
+  const taskRef = /(?:task|job|operation|remote)[_-]?id\s*[:=]\s*\S+/i;
   function visit(node, parent, depth) {
     if (depth > 12) return true;
     for (const key in node) {
@@ -26,13 +27,14 @@ export function submissionEvidence(response) {
       if (/^(data|result|body|root)$/.test(parent) && /^(url|text|transcript|transcription)$/.test(field)) return true;
       if (Array.isArray(node) && parent === 'data' && typeof value === 'string') return true;
       if (typeof value === 'string' && /^(state|status|submissionstate|submission|code|message|error|body)$/.test(field)
-          && (value.length > 16384 || marker.test(value))) return true;
+          && (value.length > 16384 || marker.test(value) || taskRef.test(value))) return true;
+      if (typeof value === 'string' && taskRef.test(value)) return true;
       if (typeof value === 'object' && visit(value, Array.isArray(node) ? parent : field, depth + 1)) return true;
     }
     return false;
   }
   const uncertain = response != null && typeof response === 'object' ? visit(response, 'root', 0)
-    : typeof response === 'string' && (response.length > 16384 || marker.test(response));
+    : typeof response === 'string' && (response.length > 16384 || marker.test(response) || taskRef.test(response));
   return { uncertain, blocked };
 }
 
