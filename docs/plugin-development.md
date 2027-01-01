@@ -212,6 +212,34 @@ node --test
 
 > 离线夹具仅用于验证协议、请求组装、错误分支与存储交互；涉及真实登录态、配额或计费的行为仍需在桌面端真机联调验收。
 
+### 3. 多账号池轮转与分模态冷却接入规范（Provider 必读）
+
+宿主调度器不硬编码任何厂商错误文本。Provider 插件在 `execute()` 中捕获上游限流、配额耗尽、余额不足或库存不足时，必须将其翻译为标准故障转移信号（推荐使用 `@prismgate/plugin-sdk` 导出的 `failoverError`）：
+
+```js
+import { failoverError } from '@prismgate/plugin-sdk';
+
+// 场景 1：仅当前模型/模态额度耗尽（例如生图额度用完，但对话仍可用）
+return failoverError({
+  code: 'IMAGE_QUOTA_EXHAUSTED',
+  error: '当前账号生图额度已用尽，自动切换其他可用账号',
+  cooldownScope: 'model',
+  retryAfterMs: 5 * 60 * 1000,
+});
+
+// 场景 2：整号配额/余额耗尽（例如周总限额或钱包余额低于安全水位）
+return failoverError({
+  code: 'ACCOUNT_QUOTA_EXHAUSTED',
+  error: '当前账号本周期额度已耗尽，冷却后自动恢复',
+  cooldownScope: 'account',
+  retryAfterMs: 5 * 60 * 1000,
+});
+```
+
+关键边界约束：
+- **防重复扣费**：异步任务（视频生成、云端算力推理等）一旦上游可能已受理，**严禁**返回 `retryable: true`，应返回 `status: 502` + `retryable: false`（如 `SUBMISSION_UNKNOWN`），由幂等键保护；
+- **契约单测**：使用 `@prismgate/plugin-sdk/testing` 导出的 `assertFailoverContract(result, { cooldownScope })` 在单元测试中强制验证故障转移响应格式。
+
 ---
 
 ## 五、本地热挂载、300ms 自动热重载与诊断日志
