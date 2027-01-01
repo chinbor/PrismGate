@@ -142,6 +142,43 @@ export interface PluginTier {
   tone?: 'info' | 'warn' | 'success' | 'muted' | 'accent';
 }
 
+export type ConfigField = {
+  key: string;
+  label: string;
+  description?: string;
+  placeholder?: string;
+} & (
+  | { type: 'boolean'; default?: boolean }
+  | { type: 'string' | 'color'; default?: string }
+  | { type: 'number'; min?: number; max?: number; step?: number; default?: number }
+  | { type: 'select'; options: Array<{ label: string; value: string }>; default?: string }
+);
+
+export type SystemEventName = 'account.changed' | 'quota.changed' | 'task.started' | 'task.finished'
+  | 'task.failed' | 'theme.changed' | 'plugin.lifecycle';
+export const SYSTEM_EVENTS: readonly SystemEventName[];
+export interface PluginEvent {
+  type: SystemEventName;
+  timestamp: number;
+  payload: Record<string, unknown>;
+}
+export interface PluginContributions {
+  views?: Array<{ id: string; title: string; icon?: string; placement?: string; order?: number }>;
+  commands?: Array<{ id: string; title: string; category?: string; shortcut?: string; description?: string }>;
+  settings?: ConfigField[];
+  events?: SystemEventName[];
+  mediaResolvers?: string[];
+}
+export function validateContributions(value: unknown): PluginContributions;
+export interface ResolvedContributions extends Required<PluginContributions> {
+  themes: PluginThemeContribution[];
+  middleware: PluginMiddlewareContribution[];
+}
+export interface ContributionSummary {
+  contributions: Array<ResolvedContributions & { pluginId: string }>;
+  missingDependencies: string[];
+}
+
 export interface PluginManifest {
   id: string;
   name: string;
@@ -150,6 +187,11 @@ export interface PluginManifest {
   minHostVersion?: string;
   protocolVersion: 1;
   pluginKind?: PluginKind;
+  contributes?: PluginContributions;
+  configSchema?: ConfigField[];
+  provides?: string[];
+  requires?: string[];
+  optionalDependencies?: string[];
   theme?: PluginThemeContribution;
   panel?: PluginPanelContribution;
   middleware?: PluginMiddlewareContribution;
@@ -321,11 +363,12 @@ export interface PluginContext {
       patch: Partial<Omit<StoredAccount, 'id' | 'revision'>> & Record<string, unknown>): boolean;
   };
   lifecycle: { isRunning(): boolean };
+  contributions: { list(): ContributionSummary };
   webFetch?: (profileId: string, url: string, init?: WebFetchInit) => Promise<WebFetchResponse>;
   webEval?: (profileId: string, url: string, script: string, opts?: WebEvalOptions) => Promise<any>;
 }
 
-export type ExtensionContext = Pick<PluginContext, 'manifest' | 'store' | 'accounts' | 'lifecycle'> & {
+export type ExtensionContext = Pick<PluginContext, 'manifest' | 'store' | 'accounts' | 'lifecycle' | 'contributions'> & {
   config: PluginContext['config'] & Record<string, unknown>;
 };
 export interface MiddlewarePayload {
@@ -336,12 +379,14 @@ export interface MiddlewarePayload {
 }
 
 export interface MiddlewarePlugin {
+  onEvent?(ctx: ExtensionContext, event: PluginEvent): void | Promise<void>;
   id?: string;
   middleware(ctx: ExtensionContext, hook: MiddlewareHook, payload: MiddlewarePayload):
     Partial<MiddlewarePayload> | void | Promise<Partial<MiddlewarePayload> | void>;
 }
 
 export interface PanelPlugin {
+  onEvent?(ctx: ExtensionContext, event: PluginEvent): void | Promise<void>;
   id?: string;
   panelQuery?(ctx: ExtensionContext, args: Record<string, unknown>): PluginPanelSchema | Promise<PluginPanelSchema>;
   panelAction?(ctx: ExtensionContext, args: { actionId: string; payload: unknown }): unknown;
@@ -511,6 +556,7 @@ export interface WebProviderOptions {
 }
 
 export interface PrismGatePlugin {
+  onEvent?(ctx: PluginContext, event: PluginEvent): void | Promise<void>;
   id: string;
   service?: string;
   port?: number;

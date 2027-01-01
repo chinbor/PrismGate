@@ -32,6 +32,7 @@ import { resolvePluginConfig, validateDeclarativeManifestFields, validatePanelSc
 import { router, fetchHttpModels, sendAsset } from './routes.js';
 import { localProviders } from './local-providers.js';
 import { PluginHost } from './plugin-host.js';
+import { PluginEventBus } from './event-bus.js';
 import {
   createCodeInstaller,
   extractGitHubRepo,
@@ -39,7 +40,7 @@ import {
   samePluginSource,
   SOURCE_CONFLICT_REPO_ERROR,
 } from './code-install.js';
-import { createPluginRegistry, isOfficialOverridePackage, resolveCatalogView } from './plugin-registry.js';
+import { contributionSummary, createPluginRegistry, isOfficialOverridePackage, resolveCatalogView } from './plugin-registry.js';
 import {
   createDevPluginWatcher,
   loadDevPlugins,
@@ -81,7 +82,7 @@ function httpAccounts(
 }
 
 function saveHttpAccounts(pluginId: string, list: any[]) {
-  save('ext-accounts/' + pluginId, list);
+  savePluginState('ext-accounts/' + pluginId, list);
 }
 
 function summarizeHttpAccounts(list: any[]) {
@@ -194,13 +195,39 @@ const pluginHost = new PluginHost({
   pluginsRoot,
   home,
   read,
-  save,
+  save: savePluginState,
+  contributions: currentContributions,
   onReload: (id) => {
     if (process.env.PRISMGATE_DEV === '1') {
       process.stderr.write(`[plugin-hot-reload] reloaded ${id}\n`);
     }
   },
 });
+const eventBus = new PluginEventBus({
+  entries: () => pluginHost.eventSubscribers(),
+  invoke: (id, event, signal) => pluginHost.invokeEvent(id, event, signal),
+  onError: (id, type, timeout) => pluginHost.appendLog(id, {
+    level: 'warn', source: 'rpc', method: 'onEvent', message: `事件 ${type} 处理${timeout ? '超时' : '失败'}`,
+  }),
+});
+
+function savePluginState(key: string, value: any) {
+  if (!key.startsWith('ext-accounts/')) {
+    save(key, value);
+    return;
+  }
+  const pluginId = key.slice('ext-accounts/'.length);
+  const previous = read(key);
+  save(key, value);
+  // 只通知来源，不转发账号、标签、会话、上游响应或用户输入。
+  eventBus.publish('account.changed', { pluginId });
+  const quotas = (rows: any) => JSON.stringify(Array.isArray(rows) ? rows.flatMap(row => {
+    const info = row?.accountInfo ?? row;
+    return [info?.quotaState, info?.quota, info?.quotas, info?.credits, info?.tokens, info?.computeUnits]
+      .filter(v => v !== undefined);
+  }) : []);
+  if (quotas(previous) !== quotas(value)) eventBus.publish('quota.changed', { pluginId });
+}
 const local = localProviders(home, pluginHost, read, save);
 const {
   codeDir,
@@ -281,6 +308,13 @@ function devMountRecords(): Record<string, { current: Record<string, any>; enabl
     out[id] = { current: mount.item, enabled: true };
   }
   return out;
+}
+function currentContributions() {
+  const view = resolveCatalogView({
+    builtins: products, installed: read('plugins'), overrides: read('overrides'),
+    devMounts: devMountRecords(), removedBuiltins: getRemovedBuiltins(),
+  });
+  return contributionSummary(view.entries);
 }
 async function reloadDevPluginById(id: string, opts?: { skipIfUnchanged?: boolean }) {
   const oldMount = devMounts.get(id);
@@ -428,6 +462,8 @@ const gateway = Object.assign(async (...args: Parameters<typeof execute>) => {
   const request = { body: args[1]?.originalBody ?? args[1]?.body };
   executing.add(request);
   let current = args[1];
+  const task = { requestId: randomUUID() };
+  if (!current.task) eventBus.publish('task.started', task);
   try {
     for (const stage of ['pre-route', 'pre-generate'] as const) {
       const payload = await kernel.runHook(stage, { action: args[0], request: current });
@@ -438,11 +474,15 @@ const gateway = Object.assign(async (...args: Parameters<typeof execute>) => {
       await kernel.runHook('on-task-error', {
         action: args[0], request: current, result, error: '任务执行失败',
       });
+      eventBus.publish('task.failed', task);
       return result;
     }
     const postPayload = await kernel.runHook('post-generate', { action: args[0], request: current, result });
+    if (!['submitting', 'queued', 'running', 'processing'].includes(result.body?.status))
+      eventBus.publish('task.finished', task);
     return postPayload?.result ?? result;
   } catch (error) {
+    eventBus.publish('task.failed', task);
     await kernel.runHook('on-task-error', { action: args[0], request: current, error: '任务执行异常' });
     throw error;
   } finally {
@@ -739,6 +779,7 @@ function resetTheme(item: any) {
   if (settings?.themeId !== item.theme.id) return;
   delete settings.themeId;
   save('settings', settings);
+  eventBus.publish('theme.changed', { theme: settings.theme, themeId: null });
 }
 
 async function dispatch(action: string, a: any): Promise<any> {
@@ -802,6 +843,8 @@ async function dispatch(action: string, a: any): Promise<any> {
       return pluginHost.authorize(a.id, null);
     case 'ping':
       return 'prismgate-service-ipc-v4';
+    case 'contributions':
+      return currentContributions();
     case 'catalog': {
       const removedBuiltins = getRemovedBuiltins();
       const view = resolveCatalogView({
@@ -879,6 +922,7 @@ async function dispatch(action: string, a: any): Promise<any> {
         })
         .sort((x, y) => x.order - y.order || String(x.id).localeCompare(String(y.id)));
       return {
+        ...contributionSummary(view.entries),
         products: view.products.map((p) => ({ ...p, ...validateDeclarativeManifestFields(p) })),
         hostVersion: getAppVersion(),
         removedBuiltins,
@@ -947,6 +991,7 @@ async function dispatch(action: string, a: any): Promise<any> {
       if (next) kernel.mount(def);
       else kernel.unmount(id);
       save('core-plugins', map);
+      if (next !== current) eventBus.publish('plugin.lifecycle', { pluginId: id, action: next ? 'enabled' : 'disabled' });
       return {
         id,
         enabled: next,
@@ -1204,6 +1249,8 @@ async function dispatch(action: string, a: any): Promise<any> {
         ...(nextThemeId ? { themeId: nextThemeId } : {}),
         ...(settings.proxyUrl ? { proxyUrl: settings.proxyUrl } : {}),
       });
+      if (theme !== settings.theme || nextThemeId !== settings.themeId)
+        eventBus.publish('theme.changed', { theme, themeId: nextThemeId ?? null });
       return true;
     }
     case 'discover': {
@@ -1345,11 +1392,13 @@ async function dispatch(action: string, a: any): Promise<any> {
         if (removed.includes(item.id)) {
           saveRemovedBuiltins(removed.filter((x) => x !== item.id));
         }
+        eventBus.publish('plugin.lifecycle', { pluginId: item.id, action: 'installed' });
         return true;
       }
       if (item.pluginKind === 'theme') ensureThemeAvailable(item, installed);
       await installPackage(item, bundleFiles, installed, { canaryVerify });
       if (item.pluginKind === 'theme' && before?.theme?.id !== item.theme.id) resetTheme(before);
+      eventBus.publish('plugin.lifecycle', { pluginId: item.id, action: 'installed' });
       return true;
     }
     case 'restoreBuiltin': {
@@ -1513,6 +1562,7 @@ async function dispatch(action: string, a: any): Promise<any> {
         saveRemovedBuiltins([...getRemovedBuiltins(), targetId]);
         recordUninstalledPlugin(db, targetId);
         clearAccountModelCache(targetId);
+        eventBus.publish('plugin.lifecycle', { pluginId: targetId, action: 'uninstalled' });
         return true;
       }
       if (!Object.hasOwn(installed, a.id)) throw Error('插件不存在');
@@ -1547,6 +1597,9 @@ async function dispatch(action: string, a: any): Promise<any> {
         return rollbackDeclarative(a.id, installed);
       }
       save('plugins', installed);
+      eventBus.publish('plugin.lifecycle', {
+        pluginId: targetId, action: action === 'uninstall' ? 'uninstalled' : old.enabled ? 'enabled' : 'disabled',
+      });
       return true;
     }
     case 'checkPrerequisites': {
