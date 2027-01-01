@@ -3,6 +3,10 @@ import { createHash } from 'node:crypto';
 export const capabilities = ['text', 'image', 'video', 'music', 'speech', 'audio', 'transcribe', 'web', 'build'];
 
 export const PLUGIN_KINDS = ['provider', 'theme', 'panel', 'middleware'];
+export const SYSTEM_EVENTS = Object.freeze([
+  'account.changed', 'quota.changed', 'task.started', 'task.finished', 'task.failed', 'theme.changed', 'plugin.lifecycle',
+]);
+const dependencyFields = ['provides', 'requires', 'optionalDependencies'];
 
 const THEME_TOKEN_KEY_PATTERN = /^--prism-[a-z0-9-]{1,64}$/;
 const THEME_TOKEN_UNSAFE_VALUE_PATTERN = /url\s*\(|expression\s*\(|@import|javascript:|[<>;{}\r\n]/i;
@@ -139,9 +143,56 @@ export function validateConfigSchema(schema) {
   return schema;
 }
 
+function validateNames(names, field) {
+  if (!Array.isArray(names) || names.length > 128 || new Set(names).size !== names.length ||
+      names.some(name => typeof name !== 'string' || !name || name.length > 128 || /[\s\0]/.test(name)))
+    throw Error(`插件 ${field} 必须为不重复的非空字符串数组`);
+}
+
+export function validateContributions(value) {
+  if (!record(value) || Object.keys(value).some(key =>
+    !['views', 'commands', 'settings', 'events', 'mediaResolvers'].includes(key)))
+    throw Error('插件 contributes 必须是有效的贡献点对象');
+  for (const [key, fields] of [
+    ['views', ['icon', 'placement', 'order']],
+    ['commands', ['category', 'shortcut', 'description']],
+  ]) {
+    const items = value[key];
+    if (items === undefined) continue;
+    if (!Array.isArray(items)) throw Error(`contributes.${key} 必须是数组`);
+    validateNames(items.map(item => item?.id), `contributes.${key}.id`);
+    for (const item of items) {
+      if (!record(item) || !/^[a-zA-Z][\w.-]*$/.test(item.id) ||
+          !optionalText(item.title, key + '.title', 128) ||
+          Object.keys(item).some(k => !['id', 'title', ...fields].includes(k)))
+        throw Error(`contributes.${key} 声明无效`);
+      for (const field of fields) {
+        if (field === 'order') {
+          if (item.order !== undefined && !Number.isFinite(item.order)) throw Error('视图 order 必须为有限数字');
+        } else optionalText(item[field], key + '.' + field, 512);
+      }
+    }
+  }
+  if (value.settings !== undefined) validateConfigSchema(value.settings);
+  if (value.mediaResolvers !== undefined) validateNames(value.mediaResolvers, 'contributes.mediaResolvers');
+  if (value.events !== undefined) {
+    validateNames(value.events, 'contributes.events');
+    if (value.events.some(name => !SYSTEM_EVENTS.includes(name))) throw Error('contributes.events 包含未知系统事件');
+  }
+  return value;
+}
+
+// 同名设置由新声明覆盖，沿用旧设置的顺序与已保存的值。
+export function pluginSettings(manifest) {
+  const legacy = manifest.configSchema ?? [];
+  const settings = manifest.contributes?.settings;
+  if (!settings) return legacy;
+  return [...new Map([...legacy, ...settings].map(field => [field.key, field])).values()];
+}
+
 // 升级后忽略旧版本遗留的失效字段，主动保存时严格拒绝无效输入。
 export function resolvePluginConfig(manifest, saved, patch = {}) {
-  const configSchema = manifest.configSchema ?? [];
+  const configSchema = pluginSettings(manifest);
   const fields = new Map(configSchema.map(field => [field.key, field]));
   if (manifest.pluginKind === 'theme')
     for (const field of hostFields) if (!fields.has(field.key)) fields.set(field.key, field);
@@ -977,6 +1028,8 @@ export function validatePanelIcon(raw) {
 }
 
 export const PROVIDER_DECLARATIVE_FIELDS = [
+  'contributes',
+  ...dependencyFields,
   'accountPrompt',
   'identityMissingHint',
   'creditsDisplay',
@@ -987,6 +1040,16 @@ export const PROVIDER_DECLARATIVE_FIELDS = [
 
 export function validateDeclarativeManifestFields(manifest) {
   if (!manifest || typeof manifest !== 'object') return {};
+  const declarations = {};
+  for (const field of dependencyFields) {
+    if (manifest[field] === undefined) continue;
+    validateNames(manifest[field], field);
+    declarations[field] = manifest[field];
+  }
+  if (manifest.contributes !== undefined) {
+    declarations.contributes = validateContributions(manifest.contributes);
+    if (manifest.contributes.settings) validateConfigSchema(pluginSettings(manifest));
+  }
   const accountPrompt = validateAccountPrompt(manifest.accountPrompt);
   const identityMissingHint = validateIdentityMissingHint(manifest.identityMissingHint);
   const creditsDisplay = validateCreditsDisplay(manifest.creditsDisplay);
@@ -994,6 +1057,7 @@ export function validateDeclarativeManifestFields(manifest) {
   const panelIcon = validatePanelIcon(manifest.panelIcon);
   if (manifest.mediaHosts !== undefined) validatePermissions({ network: manifest.mediaHosts });
   return {
+    ...declarations,
     ...(accountPrompt ? { accountPrompt } : {}),
     ...(identityMissingHint ? { identityMissingHint } : {}),
     ...(creditsDisplay ? { creditsDisplay } : {}),

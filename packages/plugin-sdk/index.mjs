@@ -3,6 +3,7 @@ import { evaluateEntitlement, formatUnavailableReason } from './entitlement.mjs'
 export { evaluateEntitlement, formatUnavailableReason } from './entitlement.mjs';
 export { webProvider, buildCookieHeader, buildSapisidAuth, normalizeBaseUrl } from './web-provider.mjs';
 export { provider } from './provider.mjs';
+export { SYSTEM_EVENTS, validateContributions } from './validation.mjs';
 export { createMockStore, createMockWebFetch, createMockPluginContext, assertFailoverContract } from './testing.mjs';
 
 export function cookieMap(cookies = []) {

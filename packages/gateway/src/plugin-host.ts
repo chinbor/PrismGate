@@ -14,6 +14,7 @@ import {
 } from './plugin-registry.js';
 import type { AccountScheduler } from './account-scheduler.js';
 import type { HookStage } from './core-plugins.js';
+import type { ContributionSummary, PluginEvent } from '../../plugin-sdk/index.js';
 
 export type PluginLogEntry = {
   ts: number;
@@ -51,6 +52,7 @@ type Options = {
   read: (key: string) => any;
   save: (key: string, value: any) => void;
   onReload?: (id: string) => void;
+  contributions?: () => ContributionSummary;
   onMiddleware?: (id: string, declaration?: { hooks: HookStage[]; order: number }) => void;
 };
 type Job = {
@@ -139,6 +141,7 @@ class PluginProcess {
     onClose: () => void,
     isExternal = false,
     onLog?: LogCallback,
+    eventOnly = false,
   ) {
     this.onLog = onLog;
     this.shared = manifest.adapter === 'node-stdio';
@@ -168,16 +171,16 @@ class PluginProcess {
       passEnv.NODE_ENV = 'test';
       passEnv.PRISMGATE_NEXT_HOME = process.env.PRISMGATE_NEXT_HOME;
     }
-    const processScript = path.resolve(__dirname, '../plugin-process.mjs');
+    const processDir = path.resolve(__dirname, '..');
+    const sdkDir = path.resolve(processDir, '../packages/plugin-sdk');
+    const processScript = eventOnly ? path.join(sdkDir, 'context.mjs') : path.join(processDir, 'plugin-process.mjs');
     let spawnArgs: string[];
     if (this.shared) {
       spawnArgs = ['--permission', '--allow-fs-read=' + dir, entryPath];
     } else if (useSandbox) {
-      const processDir = path.dirname(processScript);
       const readPaths = new Set<string>(extension
         ? [dir, processScript, path.resolve(processDir, 'plugin-thread.mjs')]
         : [dir, processDir]);
-      const sdkDir = path.resolve(processDir, '../packages/plugin-sdk');
       if (fs.existsSync(sdkDir)) readPaths.add(sdkDir);
       for (const nm of extension ? [] : [
         path.resolve(processDir, 'node_modules'),
@@ -268,6 +271,10 @@ class PluginProcess {
             return;
           }
           if (typeof key !== 'string' || !['read', 'save'].includes(op)) throw Error();
+          if (op === 'read' && key === 'host/contributions' && opts.contributions) {
+            this.send({ id: msg.id, result: opts.contributions() });
+            return;
+          }
           if (op === 'read' && (key === 'plugin-config/' + id || key === 'ext-config/' + id)) {
             const resolved = readConfig(manifest, opts);
             this.send({ id: msg.id, result: resolved ?? null });
@@ -525,6 +532,7 @@ class PluginProcess {
 export class PluginHost {
   scheduler?: AccountScheduler;
   private loaded = new Map<string, PluginProcess>();
+  private eventProcesses = new Map<string, PluginProcess>();
   private processes = new Set<PluginProcess>();
   private loading = new Map<string, Promise<PluginProcess>>();
   private watchers: fs.FSWatcher[] = [];
@@ -603,6 +611,15 @@ export class PluginHost {
   manifestFor(id: string) {
     return this.external.get(id)?.manifest ?? products.find(p => p.id === id);
   }
+  eventSubscribers() {
+    if (this.closed) return [];
+    // 只查已注册的代码，避免每次派发都从 SQLite 读取含文档和历史版本的完整目录。
+    const subscribers = products
+      .filter(p => !this.external.has(p.id) && p.contributes?.events?.length && this.has(p.id))
+      .map(manifest => ({ id: manifest.id, manifest, enabled: true, layer: 'builtin' as const }));
+    return [...subscribers, ...Array.from(this.external, ([id, { manifest }]) =>
+      ({ id, manifest, enabled: true, layer: 'installed' as const }))];
+  }
   registerExternal(manifest: any, dir: string) {
     const { id } = manifest || {};
     const isDev = Boolean(manifest?.devMount && manifest?.kind === 'dev');
@@ -616,6 +633,7 @@ export class PluginHost {
       ) {
         throw Error('社区插件标识或目录无效');
       }
+      this.eventProcesses.get(id)?.close();
       this.external.set(id, { manifest, dir, dev: true });
       this.opts.onMiddleware?.(id, manifest.middleware);
       providerDirs.set(id, dir);
@@ -640,6 +658,7 @@ export class PluginHost {
       throw Error('热覆盖插件标识或目录无效');
     const isDev = Boolean(manifest?.devMount && manifest?.kind === 'dev');
     const previous = [...this.processes].filter((t) => t.id === id);
+    this.eventProcesses.get(id)?.close();
     this.external.set(id, {
       manifest: { ...manifest, codePlugin: true },
       dir,
@@ -701,7 +720,7 @@ export class PluginHost {
     }
     return true;
   }
-  private async start(id: string) {
+  private async start(id: string, eventType?: PluginEvent['type']) {
     const external = this.external.get(id);
     const product = external?.manifest ?? (this.has(id) ? products.find((p) => p.id === id) : undefined);
     if (this.closed || !product) throw Error('未知或已停用的插件');
@@ -768,6 +787,8 @@ export class PluginHost {
     }
     manifest.service = product.service;
     manifest.accountDriver ??= product.accountDriver;
+    if (eventType && (shared || !Array.isArray(manifest.contributes?.events) ||
+        !manifest.contributes.events.includes(eventType))) throw Error('插件未声明该事件');
     const thread = new PluginProcess(
       id,
       product.service,
@@ -777,11 +798,14 @@ export class PluginHost {
       () => {
         this.processes.delete(thread);
         if (this.loaded.get(id) === thread) this.loaded.delete(id);
+        if (this.eventProcesses.get(id) === thread) this.eventProcesses.delete(id);
       },
       Boolean(external),
       (entry) => this.appendLog(id, entry),
+      Boolean(eventType),
     );
     this.processes.add(thread);
+    if (eventType) this.eventProcesses.set(id, thread);
     try {
       await thread.ready;
     } catch (err) {
@@ -794,6 +818,7 @@ export class PluginHost {
       throw err;
     }
     if (this.closed || !thread.alive) throw Error('插件宿主已关闭');
+    if (eventType) return thread;
     const old = this.loaded.get(id);
     this.loaded.set(id, thread);
     this.appendLog(id, {
@@ -807,6 +832,7 @@ export class PluginHost {
     return thread;
   }
   loadOne(id: string, reload = false): Promise<PluginProcess> {
+    if (reload) this.eventProcesses.get(id)?.close();
     const active = this.loaded.get(id);
     if (active?.alive && !reload) return Promise.resolve(active);
     const pending = this.loading.get(id);
@@ -870,6 +896,24 @@ export class PluginHost {
     const proc = await this.loadOne(plan.id, true);
     const status = await proc.invoke(plan.method);
     return { ok: true, id: plan.id, handshake: true, status };
+  }
+  async invokeEvent(id: string, event: PluginEvent, signal: AbortSignal) {
+    const manifest = this.manifestFor(id);
+    if (signal.aborted || this.closed || !this.has(id) || !manifest ||
+        !Array.isArray(manifest.contributes?.events) || !manifest.contributes.events.includes(event.type)) return;
+    // start 在首次 await 前登记进程，并发事件共用握手。超时只关闭捕获到的事件实例。
+    const active = this.eventProcesses.get(id);
+    const starting = active?.alive ? active.ready.then(() => active) : this.start(id, event.type);
+    const proc = this.eventProcesses.get(id);
+    const abort = () => proc?.close();
+    signal.addEventListener('abort', abort, { once: true });
+    try {
+      const ready = await starting;
+      if (!signal.aborted && ready === this.eventProcesses.get(id) && manifest === this.manifestFor(id))
+        await ready.invoke('onEvent', { event, config: readConfig(manifest, this.opts) });
+    } finally {
+      signal.removeEventListener('abort', abort);
+    }
   }
   async invokeMiddleware(id: string, hook: HookStage, payload: unknown) {
     const extension = this.external.get(id);
