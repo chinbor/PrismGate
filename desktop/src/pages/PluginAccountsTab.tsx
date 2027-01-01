@@ -311,7 +311,7 @@ export function PluginAccountsTab({
                         </span>
                       )}
                       <Tag className="h-5 px-1.5 text-[10.5px] leading-none shrink-0">
-                        {isWebAcc ? '网页会话' : 'API Key'}
+                        {isWebAcc ? '网页会话' : canDeviceOAuth ? '设备授权' : 'API Key'}
                       </Tag>
                     </span>
                     {x.alias && <small className="block mt-0.5 text-soft">{identity || x.label}</small>}
@@ -321,8 +321,8 @@ export function PluginAccountsTab({
                     {x.enabled !== false && x.statusReason && x.status !== 'ok' && (
                       <small className="block mt-1 text-warning">异常原因：{x.statusReason}</small>
                     )}
-                    {isWebAcc && x.accountInfo && (
-                      <AccountBenefits info={x.accountInfo} />
+                    {x.accountInfo && (
+                      <AccountBenefits info={x.accountInfo} omitTier={Boolean(tierMeta)} />
                     )}
                     {!x.accountInfo && linkedProfile?.lastKeepaliveAt && (
                       <small className="block mt-1 text-[11px] font-mono text-muted">
@@ -357,6 +357,23 @@ export function PluginAccountsTab({
                             refresh();
                             showToast('已刷新账号信息');
                           }, 'sync:' + x.profileId)
+                        }
+                      >
+                        刷新账号
+                      </Button>
+                    )}
+                    {canDeviceOAuth && !isWebAcc && (
+                      <Button
+                        size="sm"
+                        loading={busyKey === 'refreshOAuth:' + x.id}
+                        disabled={loading}
+                        onClick={() =>
+                          work(async () => {
+                            await callGate('refreshModels', { product: target.id, accountId: x.id });
+                            await reload();
+                            refresh();
+                            showToast('已刷新账号信息与模型目录');
+                          }, 'refreshOAuth:' + x.id)
                         }
                       >
                         刷新账号
