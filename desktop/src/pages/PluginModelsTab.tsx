@@ -1,5 +1,13 @@
 import React, { useState } from 'react';
 import { Badge, Button, Empty, Row, SearchBox, Tag, Toolbar } from '../components.js';
+import {
+  isModelVisibleForPack,
+  legacyComputeTierMeta,
+  legacyNotebookGuidedModel,
+  resolveModelBadge,
+  resolveModelGuideAction,
+  resolveOfflineGuide,
+} from '../compat/legacyPluginUi.js';
 
 export type ModelProbeResult = {
   id: string;
@@ -67,17 +75,15 @@ function modelTierMeta(raw?: unknown): { label: string; className: string } | nu
       return { label: 'Pro', className: 'bg-warning/15 text-warning border-warning/35' };
     case 'ultra':
       return { label: 'Ultra', className: 'bg-critical/15 text-critical border-critical/35' };
-    case 't4':
-      return { label: 'T4', className: 'bg-cyan/15 text-cyan border-cyan/30' };
     case 'paid':
       return { label: '付费', className: 'bg-warning/10 text-warning border-warning/25' };
     default:
-      return { label: raw.trim(), className: 'bg-accent/10 text-accent-bright border-accent/25' };
+      return legacyComputeTierMeta(raw) || { label: raw.trim(), className: 'bg-accent/10 text-accent-bright border-accent/25' };
   }
 }
 
 function isNotebookGuidedModel(model: any): boolean {
-  return Boolean(model?.notebookUrl || model?.computePlan?.action === 'open_notebook');
+  return legacyNotebookGuidedModel(model);
 }
 
 const UNAVAILABLE_REASON_LABELS: Record<string, string> = {
@@ -121,12 +127,8 @@ function probeReasonText(result?: ModelProbeResult | null): string {
 
 function offlineReasonMeta(model: any): { label: string; detail: string } {
   const plan = model?.computePlan;
-  if (isNotebookGuidedModel(model)) {
-    return {
-      label: 'Notebook 引导',
-      detail: '该算力规格暂不支持 CLI 自动申请，请查看部署说明并在网页端打开 Notebook 手动执行',
-    };
-  }
+  const declaredGuide = resolveOfflineGuide(model);
+  if (declaredGuide) return declaredGuide;
   if (typeof model?.unavailableReason === 'string' && model.unavailableReason.trim()) {
     const text = formatUnavailableReason(model.unavailableReason, model);
     if (plan?.cliBinaryFound === false) return { label: '需安装 CLI', detail: text };
@@ -188,19 +190,7 @@ export function PluginModelsTab({
   const [probeError, setProbeError] = useState('');
   const [probeResults, setProbeResults] = useState<Record<string, ModelProbeResult>>({});
 
-  const baseModels = rows.filter(
-    (x) =>
-      !ext ||
-      codeEnabled ||
-      isHttpExt ||
-      pack.capabilities.includes(
-        pack.capabilities.includes('web')
-          ? x.id.split('/')[0].toLowerCase()
-          : x.category === 'audio'
-            ? 'speech'
-            : x.category,
-      ),
-  );
+  const baseModels = rows.filter((x) => isModelVisibleForPack(x, pack, { ext, codeEnabled, isHttpExt }));
 
   const presentModalitySet = new Set(baseModels.map((x) => resolveModalityBucket(x.category)).filter(Boolean));
   const presentModalities = MODALITY_BUCKETS.filter((item) => presentModalitySet.has(item.key));
@@ -390,6 +380,8 @@ export function PluginModelsTab({
             const noEligibleAccount = hasEligibleCount && x.eligibleAccountCount === 0;
             const isUnavailable = isExhausted || noEligibleAccount;
             const notebookGuided = isNotebookGuidedModel(x);
+            const declaredBadge = resolveModelBadge(x);
+            const guideAction = resolveModelGuideAction(x);
             const offlineMeta = x.offline ? offlineReasonMeta(x) : null;
             const allowOfflineTest = Boolean(
               x.offline &&
@@ -444,12 +436,11 @@ export function PluginModelsTab({
                     <span title={offlineMeta.detail} className="inline-flex items-center">
                       <Tag className="h-6 leading-none">{offlineMeta.label}</Tag>
                     </span>
-                  ) : notebookGuided ? (
-                    <span
-                      title="支持通过 CLI 复用或申请算力；若暂无法自动申请，可点击「Notebook」在网页端打开内置 Notebook 手动运行"
-                      className="inline-flex items-center"
-                    >
-                      <Tag accent className="h-6 leading-none">支持 Notebook</Tag>
+                  ) : declaredBadge ? (
+                    <span title={declaredBadge.title} className="inline-flex items-center">
+                      <Tag accent={declaredBadge.accent} className="h-6 leading-none">
+                        {declaredBadge.label}
+                      </Tag>
                     </span>
                   ) : null}
                   {isExhausted ? (
@@ -501,14 +492,14 @@ export function PluginModelsTab({
                         重测
                       </Button>
                     )}
-                    {x.notebookUrl && (
+                    {guideAction && (
                       <Button
                         size="sm"
                         variant={x.offline && !allowOfflineTest ? 'primary' : 'ghost'}
-                        title="在网页端打开或定位内置 Notebook 手动部署运行"
+                        title={guideAction.title}
                         onClick={onOpenDeployGuide}
                       >
-                        {x.offline && !allowOfflineTest ? '查看部署说明' : 'Notebook ↗'}
+                        {x.offline && !allowOfflineTest ? guideAction.offlineLabel : guideAction.onlineLabel}
                       </Button>
                     )}
                     {!x.offline || allowOfflineTest ? (
