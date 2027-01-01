@@ -613,7 +613,7 @@ export function executor(home: string, host: PluginHost, read: (id: string) => a
       };
     }
     const product = prior?.product || a.product;
-    const asynchronous = ['image', 'video', 'audio'].includes(kind);
+    const asynchronous = ['image', 'video', 'audio', 'transcribe'].includes(kind);
     const request = asynchronous && a.requestId ? String(a.requestId) : null;
     const previous = request && replay(a, hash(JSON.stringify([kind, product, body])));
     if (previous) return previous;
@@ -650,7 +650,7 @@ export function executor(home: string, host: PluginHost, read: (id: string) => a
     const { id } = attempt;
     const path = paths[kind];
     const product = prior?.product || a.product;
-    const asynchronous = ['image', 'video', 'audio'].includes(kind);
+    const asynchronous = ['image', 'video', 'audio', 'transcribe'].includes(kind);
     const request = asynchronous && a.requestId ? String(a.requestId) : null;
     const digest = request ? requestDigest(kind, a.originalBody ?? body) : null;
     const ep = await endpoint(product, selected);
