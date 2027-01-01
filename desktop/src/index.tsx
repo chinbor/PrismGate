@@ -41,6 +41,8 @@ import { StatsPage } from './pages/StatsPage.js';
 import { useAccessPageState, AccessPage } from './pages/AccessPage.js';
 import { useSettingsPageState, SettingsPage } from './pages/SettingsPage.js';
 import { PluginAboutView } from './pages/PluginAboutView.js';
+import { PluginConfigPanel } from './pages/PluginConfigPanel.js';
+import { PluginLogsPanel } from './pages/PluginLogsPanel.js';
 import { NonProviderPluginDetail } from './pages/NonProviderPluginDetail.js';
 import {
   ThemeEffectsCanvas,
@@ -1140,7 +1142,23 @@ function App() {
     const timer = setTimeout(() => mutate('poll', { product: target.id, sid: info.sid }), 3000);
     return () => clearTimeout(timer);
   }, [modal, info, loading, err, target?.id]);
-  const mode = details ? ['accounts', 'models', 'about'][tab] : pages[page][0];
+  const activePack = ext?.current || p;
+  const providerConfigSchema = Array.isArray(activePack?.configSchema)
+    ? activePack.configSchema
+    : Array.isArray(target?.configSchema)
+      ? target.configSchema
+      : [];
+  const hasProviderConfig = providerConfigSchema.length > 0;
+  const hasProviderLogs = Boolean(activePack?.codePlugin || target?.codePlugin || target?.service);
+  const providerTabDefs = [
+    { key: 'accounts', label: '登录账号' },
+    { key: 'models', label: '模型能力' },
+    ...(hasProviderConfig ? [{ key: 'config', label: '独立配置' }] : []),
+    ...(hasProviderLogs ? [{ key: 'logs', label: '运行日志' }] : []),
+    { key: 'about', label: '使用说明' },
+  ] as const;
+  const safeTab = Math.min(tab, providerTabDefs.length - 1);
+  const mode = details ? (providerTabDefs[safeTab]?.key || 'accounts') : pages[page][0];
   useEffect(() => {
     if (!online || !catalogLoaded || isTestRuntime()) return;
     ensureMarketSynced('official');
@@ -1780,6 +1798,11 @@ function App() {
             }
             return res;
           }}
+          onLoadLogs={() => api('pluginLogs', { id: product, limit: 80 })}
+          onClearLogs={async () => {
+            await api('clearPluginLogs', { id: product });
+            showToast('已清空该插件诊断日志');
+          }}
           onCatalogRefresh={() => reload()}
           onToast={showToast}
           onCopy={copyText}
@@ -2033,6 +2056,36 @@ function App() {
             }}
           />
         );
+      case 'config':
+        return (
+          <div className="pad">
+            <PluginConfigPanel
+              pluginId={product}
+              pluginVersion={pack?.version}
+              initialSchema={providerConfigSchema}
+              onLoadConfig={() => api('pluginConfig', { id: product })}
+              onSaveConfig={async (config, reset) => {
+                const res = await api('savePluginConfig', { id: product, config, reset: Boolean(reset) });
+                showToast(reset ? '已恢复默认配置' : '插件配置已保存并生效');
+                return res;
+              }}
+            />
+          </div>
+        );
+      case 'logs':
+        return (
+          <div className="pad">
+            <PluginLogsPanel
+              pluginId={product}
+              isDevMount={Boolean(pack?.devMount || target?.devMount)}
+              onLoadLogs={() => api('pluginLogs', { id: product, limit: 80 })}
+              onClearLogs={async () => {
+                await api('clearPluginLogs', { id: product });
+                showToast('已清空该插件诊断日志');
+              }}
+            />
+          </div>
+        );
       case 'about': {
         const officialCatalog = [
           ...(cat.official || []),
@@ -2068,17 +2121,6 @@ function App() {
             availableUpdate={availableUpdate}
             onCheckPrerequisites={() => api('checkPrerequisites', { product: pack.id })}
             onRefreshModels={() => refresh((x) => x + 1)}
-            onLoadConfig={() => api('pluginConfig', { id: product })}
-            onSaveConfig={async (config, reset) => {
-              const res = await api('savePluginConfig', { id: product, config, reset: Boolean(reset) });
-              showToast(reset ? '已恢复默认配置' : '插件配置已保存并生效');
-              return res;
-            }}
-            onLoadLogs={() => api('pluginLogs', { id: product, limit: 80 })}
-            onClearLogs={async () => {
-              await api('clearPluginLogs', { id: product });
-              showToast('已清空该插件诊断日志');
-            }}
             renderProfileGuide={(g) => (
               <ProfileGuide key={target.id} product={target.id} guide={g} rows={rows} onError={showToast} />
             )}
@@ -2760,10 +2802,10 @@ function App() {
           )}
           {!activePanel && details && !nonProviderExt && (
             <Tabs
-              items={['登录账号', '模型能力', '使用说明']}
-              index={tab}
+              items={providerTabDefs.map((t) => t.label)}
+              index={safeTab}
               on={(i) => {
-                if (i === tab) return;
+                if (i === safeTab) return;
                 T(i);
                 U(null);
               }}

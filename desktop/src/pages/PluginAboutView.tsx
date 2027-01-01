@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Badge, Button, Panel, Select, Switch, Tag } from '../components.js';
+import { Badge, Button, Panel, Tag } from '../components.js';
 import { MarkdownView } from './MarkdownView.js';
 
 const driverLabel = (driver?: string) => {
@@ -17,39 +17,6 @@ const driverLabel = (driver?: string) => {
   }
 };
 
-const formatLogTime = (ts?: number) => {
-  if (typeof ts !== 'number' || !Number.isFinite(ts)) return '--:--:--';
-  const d = new Date(ts);
-  const pad = (n: number) => String(n).padStart(2, '0');
-  return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
-};
-
-const logSourceLabel = (source?: string) => {
-  switch (source) {
-    case 'rpc':
-      return 'RPC';
-    case 'dev-watch':
-      return '热重载';
-    case 'lifecycle':
-      return '生命周期';
-    case 'stderr':
-      return 'stderr';
-    default:
-      return source || '日志';
-  }
-};
-
-const logLevelDotClass = (level?: string) => {
-  switch (level) {
-    case 'error':
-      return 'bg-critical';
-    case 'warn':
-      return 'bg-warning';
-    default:
-      return 'bg-soft/80';
-  }
-};
-
 export function PluginAboutView({
   target,
   pack,
@@ -62,10 +29,6 @@ export function PluginAboutView({
   availableUpdate,
   onCheckPrerequisites,
   onRefreshModels,
-  onLoadConfig,
-  onSaveConfig,
-  onLoadLogs,
-  onClearLogs,
   renderProfileGuide,
   onOpenUrl,
   onRevealFile,
@@ -83,10 +46,6 @@ export function PluginAboutView({
   availableUpdate?: any;
   onCheckPrerequisites?: () => Promise<any[]>;
   onRefreshModels?: () => void | Promise<void>;
-  onLoadConfig?: () => Promise<{ configSchema?: any[]; defaults?: Record<string, any>; config?: Record<string, any> } | null>;
-  onSaveConfig?: (config: Record<string, any>, reset?: boolean) => Promise<any>;
-  onLoadLogs?: () => Promise<{ watching?: boolean; logs: any[] } | null>;
-  onClearLogs?: () => Promise<void>;
   renderProfileGuide: (guide: any) => React.ReactNode;
   onOpenUrl: (url: string) => void;
   onRevealFile: (filePath: string) => void;
@@ -118,43 +77,6 @@ export function PluginAboutView({
   const [restoreError, setRestoreError] = useState('');
   const isDevMount = Boolean(pack.devMount || target?.devMount);
   const devDir = String(pack.devDir || target?.devDir || '');
-  const [diagLogsOpen, setDiagLogsOpen] = useState(isDevMount);
-  const [diagLogs, setDiagLogs] = useState<any[]>([]);
-  const [diagLogsLoading, setDiagLogsLoading] = useState(false);
-  const [diagLogsError, setDiagLogsError] = useState('');
-  const rawSchema = Array.isArray(pack?.configSchema)
-    ? pack.configSchema
-    : Array.isArray(ext?.configSchema)
-      ? ext.configSchema
-      : Array.isArray(target?.configSchema)
-        ? target.configSchema
-        : [];
-  const [configFields, setConfigFields] = useState<any[]>(rawSchema);
-  const [configDraft, setConfigDraft] = useState<Record<string, any>>({});
-  const [configLoading, setConfigLoading] = useState(false);
-  const [configSaving, setConfigSaving] = useState(false);
-  const [configMsg, setConfigMsg] = useState('');
-
-  useEffect(() => {
-    if (!onLoadConfig || !rawSchema.length) return;
-    let cancelled = false;
-    setConfigLoading(true);
-    onLoadConfig()
-      .then((res) => {
-        if (cancelled || !res) return;
-        const fields = Array.isArray(res.configSchema) && res.configSchema.length ? res.configSchema : rawSchema;
-        setConfigFields(fields);
-        setConfigDraft({ ...(res.defaults || {}), ...(res.config || {}) });
-      })
-      .catch(() => {})
-      .finally(() => {
-        if (!cancelled) setConfigLoading(false);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [pack?.id, pack?.version]);
-  const [diagClearing, setDiagClearing] = useState(false);
 
   const formatVersion = (raw?: string | null) => {
     if (!raw) return '';
@@ -262,51 +184,6 @@ export function PluginAboutView({
     setInstallingPrereq('');
     if (hasPrereqs && onCheckPrerequisites) runPrereqCheck();
   }, [target?.id, hasPrereqs]);
-
-  const loadDiagLogs = async () => {
-    if (!onLoadLogs) return;
-    setDiagLogsLoading(true);
-    setDiagLogsError('');
-    try {
-      const res = await onLoadLogs();
-      setDiagLogs(Array.isArray(res?.logs) ? res.logs : []);
-    } catch (e: any) {
-      setDiagLogsError(e?.message || '读取诊断日志失败');
-    } finally {
-      setDiagLogsLoading(false);
-    }
-  };
-
-  const handleToggleDiagLogs = () => {
-    setDiagLogsOpen((prev) => {
-      const next = !prev;
-      if (next && onLoadLogs) void loadDiagLogs();
-      return next;
-    });
-  };
-
-  const handleClearDiagLogs = async () => {
-    if (!onClearLogs || diagClearing) return;
-    setDiagClearing(true);
-    setDiagLogsError('');
-    try {
-      await onClearLogs();
-      setDiagLogs([]);
-    } catch (e: any) {
-      setDiagLogsError(e?.message || '清空诊断日志失败');
-    } finally {
-      setDiagClearing(false);
-    }
-  };
-
-  useEffect(() => {
-    setDiagLogsOpen(isDevMount);
-    setDiagLogs([]);
-    setDiagLogsError('');
-    if (isDevMount && onLoadLogs) {
-      void loadDiagLogs();
-    }
-  }, [target?.id, isDevMount]);
 
   const summary = pack.summary || pack.usage?.summary || serviceState?.usage?.summary || '';
   const notices: string[] = Array.isArray(pack.notices) && pack.notices.length
@@ -888,205 +765,6 @@ export function PluginAboutView({
           </ol>
         </Panel>
       ) : null}
-
-      {/* 运行与开发日志（可折叠诊断面板） */}
-      {onLoadLogs && (
-        <Panel>
-          <div className="flex items-center justify-between flex-wrap gap-2">
-            <button
-              type="button"
-              className="inline-flex items-center gap-2 text-xs font-medium text-ink hover:text-accent-bright transition-colors"
-              onClick={handleToggleDiagLogs}
-            >
-              <span>运行与开发日志</span>
-              <span className="text-[11px] font-mono tabular-nums text-muted">
-                {diagLogs.length} 条
-              </span>
-              <span className="text-[10px] text-muted">{diagLogsOpen ? '▲' : '▼'}</span>
-            </button>
-            <div className="flex items-center gap-1.5">
-              <Button
-                size="sm"
-                variant="ghost"
-                loading={diagLogsLoading}
-                onClick={() => {
-                  if (!diagLogsOpen) setDiagLogsOpen(true);
-                  void loadDiagLogs();
-                }}
-              >
-                刷新日志
-              </Button>
-              {onClearLogs && (
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  loading={diagClearing}
-                  disabled={diagLogsLoading || diagLogs.length === 0}
-                  onClick={() => void handleClearDiagLogs()}
-                >
-                  清空
-                </Button>
-              )}
-            </div>
-          </div>
-          {diagLogsOpen && (
-            <div className="mt-2.5">
-              {diagLogsError && (
-                <div className="mb-2 text-[11px] text-critical">{diagLogsError}</div>
-              )}
-              {diagLogs.length === 0 ? (
-                <div className="rounded-control border border-edge bg-base/45 px-3 py-2.5 text-[11.5px] text-muted">
-                  暂无运行日志，触发模型调用、权限自检或热重载后会在此记录（凭据已自动脱敏）。
-                </div>
-              ) : (
-                <div className="max-h-60 overflow-y-auto tabular-nums rounded-control border border-edge bg-base/70 p-2 font-mono text-[11px] leading-relaxed space-y-1">
-                  {diagLogs.map((entry: any, idx: number) => (
-                    <div
-                      key={`${entry.ts ?? 0}-${entry.source ?? 'log'}-${idx}`}
-                      className="flex items-start gap-2 rounded px-1.5 py-0.5 hover:bg-hover/60"
-                    >
-                      <span
-                        className={`mt-1.5 w-1.5 h-1.5 rounded-full shrink-0 ${logLevelDotClass(entry.level)}`}
-                        aria-hidden="true"
-                      />
-                      <span className="text-muted shrink-0">{formatLogTime(entry.ts)}</span>
-                      <span className="text-soft shrink-0 min-w-[48px]">
-                        [{logSourceLabel(entry.source)}]
-                      </span>
-                      {entry.method && (
-                        <span className="text-accent-bright shrink-0">{entry.method}</span>
-                      )}
-                      {typeof entry.durationMs === 'number' && Number.isFinite(entry.durationMs) && (
-                        <span className="text-muted shrink-0">{Math.round(entry.durationMs)}ms</span>
-                      )}
-                      <span
-                        className={`min-w-0 flex-1 break-all whitespace-pre-wrap ${
-                          entry.level === 'error'
-                            ? 'text-critical'
-                            : entry.level === 'warn'
-                              ? 'text-warning'
-                              : 'text-ink/90'
-                        }`}
-                      >
-                        {String(entry.message ?? '')}
-                      </span>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
-          )}
-        </Panel>
-      )}
-
-      {/* 插件独立配置（声明了 configSchema 的模型服务插件） */}
-      {configFields.length > 0 && onSaveConfig && (
-        <Panel className="p-4">
-          <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-edge">
-            <div>
-              <div className="text-[13px] font-semibold text-ink">插件独立配置</div>
-              <div className="text-[11.5px] text-muted mt-0.5">
-                修改后立即对当前插件生效，无需重启应用或手动编辑本地数据库。
-              </div>
-            </div>
-            <div className="flex items-center gap-2">
-              {configMsg && <span className="text-[11.5px] text-soft">{configMsg}</span>}
-              <Button
-                size="sm"
-                disabled={configSaving || configLoading}
-                onClick={async () => {
-                  setConfigSaving(true);
-                  setConfigMsg('');
-                  try {
-                    const res = await onSaveConfig({}, true);
-                    if (res?.config) setConfigDraft(res.config);
-                    setConfigMsg('已恢复默认配置');
-                  } catch (err: any) {
-                    setConfigMsg(err?.message || '恢复默认失败');
-                  } finally {
-                    setConfigSaving(false);
-                  }
-                }}
-              >
-                恢复默认
-              </Button>
-              <Button
-                size="sm"
-                variant="primary"
-                disabled={configSaving || configLoading}
-                onClick={async () => {
-                  setConfigSaving(true);
-                  setConfigMsg('');
-                  try {
-                    const res = await onSaveConfig(configDraft, false);
-                    if (res?.config) setConfigDraft(res.config);
-                    setConfigMsg('配置已保存并生效');
-                  } catch (err: any) {
-                    setConfigMsg(err?.message || '保存失败');
-                  } finally {
-                    setConfigSaving(false);
-                  }
-                }}
-              >
-                {configSaving ? '保存中…' : '保存配置'}
-              </Button>
-            </div>
-          </div>
-          <div className="mt-3 divide-y divide-edge/60">
-            {configFields.map((field: any) => {
-              const val = configDraft[field.key] ?? field.default ?? (field.type === 'boolean' ? false : '');
-              return (
-                <div key={field.key} className="py-2.5 flex flex-wrap items-center justify-between gap-3">
-                  <div className="min-w-0 flex-1">
-                    <div className="text-[12.5px] font-medium text-ink">{field.label}</div>
-                    {field.description && (
-                      <div className="text-[11.5px] text-muted mt-0.5 leading-relaxed">{field.description}</div>
-                    )}
-                  </div>
-                  <div className="shrink-0">
-                    {field.type === 'boolean' ? (
-                      <Switch
-                        checked={Boolean(val)}
-                        onChange={(checked) => setConfigDraft((prev) => ({ ...prev, [field.key]: checked }))}
-                      />
-                    ) : field.type === 'select' ? (
-                      <Select
-                        compact
-                        className="min-w-[180px]"
-                        value={String(val ?? '')}
-                        options={(field.options || []).map((o: any) => ({ value: o.value, label: o.label }))}
-                        onChange={(next) => setConfigDraft((prev) => ({ ...prev, [field.key]: next }))}
-                      />
-                    ) : field.type === 'number' ? (
-                      <input
-                        type="number"
-                        className="field w-[140px] tabular-nums text-right"
-                        min={field.min}
-                        max={field.max}
-                        step={field.step ?? 'any'}
-                        placeholder={field.placeholder || ''}
-                        value={val === '' || val === undefined || val === null ? '' : String(val)}
-                        onChange={(e) => {
-                          const n = e.target.value === '' ? '' : Number(e.target.value);
-                          setConfigDraft((prev) => ({ ...prev, [field.key]: n }));
-                        }}
-                      />
-                    ) : (
-                      <input
-                        type="text"
-                        className="field w-[240px]"
-                        placeholder={field.placeholder || ''}
-                        value={String(val ?? '')}
-                        onChange={(e) => setConfigDraft((prev) => ({ ...prev, [field.key]: e.target.value }))}
-                      />
-                    )}
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        </Panel>
-      )}
 
       {/* 第三方扩展底部安全提示 */}
       {ext && (
