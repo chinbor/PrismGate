@@ -43,6 +43,28 @@ export function ensureTaskCheckpointTable(db: DatabaseSync) {
   CREATE INDEX IF NOT EXISTS task_checkpoints_product ON task_checkpoints(product);`);
 }
 
+export function reconcileTaskCheckpoints(db: DatabaseSync) {
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    db.exec(`
+      DELETE FROM task_checkpoints WHERE NOT EXISTS (
+        SELECT 1 FROM jobs j WHERE j.id=job_id AND j.status IN ('submitting','queued','running','processing')
+          AND j.product=task_checkpoints.product AND coalesce(j.account,'')=account_id
+          AND j.origin=task_checkpoints.origin AND length(task_checkpoints.remote)>0
+          AND (coalesce(j.remote,'')='' OR j.remote=task_checkpoints.remote)
+      );
+      UPDATE jobs SET remote=(SELECT remote FROM task_checkpoints WHERE job_id=jobs.id)
+        WHERE coalesce(remote,'')='' AND id IN (SELECT job_id FROM task_checkpoints);
+      UPDATE jobs SET status=CASE WHEN coalesce(remote,'')='' THEN 'unknown' ELSE 'processing' END
+        WHERE status='submitting' OR (status='running' AND coalesce(remote,'')='');
+    `);
+    db.exec('COMMIT');
+  } catch (error) {
+    db.exec('ROLLBACK');
+    throw error;
+  }
+}
+
 export function saveTaskCheckpoint(db: DatabaseSync, input: TaskCheckpointInput) {
   if (!input.jobId || !input.product) return;
   ensureTaskCheckpointTable(db);
@@ -107,12 +129,14 @@ export function recoverProviderModel(
   product: string | undefined,
   rawModel: unknown,
   checkpoint?: TaskCheckpoint | null,
+  service?: string,
 ): string | undefined {
   if (checkpoint?.provider_model) return checkpoint.provider_model;
   if (typeof rawModel !== 'string' || !rawModel) return undefined;
   if (product && rawModel.startsWith(product + '/')) return rawModel.slice(product.length + 1);
-  const slash = rawModel.indexOf('/');
-  // 历史任务可能把旧服务前缀写进 jobs.model，例如 legacy2api/clip。轮询时剥掉非产品前缀。
-  if (slash > 0 && product && rawModel.slice(0, slash) !== product) return rawModel.slice(slash + 1);
+  // 仅剥离已知服务前缀，组织/模型也是合法的上游标识。
+  if ((service && rawModel.startsWith(service + '/')) || rawModel.startsWith('legacy2api/') || (product &&
+      (rawModel.startsWith(product + '2api/') || rawModel.startsWith('extension-' + product + '/'))))
+    return rawModel.slice(rawModel.indexOf('/') + 1);
   return rawModel;
 }

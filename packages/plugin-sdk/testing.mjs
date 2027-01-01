@@ -5,7 +5,7 @@
  * `models()`、`accounts()`、`benefits`（`readAccountInfo`）与 `execute()`。
  */
 
-import { contextCapabilities } from './context.mjs';
+import { contextCapabilities, submissionEvidence } from './context.mjs';
 
 function cloneValue(value) {
   if (value === null || value === undefined || typeof value !== 'object') return value;
@@ -339,6 +339,8 @@ export function assertFailoverContract(response, expected = {}) {
   if (response.retryable !== true && response.body?.retryable !== true) {
     throw new Error('故障转移响应必须显式声明 retryable: true');
   }
+  const { uncertain, blocked } = submissionEvidence(response);
+  if (uncertain || blocked) throw new Error('响应包含受理证据、结果不确定或明确禁止重试，不能切换账号');
   const expectedScope = expected.cooldownScope ?? expected.scope;
   if (expectedScope && response.cooldownScope !== expectedScope) {
     throw new Error(`期望 cooldownScope 为 ${expectedScope}，实际为 ${response.cooldownScope}`);

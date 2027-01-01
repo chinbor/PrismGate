@@ -214,8 +214,19 @@ async function invoke(action, args = {}) {
         }
         return res;
       }
-      default:
+      case 'accounts':
+      case 'revealIdentity':
+      case 'login':
+      case 'sync':
+      case 'poll':
+      case 'submitCode':
+      case 'toggleAccount':
+      case 'removeAccount':
+      case 'externalLogin':
+      case 'externalKeepalive':
         return plugin.accounts(ctx, action, args);
+      default:
+        throw Error('插件不支持该操作');
     }
   } catch (error) {
     if (controller && args.stream && !ended) {

@@ -2,6 +2,7 @@ import { lstat, open } from 'node:fs/promises';
 import { Readable } from 'node:stream';
 import Fastify, { type FastifyRequest, type FastifyReply } from 'fastify';
 import { randomBytes, createHash } from 'node:crypto';
+import { redactDiagnostics, redactText } from './redaction.js';
 import { products } from './packages.js';
 import { requestDigest, type executor } from './executor.js';
 import { type HealthTracker, parseRetryAfterMs } from './health.js';
@@ -186,7 +187,11 @@ function categoryCandidates<T extends Model>(list: T[], kind: string) {
   })];
 }
 
-const asyncKinds = new Set(['audio', 'video', 'image', 'transcribe']);
+const taskEndpoints = new Map([
+  ['/v1/images/tasks', 'image'], ['/v1/videos', 'video'],
+  ['/v1/audio/tasks', 'audio'], ['/v1/audio/transcriptions', 'transcribe'],
+]);
+const asyncKinds = new Set(taskEndpoints.values());
 const taskContract = {
   version: 1,
   quoteDiagnostics: { method: 'GET', path: '/api/v1-gateway/route-preview', query: { diagnostics: '1' } },
@@ -195,7 +200,7 @@ const taskContract = {
   idempotency: {
     header: 'Idempotency-Key',
     maxLength: 256,
-    endpoints: ['/v1/images/tasks', '/v1/videos', '/v1/audio/tasks'],
+    endpoints: [...taskEndpoints.keys()],
     scope: 'api_key',
     scopeHeader: 'X-Prism-Scope',
     retention: 'job_lifetime',
@@ -435,11 +440,15 @@ export function router(run: Run, read: (id: string) => any, save: (id: string, v
   function createApp() {
     const app = Fastify({ logger: false, bodyLimit: 32 * 1024 * 1024 });
     app.setErrorHandler((err: any, _req, reply) => {
-      if (err.code === 'MANUAL_TARGET_UNAVAILABLE') return reply.code(err.statusCode).send({ code: err.code, error: err.message });
-      if (err.code !== 'NO_ELIGIBLE_ACCOUNT') return reply.send(err);
+      if (err.code === 'MANUAL_TARGET_UNAVAILABLE')
+        return reply.code(err.statusCode).send({ code: err.code, error: redactText(err.message) });
+      if (err.code !== 'NO_ELIGIBLE_ACCOUNT') {
+        const status = err.statusCode >= 400 && err.statusCode < 600 ? err.statusCode : 500;
+        return reply.code(status).send({ error: status >= 500 ? '网关处理失败' : redactText(err.message) });
+      }
       if (err.retryAfterMs) reply.header('Retry-After', Math.ceil(err.retryAfterMs / 1000));
-      return reply.code(err.status).send({ code: err.code, error: err.message,
-        unavailableReason: err.unavailableReason, retryAfterMs: err.retryAfterMs });
+      return reply.code(err.status).send(redactDiagnostics({ code: err.code, error: err.message,
+        unavailableReason: err.unavailableReason, retryAfterMs: err.retryAfterMs }));
     });
     app.addHook('onRequest', async (req, reply) => {
       if (req.method === 'GET' && (req.routeOptions.url === '/health' || req.routeOptions.url === '/healthz')) {
@@ -482,8 +491,7 @@ export function router(run: Run, read: (id: string) => any, save: (id: string, v
           reply.header('Cache-Control', 'private, no-store');
           const requestId = req.headers['idempotency-key'];
           const { endpoint } = req.query as { endpoint?: string };
-          const kind = endpoint === '/v1/images/tasks' ? 'image' : endpoint === '/v1/videos' ? 'video'
-            : endpoint === '/v1/audio/tasks' ? 'audio' : null;
+          const kind = endpoint && taskEndpoints.get(endpoint);
           if (!kind || typeof requestId !== 'string' || !requestId || requestId.length > 256 ||
             req.raw.headersDistinct['idempotency-key']?.length !== 1)
             return reject(reply, 400, 'INVALID_IDEMPOTENCY_REQUEST');
@@ -582,8 +590,8 @@ export function router(run: Run, read: (id: string) => any, save: (id: string, v
             kind,
             task: req.params.task,
             principal: req.principal,
-          });
-          return reply.code(result.status).send(result.body);
+          }).catch(() => ({ status: 502, body: { error: '暂未获取到上游状态，请稍后重试' } }));
+          return reply.code(result.status).send(result.status >= 400 ? redactDiagnostics(result.body) : result.body);
         });
       app.post(endpoint, async (req: any, reply) => {
         const body = req.body;
@@ -657,7 +665,7 @@ export function router(run: Run, read: (id: string) => any, save: (id: string, v
           if (result.status === 429 && result.body?.retryAfterMs > 0)
             reply.header('Retry-After', Math.ceil(result.body.retryAfterMs / 1000));
           if (result.audio) return reply.type(result.content_type).send(Buffer.from(result.audio, 'base64'));
-          return reply.code(result.status || 200).send(result.body);
+          return reply.code(result.status || 200).send(result.status >= 400 ? redactDiagnostics(result.body) : result.body);
         } catch {
           if (reply.sent) {
             reply.raw.destroy();

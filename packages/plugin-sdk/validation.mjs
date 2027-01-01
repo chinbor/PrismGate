@@ -149,28 +149,53 @@ function validateNames(names, field) {
     throw Error(`插件 ${field} 必须为不重复的非空字符串数组`);
 }
 
+const COMMAND_TEXT_FIELDS = ['category', 'shortcut', 'description', 'pageKey', 'panelId', 'actionId'];
+const COMMAND_ID_PATTERN = /^[a-zA-Z][\w.-]*$/;
+const PANEL_REF_PATTERN = /^[a-zA-Z][a-zA-Z0-9_.-]{0,63}$/;
+
+function validateCommandKeywords(keywords) {
+  if (keywords === undefined) return;
+  if (!Array.isArray(keywords) || keywords.length > 10)
+    throw Error('contributes.commands.keywords 必须是最多 10 项的字符串数组');
+  for (const item of keywords) {
+    if (typeof item !== 'string' || !item.trim() || item.trim().length > 32)
+      throw Error('contributes.commands.keywords 每项须为 1-32 个字符的非空字符串');
+  }
+}
+
 export function validateContributions(value) {
   if (!record(value) || Object.keys(value).some(key =>
     !['views', 'commands', 'settings', 'events', 'mediaResolvers'].includes(key)))
     throw Error('插件 contributes 必须是有效的贡献点对象');
-  for (const [key, fields] of [
-    ['views', ['icon', 'placement', 'order']],
-    ['commands', ['category', 'shortcut', 'description']],
-  ]) {
-    const items = value[key];
-    if (items === undefined) continue;
-    if (!Array.isArray(items)) throw Error(`contributes.${key} 必须是数组`);
-    validateNames(items.map(item => item?.id), `contributes.${key}.id`);
-    for (const item of items) {
-      if (!record(item) || !/^[a-zA-Z][\w.-]*$/.test(item.id) ||
-          !optionalText(item.title, key + '.title', 128) ||
-          Object.keys(item).some(k => !['id', 'title', ...fields].includes(k)))
-        throw Error(`contributes.${key} 声明无效`);
-      for (const field of fields) {
-        if (field === 'order') {
-          if (item.order !== undefined && !Number.isFinite(item.order)) throw Error('视图 order 必须为有限数字');
-        } else optionalText(item[field], key + '.' + field, 512);
-      }
+  const views = value.views;
+  if (views !== undefined) {
+    if (!Array.isArray(views)) throw Error('contributes.views 必须是数组');
+    validateNames(views.map(item => item?.id), 'contributes.views.id');
+    for (const item of views) {
+      if (!record(item) || !COMMAND_ID_PATTERN.test(item.id) ||
+          !optionalText(item.title, 'views.title', 128) ||
+          Object.keys(item).some(k => !['id', 'title', 'icon', 'placement', 'order'].includes(k)))
+        throw Error('contributes.views 声明无效');
+      optionalText(item.icon, 'views.icon', 512);
+      optionalText(item.placement, 'views.placement', 512);
+      if (item.order !== undefined && !Number.isFinite(item.order)) throw Error('视图 order 必须为有限数字');
+    }
+  }
+  const commands = value.commands;
+  if (commands !== undefined) {
+    if (!Array.isArray(commands)) throw Error('contributes.commands 必须是数组');
+    validateNames(commands.map(item => item?.id), 'contributes.commands.id');
+    for (const item of commands) {
+      if (!record(item) || !COMMAND_ID_PATTERN.test(item.id) ||
+          !optionalText(item.title, 'commands.title', 128) ||
+          Object.keys(item).some(k => !['id', 'title', ...COMMAND_TEXT_FIELDS, 'keywords'].includes(k)))
+        throw Error('contributes.commands 声明无效');
+      for (const field of COMMAND_TEXT_FIELDS) optionalText(item[field], 'commands.' + field, 512);
+      if (item.panelId !== undefined && !PANEL_REF_PATTERN.test(item.panelId.trim()))
+        throw Error('contributes.commands.panelId 格式无效');
+      if (item.actionId !== undefined && !PANEL_REF_PATTERN.test(item.actionId.trim()))
+        throw Error('contributes.commands.actionId 格式无效');
+      validateCommandKeywords(item.keywords);
     }
   }
   if (value.settings !== undefined) validateConfigSchema(value.settings);
@@ -181,6 +206,77 @@ export function validateContributions(value) {
   }
   return value;
 }
+
+export function isDynamicPanelManifest(manifest) {
+  return validatePluginKind(manifest?.pluginKind) === 'panel' && manifest?.entry === 'index.mjs';
+}
+
+export function validateCommandTargets(manifest) {
+  const commands = manifest?.contributes?.commands;
+  if (!Array.isArray(commands) || commands.length === 0) return;
+  const kind = validatePluginKind(manifest?.pluginKind);
+  const dynamicPanel = isDynamicPanelManifest(manifest);
+  for (const item of commands) {
+    if (item?.pageKey && item?.actionId)
+      throw Error(`命令 ${item.id} 不能同时声明 pageKey 与 actionId`);
+    if (item?.actionId && !dynamicPanel)
+      throw Error(`命令 ${item.id} 声明了 actionId，但当前插件不是动态面板，无法执行 panelAction`);
+    if (item?.panelId) {
+      if (kind !== 'panel' || !manifest.panel)
+        throw Error(`命令 ${item.id} 的 panelId 只能指向本插件面板`);
+      if (item.panelId !== manifest.id)
+        throw Error(`命令 ${item.id} 的 panelId 只能指向本插件面板（${manifest.id}）`);
+    }
+  }
+}
+
+const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1', '[::1]']);
+
+export function validateHttpRuntimeUrl(baseUrl) {
+  if (typeof baseUrl !== 'string' || !baseUrl.trim() || baseUrl.length > 300)
+    throw Error('运行时地址无效');
+  let url;
+  try {
+    url = new URL(baseUrl);
+  } catch {
+    throw Error('无效的服务地址');
+  }
+  if (url.username || url.password)
+    throw Error('运行时地址不允许包含凭据');
+  if (url.search || url.hash)
+    throw Error('请使用不含凭据和参数的 HTTPS 地址，本机调试可用 HTTP');
+  const loopback = LOOPBACK_HOSTS.has(url.hostname);
+  if (url.protocol === 'https:') {
+    // 远程地址必须使用 HTTPS
+  } else if (url.protocol === 'http:' && loopback) {
+    // 仅本机回环允许 HTTP
+  } else {
+    throw Error('远程插件地址必须使用 HTTPS，仅本机回环允许 HTTP');
+  }
+  return url.origin + url.pathname.replace(/\/+$/, '');
+}
+
+export const COMMON_MANIFEST_FIELDS = [
+  'id',
+  'name',
+  'family',
+  'version',
+  'protocolVersion',
+  'pluginKind',
+  'summary',
+  'notices',
+  'riskNote',
+  'usage',
+  'permissions',
+  'prerequisites',
+  'minHostVersion',
+  'configSchema',
+  'contributes',
+  'provides',
+  'requires',
+  'optionalDependencies',
+  'panelIcon',
+];
 
 // 同名设置由新声明覆盖，沿用旧设置的顺序与已保存的值。
 export function pluginSettings(manifest) {
@@ -643,6 +739,16 @@ export function scanPluginSecurity(files, manifest = {}) {
   const networkWhitelist = Array.isArray(perms.network) && perms.network.length > 0 ? perms.network : null;
 
   const entries = files && typeof files === 'object' ? Object.entries(files) : [];
+  const hasCode = entries.some(([file, rawContent]) => typeof rawContent === 'string' && /\.(?:mjs|js|cjs)$/i.test(file));
+  const declaredPermissions = manifest && typeof manifest === 'object' ? manifest.permissions : undefined;
+  if (hasCode && (declaredPermissions === undefined || declaredPermissions === null)) {
+    findings.push({
+      severity: 'medium',
+      code: 'UNDECLARED_PERMISSIONS',
+      file: 'prism-plugin.json',
+      message: '未声明权限，将以完整本机权限运行',
+    });
+  }
   for (const [file, rawContent] of entries) {
     if (typeof rawContent !== 'string' || !/\.(?:mjs|js|cjs)$/i.test(file)) continue;
     const cleaned = stripJsComments(rawContent);
@@ -1049,6 +1155,7 @@ export function validateDeclarativeManifestFields(manifest) {
   if (manifest.contributes !== undefined) {
     declarations.contributes = validateContributions(manifest.contributes);
     if (manifest.contributes.settings) validateConfigSchema(pluginSettings(manifest));
+    validateCommandTargets(manifest);
   }
   const accountPrompt = validateAccountPrompt(manifest.accountPrompt);
   const identityMissingHint = validateIdentityMissingHint(manifest.identityMissingHint);
