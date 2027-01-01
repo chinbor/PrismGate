@@ -322,7 +322,7 @@ export function PluginAccountsTab({
                       <small className="block mt-1 text-warning">异常原因：{x.statusReason}</small>
                     )}
                     {x.accountInfo && (
-                      <AccountBenefits info={x.accountInfo} omitTier={Boolean(tierMeta)} />
+                      <AccountBenefits info={x.accountInfo} />
                     )}
                     {!x.accountInfo && linkedProfile?.lastKeepaliveAt && (
                       <small className="block mt-1 text-[11px] font-mono text-muted">
