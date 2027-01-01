@@ -473,18 +473,19 @@ export function executor(home: string, host: PluginHost, read: (id: string) => a
       .slice(0, 256);
     const offset = Number.isSafeInteger(page?.offset) && page.offset >= 0 ? page.offset : 0;
     const entries = [
-      'SELECT id,kind,model,status,created,remote IS NOT NULL AS pollable,0 AS archived,0 AS uncertain FROM jobs',
+      'SELECT id,kind,model,status,created,updated,remote IS NOT NULL AS pollable,0 AS archived,0 AS uncertain FROM jobs',
     ];
     if (legacy)
       entries.push(
-        "SELECT id,kind,model,status,created_at,0,1,instr(coalesce(error,''),'结果未知')>0 FROM v1_tasks",
+        "SELECT id,kind,model,status,created_at,NULL,0,1,instr(coalesce(error,''),'结果未知')>0 FROM v1_tasks",
       );
     if (process.env.NODE_ENV === 'test')
-      entries.push("SELECT 'interrupted','video','offline','unknown',123,0,0,1");
+      entries.push("SELECT 'interrupted','video','offline','unknown',123,123,0,0,1");
     const normalize = (r: Record<string, unknown>) => ({
       ...r,
       id: r.id,
       created: r.created,
+      updated: r.updated,
       kind: r.kind,
       status: r.status,
       archived: !!r.archived,
