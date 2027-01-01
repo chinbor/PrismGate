@@ -965,12 +965,44 @@ type MigrationOptions = {
   serialize?: (install: () => Promise<void>) => Promise<void>;
 };
 
+export const UNINSTALLED_PLUGINS_KEY = 'uninstalled-plugins';
+
+function normalizePluginId(id: unknown): string | null {
+  return typeof id === 'string' && /^[a-z][a-z0-9-]{1,62}$/.test(id) ? id : null;
+}
+
+export function readUninstalledPlugins(db: DatabaseSync): string[] {
+  try {
+    const row = db.prepare('SELECT value FROM config WHERE id=?').get(UNINSTALLED_PLUGINS_KEY) as
+      | { value?: string }
+      | undefined;
+    const parsed = JSON.parse(String(row?.value || '[]'));
+    if (!Array.isArray(parsed)) return [];
+    return [...new Set(parsed.map(normalizePluginId).filter((id): id is string => Boolean(id)))];
+  } catch {
+    return [];
+  }
+}
+
+export function recordUninstalledPlugin(db: DatabaseSync, id: unknown) {
+  const pluginId = normalizePluginId(id);
+  if (!pluginId) return;
+  const next = readUninstalledPlugins(db);
+  if (!next.includes(pluginId)) next.push(pluginId);
+  db.prepare('INSERT OR REPLACE INTO config(id,value) VALUES(?,?)').run(
+    UNINSTALLED_PLUGINS_KEY,
+    JSON.stringify(next),
+  );
+}
+
 export async function migrateLegacyOfficialPlugins({
   home, db, pluginHost, serialize = (install) => install(),
 }: MigrationOptions) {
+  const uninstalled = new Set(readUninstalledPlugins(db));
   const candidates = new Set<string>();
   const add = (id: unknown) => {
-    if (typeof id === 'string' && /^[a-z][a-z0-9-]{1,62}$/.test(id) && !id.startsWith('core-')) candidates.add(id);
+    if (typeof id === 'string' && /^[a-z][a-z0-9-]{1,62}$/.test(id) && !id.startsWith('core-') && !uninstalled.has(id))
+      candidates.add(id);
   };
   const rows = db.prepare("SELECT id,value FROM config WHERE id GLOB 'ext-accounts/*' OR id GLOB 'plugin/*/ext-accounts/*'");
   for (const row of rows.iterate()) {

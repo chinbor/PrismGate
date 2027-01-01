@@ -19,6 +19,7 @@ import {
   checkGitHubTopicUpdates,
   fetchPluginRemoteVersions,
   verifyGitHubRepoTransfer,
+  recordUninstalledPlugin,
 } from './packages.js';
 import { getAppVersion } from './app-updater.js';
 import { diffPermissions, extractChangelogRange, fetchGitHubCompareSummary } from './changelog.js';
@@ -1559,6 +1560,7 @@ async function dispatch(action: string, a: any): Promise<any> {
           save('overrides', overrides);
         }
         saveRemovedBuiltins([...getRemovedBuiltins(), targetId]);
+        recordUninstalledPlugin(db, targetId);
         clearAccountModelCache(targetId);
         eventBus.publish('plugin.lifecycle', { pluginId: targetId, action: 'uninstalled' });
         return true;
@@ -1587,6 +1589,7 @@ async function dispatch(action: string, a: any): Promise<any> {
         db.prepare('DELETE FROM config WHERE id IN (?,?)').run('plugin-config/' + a.id, 'ext-config/' + a.id);
         if (isProvider(old.current)) saveHttpAccounts(a.id, []);
         db.prepare('DELETE FROM config WHERE id GLOB ? OR id GLOB ?').run('plugin/' + a.id + '/*', 'alias/' + a.id + '/*');
+        recordUninstalledPlugin(db, a.id);
       }
       if (action === 'rollback') {
         if (!old.previous) throw Error('没有旧版本');
