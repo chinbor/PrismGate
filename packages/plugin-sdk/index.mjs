@@ -184,7 +184,7 @@ export function createOpenAIHttpPlugin({ id, baseUrl, capabilities = ['text'], g
         const label = String(args.label || '').trim();
         const apiKey = String(args.apiKey || '').trim();
         if (!label || label.length > 48) throw new Error('请输入账号名称，最多 48 个字符');
-        if (!apiKey || apiKey.length > 256) throw new Error('请输入有效的 API Key');
+        if (!apiKey || apiKey.length > 4096 || /[\r\n\0]/.test(apiKey)) throw new Error('请输入有效的 API Key');
         const existing = args.id ? list.find((x) => x.id === args.id) : null;
         if (existing) {
           existing.label = label;

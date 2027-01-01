@@ -1080,7 +1080,7 @@ async function dispatch(action: string, a: any): Promise<any> {
         const label = String(a.label || '').trim();
         const apiKey = String(a.apiKey || '').trim();
         if (!label || label.length > 48) throw Error('请输入账号名称，最多 48 个字符');
-        if (!apiKey || apiKey.length > 256) throw Error('请输入有效的 API Key');
+        if (!apiKey || apiKey.length > 4096 || /[\r\n\0]/.test(apiKey)) throw Error('请输入有效的 API Key');
         const list = httpAccounts(httpExt.current.id);
         const existing = a.id ? list.find((x) => x.id === a.id) : null;
         if (existing) {
