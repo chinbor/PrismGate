@@ -313,6 +313,11 @@ test('桌面试运行和模型体检在发现模型期间视为忙碌', { timeou
       assert.ok(busy.data.busy >= 1);
       const result = await pending;
       assert.equal(result.error, undefined, result.error);
+      if (action === 'testModel') assert.equal(result.data?.ok, true);
+      if (action === 'probeModels') {
+        assert.ok(Array.isArray(result.data));
+        assert.equal(result.data[0]?.status, 'ok');
+      }
     }
     const idle = await rpc(runtime, 'shutdown', { ifIdle: true });
     assert.equal(idle.data.ok, true);

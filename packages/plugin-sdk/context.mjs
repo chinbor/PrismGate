@@ -7,7 +7,53 @@ export function submissionEvidence(response) {
   let budget = 512;
   let blocked = false;
   const marker = /unknown|uncertain|accepted|submitted|pending|queued|running|processing|in[_ -]?progress|completed|succeeded|^(?:success|done|finished)$|已受理|结果未知/i;
-  const taskRef = /(?:task|job|operation|remote)(?:[_-]?|\s+)id["']?\s*[:=]\s*["']?\S+/i;
+  const taskRef = /(?:^|[^A-Za-z0-9])(?:task|job|operation|remote)(?:[_-]?|\s*)id\b(?:["'\\]+)?\s*(?:[:=\uFF1A]\s*|\s+)(?:["'\\]+)?[A-Za-z0-9][\w./:-]*/i;
+  function extractJson(text, start) {
+    const open = text[start];
+    const close = open === '{' ? '}' : ']';
+    let depth = 0, inStr = false, esc = false;
+    for (let i = start; i < text.length; i++) {
+      const ch = text[i];
+      if (inStr) {
+        if (esc) esc = false;
+        else if (ch === '\\') esc = true;
+        else if (ch === '"') inStr = false;
+        continue;
+      }
+      if (ch === '"') { inStr = true; continue; }
+      if (ch === open) depth++;
+      else if (ch === close && --depth === 0) return text.slice(start, i + 1);
+    }
+    return null;
+  }
+  function inspectText(value, parent, depth, unescape = 0) {
+    if (typeof value !== 'string') return false;
+    if (value.length > 16384) return true;
+    if (taskRef.test(value)) return true;
+    const trimmed = value.trim();
+    if (/^[{\[]/.test(trimmed)) {
+      try {
+        const parsed = JSON.parse(trimmed);
+        if (typeof parsed === 'string' && inspectText(parsed, parent, depth + 1, unescape)) return true;
+        if (parsed && typeof parsed === 'object' && visit(parsed, parent, depth + 1)) return true;
+      } catch { /* 非完整 JSON 继续扫描内嵌片段。 */ }
+    }
+    for (let i = 0; i < value.length; i++) {
+      if (value[i] !== '{' && value[i] !== '[') continue;
+      const chunk = extractJson(value, i);
+      if (!chunk) continue;
+      try {
+        const parsed = JSON.parse(chunk);
+        if (parsed && typeof parsed === 'object' && visit(parsed, parent, depth + 1)) return true;
+      } catch { /* 片段不是完整 JSON。 */ }
+      i += chunk.length - 1;
+    }
+    if (unescape < 3 && /\\["\\]/.test(value)) {
+      const next = value.replace(/\\(["\\/bfnrt])/g, (_, ch) => ({ '"': '"', '\\': '\\', '/': '/', b: '\b', f: '\f', n: '\n', r: '\r', t: '\t' }[ch]));
+      if (next !== value && inspectText(next, parent, depth, unescape + 1)) return true;
+    }
+    return false;
+  }
   function visit(node, parent, depth) {
     if (depth > 12) return true;
     for (const key in node) {
@@ -27,16 +73,9 @@ export function submissionEvidence(response) {
       if (/^(data|result|body|root)$/.test(parent) && /^(url|text|transcript|transcription)$/.test(field)) return true;
       if (Array.isArray(node) && parent === 'data' && typeof value === 'string') return true;
       if (typeof value === 'string') {
-        if (value.length > 16384) return true;
-        if (taskRef.test(value)) return true;
+        if (inspectText(value, field, depth + 1)) return true;
         if (/^(state|status|submissionstate|submission|code|message|error|body)$/.test(field) && marker.test(value))
           return true;
-        if (/^[{\[]/.test(value.trim())) {
-          try {
-            const parsed = JSON.parse(value);
-            if (parsed && typeof parsed === 'object' && visit(parsed, field, depth + 1)) return true;
-          } catch { /* 非完整 JSON 仍按文本规则判断。 */ }
-        }
         continue;
       }
       if (typeof value === 'object' && visit(value, Array.isArray(node) ? parent : field, depth + 1)) return true;
@@ -44,7 +83,7 @@ export function submissionEvidence(response) {
     return false;
   }
   const uncertain = response != null && typeof response === 'object' ? visit(response, 'root', 0)
-    : typeof response === 'string' && (response.length > 16384 || marker.test(response) || taskRef.test(response));
+    : typeof response === 'string' && (response.length > 16384 || marker.test(response) || inspectText(response, 'root', 0));
   return { uncertain, blocked };
 }
 

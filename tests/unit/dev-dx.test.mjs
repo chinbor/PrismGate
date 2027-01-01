@@ -136,6 +136,10 @@ test('redactLogText 脱敏凭据/邮箱/Cookie 与 500 字符截断', () => {
   assert.equal(nested.includes('FAKE_FIRST'), false);
   assert.equal(nested.includes('FAKE_SECOND'), false);
 
+  const mixed = redactLogText('password="demo\' FAKE_PASSWORD" Upstream: {"Cookie":"sid=a\'b; second=FAKE_SECOND"}');
+  assert.equal(mixed.includes('FAKE_PASSWORD'), false);
+  assert.equal(mixed.includes('FAKE_SECOND'), false);
+
   const longText = 'A'.repeat(650);
   const truncated = redactLogText(longText);
   assert.equal(truncated.length, 500);

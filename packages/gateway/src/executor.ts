@@ -570,12 +570,16 @@ export function executor(home: string, host: PluginHost, read: (id: string) => a
       throw error;
     }
   }
+  function stillSubmitting(id: string) {
+    const row = db.prepare('SELECT status FROM jobs WHERE id=?').get(id) as { status?: string } | undefined;
+    return !!row && ['submitting', 'queued', 'running', 'processing'].includes(String(row.status));
+  }
   function finish(id: string, status: string, result: any, report?: TaskReporter, failure?: number,
     checkpoint?: { product: string; accountId: string; providerModel?: string; origin: string; kind: string; remote?: string }) {
     const remote = checkpoint?.remote;
     const changed = transaction(() => {
       const { changes } = db.prepare(`UPDATE jobs SET status=?,result=?,updated=?,failure=?,remote=coalesce(?,remote)
-        WHERE id=? AND status IN ('submitting','queued','running','processing')`)
+        WHERE id=? AND status IN ('submitting','queued','running','processing','unknown')`)
         .run(status, JSON.stringify(result), Date.now() / 1000, failure ? 'HTTP ' + failure : null, remote ?? null, id);
       if (!changes) return false;
       if (status === 'processing' && remote && checkpoint) {
@@ -614,7 +618,7 @@ export function executor(home: string, host: PluginHost, read: (id: string) => a
           return { status: 409, body: { code: 'TASK_BINDING_MISMATCH' } };
         }
         cancelled = db.prepare(`UPDATE jobs SET status='cancelled'
-          WHERE id=? AND owner=? AND kind=? AND request=? AND status IN ('queued','running','processing')
+          WHERE id=? AND owner=? AND kind=? AND request=? AND status IN ('queued','running','processing','unknown')
           RETURNING product,origin`).get(a.task, principal, kind, requestId);
         if (cancelled) clearTaskCheckpoint(db, a.task);
       }
@@ -663,7 +667,8 @@ export function executor(home: string, host: PluginHost, read: (id: string) => a
       ? db.prepare('SELECT * FROM jobs WHERE id=? AND owner=? AND kind=?').get(task, principal, kind)
       : null;
     if (task && !prior) return missing;
-    if (prior && !['queued', 'running', 'processing'].includes(prior.status))
+    if (prior && !['queued', 'running', 'processing'].includes(prior.status) &&
+        !(prior.status === 'unknown' && prior.remote))
       return { status: 200, body: storedResult(prior, a.port) };
     if (!task && process.env.NODE_ENV === 'test' && !a.external) {
       if (body.stream) chunk?.(Buffer.from('data: [DONE]\n\n'));
@@ -696,12 +701,12 @@ export function executor(home: string, host: PluginHost, read: (id: string) => a
         result = await dispatch(a, selected, prior, attempt, chunk, report);
       } catch (error) {
         // 切换账号时若端点已失效，结束前一次明确拒绝的建单。提交异常已由 dispatch 标为未知。
-        if (attempt.inserted) finish(attempt.id, 'failed', {}, report);
+        if (attempt.inserted && stillSubmitting(attempt.id)) finish(attempt.id, 'failed', {}, report);
         throw error;
       }
       if (!attempt.retry) break;
     }
-    if (attempt.inserted && result.status >= 400)
+    if (attempt.inserted && result.status >= 400 && stillSubmitting(attempt.id))
       finish(attempt.id, 'failed', {}, report, result.status);
     return result;
   }
@@ -975,7 +980,7 @@ export function executor(home: string, host: PluginHost, read: (id: string) => a
   }
   function refreshRequest(id: string, port: number) {
     const job = db.prepare(`SELECT id,owner,kind,product,model FROM jobs
-      WHERE id=? AND remote IS NOT NULL AND status IN ('queued','running','processing')`).get(id);
+      WHERE id=? AND remote IS NOT NULL AND status IN ('queued','running','processing','unknown')`).get(id);
     if (!job) throw Error('任务没有可查询的远端记录');
     return { principal: job.owner, task: job.id, kind: job.kind, product: job.product, model: job.model, port };
   }
@@ -1058,7 +1063,7 @@ export function executor(home: string, host: PluginHost, read: (id: string) => a
           return missing;
         const job = transaction(() => {
           const row = db.prepare(`UPDATE jobs SET status='cancelled' WHERE id=? AND (? IS NULL OR owner=?)
-            AND status IN ('queued','running','processing') RETURNING product,origin`).get(id, owner, owner);
+            AND status IN ('queued','running','processing','unknown') RETURNING product,origin`).get(id, owner, owner);
           if (row) clearTaskCheckpoint(db, id);
           return row;
         });

@@ -416,6 +416,62 @@ test('嵌套序列化错误中的凭据不得进入响应、任务库或幂等�
   assert.doesNotMatch(JSON.stringify(replay.body), /FAKE_/);
 });
 
+test('混合引号和带前缀的嵌套错误不得泄漏凭据', async t => {
+  const nested = JSON.stringify({
+    body: JSON.stringify({
+      oauth_token: 'FAKE_OAUTH',
+      access_key: 'FAKE_ACCESS',
+      Cookie: 'sid=FAKE_FIRST; second=FAKE_SECOND',
+    }),
+  });
+  for (const message of [
+    'password="demo\' FAKE_PASSWORD"',
+    'Upstream: {"Cookie":"sid=a\'b; second=FAKE_SECOND"}',
+    'Upstream: ' + JSON.stringify({ body: nested }),
+  ]) {
+    const { db, run } = jobsFixture(t, () => ({
+      status: 200, state: 'failed', body: { error: { message } },
+    }));
+    const request = { ...submit, requestId: message.slice(0, 24) };
+    const first = await run('execute', request);
+    assert.doesNotMatch(JSON.stringify(first.body), /FAKE_/);
+    const stored = db.prepare('SELECT result FROM jobs WHERE request=?').get(request.requestId);
+    assert.doesNotMatch(String(stored?.result || ''), /FAKE_/);
+    const replay = await run('execute', request);
+    assert.doesNotMatch(JSON.stringify(replay.body), /FAKE_/);
+  }
+});
+
+test('结果未知且保留远端编号的任务可以继续查询', async t => {
+  let polls = 0;
+  const { db, run } = jobsFixture(t, (args) => {
+    if (!args.task) return { status: 202, state: 'processing', remote: 'task-A' };
+    polls++;
+    return polls === 1
+      ? { status: 200, state: 'unknown', remote: 'task-A', body: { error: 'upstream uncertain' } }
+      : { status: 200, state: 'succeeded', remote: 'task-A', body: { videos: [] } };
+  });
+  const submitted = await run('execute', submit);
+  assert.equal(submitted.body.status, 'processing');
+  const unknown = await run('execute', { ...submit, task: submitted.body.id, requestId: undefined });
+  assert.equal(unknown.body.status, 'unknown');
+  assert.equal(db.prepare('SELECT status, remote FROM jobs WHERE id=?').get(submitted.body.id).remote, 'task-A');
+  const recovered = await run('execute', { ...submit, task: submitted.body.id, requestId: undefined });
+  assert.equal(recovered.body.status, 'succeeded');
+  assert.equal(polls, 2);
+});
+
+test('结果未知且保留远端编号的任务可以取消', async t => {
+  const { db, run } = jobsFixture(t, (args) => args.task
+    ? { status: 200, state: 'unknown', remote: 'task-A', body: { error: 'upstream uncertain' } }
+    : { status: 202, state: 'processing', remote: 'task-A' });
+  const submitted = await run('execute', { ...submit, requestId: 'unknown-cancel' });
+  await run('execute', { ...submit, task: submitted.body.id, requestId: undefined });
+  assert.equal(db.prepare('SELECT status FROM jobs WHERE id=?').get(submitted.body.id).status, 'unknown');
+  assert.equal(await run('cancel', { id: submitted.body.id }), true);
+  assert.equal(db.prepare('SELECT status FROM jobs WHERE id=?').get(submitted.body.id).status, 'cancelled');
+});
+
 function httpFixture(t, respond) {
   const home = mkdtempSync(join(sandbox, 'http-'));
   const baseUrl = 'http://127.0.0.1:1/v1';
