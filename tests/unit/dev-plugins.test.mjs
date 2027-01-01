@@ -3,6 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -348,7 +349,8 @@ test('service RPC 端到端：PRISMGATE_DEV_PLUGINS 热挂载、零持久化污�
       await exit;
     }
     rmSync(home, { recursive: true, force: true, maxRetries: 4 });
-    rmSync(devRoot, { recursive: true, force: true, maxRetries: 4 });
+    // Windows 下网关退出后，插件子进程可能仍短暂占用作为工作目录的挂载点。
+    await rm(devRoot, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
   });
 
   proc = spawn(process.execPath, [join(desktopDir, 'dist/service.cjs')], {
