@@ -48,7 +48,11 @@ export function redactLogText(raw: string): string {
 
 type LogCallback = (entry: Omit<PluginLogEntry, 'ts'>) => void;
 
+// 单个请求自身最长 175 秒。注销前最多等 90 秒，给桌面端 180 秒的调用上限留出余量。
+const DRAIN_TIMEOUT_MS = 90_000;
+
 type Options = {
+  drainTimeoutMs?: number;
   pluginsRoot: string;
   home?: string;
   read: (key: string) => any;
@@ -531,11 +535,13 @@ class PluginProcess {
   get alive() {
     return !this.stopped;
   }
-  drain(timeoutMs = 2000) {
+  // 不传时限时由各请求自身的超时兜底，热重载期间新请求已转到新进程。
+  drain(timeoutMs?: number) {
     if (this.stopped || this.draining) return;
     this.draining = true;
     clearTimeout(this.idle);
     if (!this.jobs.size) return this.close();
+    if (timeoutMs === undefined) return;
     this.drainDeadline = setTimeout(() => {
       this.onLog?.({ level: 'warn', source: 'lifecycle',
         message: `插件排空超时，仍有 ${this.jobs.size} 个请求未确认，请核对任务状态` });
@@ -719,7 +725,7 @@ export class PluginHost {
     try {
       const threads = [...this.processes].filter(t => t.id === id);
       for (const t of threads) {
-        if (options?.drain) t.drain();
+        if (options?.drain) t.drain(this.opts.drainTimeoutMs ?? DRAIN_TIMEOUT_MS);
         else t.close();
       }
       await Promise.all(threads.map(t => t.exited));

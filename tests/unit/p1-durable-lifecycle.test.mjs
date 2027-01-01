@@ -479,18 +479,18 @@ function livePayload(version = '1.0.0') {
         }
         ctx.store.save('entered', true);
         if (args.hang) await new Promise(() => {});
-        await new Promise(resolve => setTimeout(resolve, 300));
+        await new Promise(resolve => setTimeout(resolve, args.delay ?? 300));
         return { status: 202, remote: 'remote' };
       }
     };`;
   item.bundleSha256 = bundleDigest(item.fileList, bundleFiles);
   return { item, bundleFiles };
 }
-async function liveFixture(t) {
+async function liveFixture(t, options = {}) {
   const home = mkdtempSync(join(sandbox, 'live-'));
   const installed = {};
   const entered = Promise.withResolvers();
-  const host = new PluginHost({ home, pluginsRoot: home, read: key => key === 'plugins' ? installed : null,
+  const host = new PluginHost({ ...options, home, pluginsRoot: home, read: key => key === 'plugins' ? installed : null,
     save: key => { if (key.endsWith('/entered')) entered.resolve(); } });
   t.after(() => host.close());
   const installer = createCodeInstaller({ home, pluginHost: host, products: [], saveCodeVersion() {} });
@@ -519,8 +519,19 @@ test('真实宿主升级等待已接收 RPC，排空期间拒绝新请求，冷�
   assert.equal(listActiveCheckpoints(id, home).length, 1);
   assert.ok((await host.callPlugin(id, 'status')).running);
 });
-test('真实宿主排空超时才结束挂起的子进程', { timeout: 15000 }, async t => {
+for (const mode of ['升级', '热重载']) test(`真实宿主${mode}不会中断超过 2 秒的在途生成`, { timeout: 15000 }, async t => {
   const { install, host, entered, id } = await liveFixture(t);
+  const request = host.callPlugin(id, 'execute', { delay: 2600 }).catch(e => e.message);
+  await entered;
+  if (mode === '升级') await install('1.1.0');
+  else {
+    await host.loadOne(id, true);
+    assert.ok((await host.callPlugin(id, 'status')).running);
+  }
+  assert.deepEqual(await request, { status: 202, remote: 'remote' });
+});
+test('真实宿主排空超时才结束挂起的子进程', { timeout: 15000 }, async t => {
+  const { install, host, entered, id } = await liveFixture(t, { drainTimeoutMs: 2000 });
   const request = host.callPlugin(id, 'execute', { hang: true }).catch(e => e.message);
   await entered;
   const start = Date.now();
