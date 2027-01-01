@@ -457,9 +457,17 @@ test('SDK failoverError 与 assertFailoverContract 校验标准故障转移契�
   assertFailoverContract(authErr, { status: 403, scope: 'account' });
   assert.equal(authErr.body.code, 'ACCOUNT_MODEL_UNAUTHORIZED');
 
+  const cooldownErr = failoverError({
+    status: 429,
+    cooldownScope: 'account',
+    retryAfterMs: 120_000,
+    code: 'AUTODL_LOW_BALANCE',
+    error: '余额不足，将切换至其他可用账号',
+  });
+  assertFailoverContract(cooldownErr, { status: 429, cooldownScope: 'account' });
   assert.throws(
-    () => assertFailoverContract({ status: 429, retryable: true, body: { code: 'quota_exceeded', error: 'fail' } }),
-    /计费欠费关键字/,
+    () => failoverError({ scope: 'model', cooldownScope: 'account' }),
+    /参数冲突/,
   );
   assert.throws(() => assertFailoverContract({ status: 429, body: { error: 'no retryable' } }), /retryable: true/);
 });
