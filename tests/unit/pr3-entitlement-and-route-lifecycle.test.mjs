@@ -320,15 +320,24 @@ async function startService(t) {
     windowsHide: true,
     env: { ...process.env, NODE_ENV: 'production', PRISMGATE_API_PORT: '0', PRISMGATE_NEXT_HOME: home },
   });
+  const closed = once(proc, 'close');
+  let runtime;
   t.after(async () => {
+    // 先让服务停止子进程并关闭 SQLite，再清理目录。Windows 强杀父进程会留下占用中的文件。
     if (proc.exitCode === null && !proc.signalCode) {
-      const exited = once(proc, 'exit');
-      proc.kill();
-      await exited;
+      const fallback = setTimeout(() => proc.kill(), 5000);
+      try {
+        if (runtime?.pid === proc.pid) await rpc('shutdown').catch(() => proc.kill());
+        else proc.kill();
+        await closed;
+      } finally {
+        clearTimeout(fallback);
+      }
+    } else {
+      await closed;
     }
     rmSync(home, { recursive: true, force: true, maxRetries: 40, retryDelay: 150 });
   });
-  let runtime;
   for (let i = 0; i < 200; i++) {
     try { runtime = JSON.parse(readFileSync(join(home, 'runtime.json'), 'utf8')); } catch {}
     if (runtime?.pid === proc.pid) break;
