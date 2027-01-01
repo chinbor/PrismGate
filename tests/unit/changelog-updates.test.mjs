@@ -360,10 +360,16 @@ test('preview 兼容单参数调用，并在提供 before 时附带 changelogRan
 test('discover(community/topic) 与 checkGitHubTopicUpdates 发送防缓存请求头并安全处理空分支', async (t) => {
   const seen = [];
   const commitSha = 'a'.repeat(40);
+  const previousMarket = process.env.PRISMGATE_MARKET_URL;
+  process.env.PRISMGATE_MARKET_URL = 'https://market.example.test/community.json';
+  t.after(() => {
+    if (previousMarket === undefined) delete process.env.PRISMGATE_MARKET_URL;
+    else process.env.PRISMGATE_MARKET_URL = previousMarket;
+  });
   t.mock.method(globalThis, 'fetch', async (url, init) => {
     const u = String(url);
     seen.push({ url: u, init });
-    if (u.includes('plugin-market.json')) {
+    if (u === 'https://market.example.test/community.json') {
       return Response.json({
         schemaVersion: 2,
         official: [],
@@ -406,8 +412,9 @@ test('discover(community/topic) 与 checkGitHubTopicUpdates 发送防缓存请�
   assert.equal(topic.length, 1);
   assert.equal(topic[0].fullName, 'demo-org/topic-demo');
 
-  const marketReq = seen.find((x) => x.url.includes('plugin-market.json'));
+  const marketReq = seen.find((x) => x.url === 'https://market.example.test/community.json');
   assert.ok(marketReq, '应发起社区精选请求');
+  assert.equal(seen.some((x) => x.url.includes('plugin-market.json')), false);
   assert.equal(marketReq.init?.cache, 'no-store');
   assert.equal(marketReq.init?.headers?.['cache-control'], 'no-cache');
   assert.equal(marketReq.init?.headers?.pragma, 'no-cache');
@@ -449,7 +456,7 @@ test('service RPC discover 持久化 communityUpdatedAt 与 topicUpdatedAt 并�
     const origFetch = globalThis.fetch;
     globalThis.fetch = async (url, init) => {
       const u = String(url);
-      if (u.includes('plugin-market.json')) {
+      if (u === 'https://market.example.test/community.json') {
         return Response.json({
           schemaVersion: 2,
           official: [],
@@ -481,7 +488,8 @@ test('service RPC discover 持久化 communityUpdatedAt 与 topicUpdatedAt 并�
   `;
   const child = fork(resolve(root, 'desktop/dist/service.cjs'), [], {
     execArgv: ['--import', 'data:text/javascript,' + encodeURIComponent(fetchMockHook)],
-    env: { ...process.env, NODE_ENV: 'test', PRISMGATE_NEXT_HOME: home, PRISMGATE_REGISTRY_DISABLED: '1' },
+    env: { ...process.env, NODE_ENV: 'test', PRISMGATE_NEXT_HOME: home, PRISMGATE_REGISTRY_DISABLED: '1',
+      PRISMGATE_MARKET_URL: 'https://market.example.test/community.json' },
   });
   const exited = once(child, 'exit');
   t.after(async () => {

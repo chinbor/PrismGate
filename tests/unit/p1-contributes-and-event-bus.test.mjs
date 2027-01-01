@@ -7,7 +7,9 @@ import { join, resolve } from 'node:path';
 import test from 'node:test';
 import { setTimeout as wait } from 'node:timers/promises';
 import { SYSTEM_EVENTS, validateContributions } from '../../packages/plugin-sdk/index.mjs';
-import { resolvePluginConfig, validateDeclarativeManifestFields } from '../../packages/plugin-sdk/validation.mjs';
+import {
+  resolvePluginConfig, validateDeclarativeManifestFields, validateCommandTargets,
+} from '../../packages/plugin-sdk/validation.mjs';
 import { PluginEventBus } from '../../packages/gateway/src/event-bus.ts';
 import {
   contributionSummary, resolveContributions, resolveDependencies,
@@ -16,7 +18,10 @@ import {
 const setting = { key: 'limit', type: 'number', label: '数量', default: 3 };
 const contributes = {
   views: [{ id: 'tools', title: '工具', placement: 'workspace', icon: 'star', order: 2 }],
-  commands: [{ id: 'tools.open', title: '打开', category: '工具', shortcut: 'Ctrl+O', description: '打开工具' }],
+  commands: [{
+    id: 'tools.open', title: '打开', category: '工具', shortcut: 'Ctrl+O', description: '打开工具',
+    keywords: ['工具', '打开'], pageKey: 'plugins',
+  }],
   settings: [setting], events: [...SYSTEM_EVENTS], mediaResolvers: ['cdn.example.org'],
 };
 
@@ -28,7 +33,29 @@ test('贡献点与能力声明通过 SDK 校验，拒绝错误类型、重复标
   for (const invalid of [null, [], { unknown: [] }, { views: [{}] }, { views: [{ ...contributes.views[0], order: '1' }] },
     { commands: [...contributes.commands, ...contributes.commands] }, { commands: [{ id: 'bad', title: ' ' }] },
     { settings: [{ ...setting, default: '3' }] }, { events: ['*'] }, { events: 'account.changed' },
-    { mediaResolvers: [false] }]) assert.throws(() => validateContributions(invalid));
+    { mediaResolvers: [false] },
+    { commands: [{ id: 'tools.open', title: '打开', keywords: Array.from({ length: 11 }, (_, i) => 'k' + i) }] },
+    { commands: [{ id: 'tools.open', title: '打开', keywords: ['x'.repeat(33)] }] },
+  ]) assert.throws(() => validateContributions(invalid));
+  assert.deepEqual(validateContributions({
+    commands: [{ id: 'panel.refresh', title: '刷新', actionId: 'refresh', panelId: 'tools', keywords: ['刷新'] }],
+  }).commands[0].actionId, 'refresh');
+  validateCommandTargets({
+    id: 'tools', pluginKind: 'panel', entry: 'index.mjs', panel: { label: '工具' },
+    contributes: { commands: [{ id: 'panel.refresh', title: '刷新', actionId: 'refresh', panelId: 'tools' }] },
+  });
+  assert.throws(() => validateCommandTargets({
+    id: 'tools', pluginKind: 'provider',
+    contributes: { commands: [{ id: 'go', title: '前往', pageKey: 'plugins', actionId: 'refresh' }] },
+  }), /不能同时声明 pageKey 与 actionId/);
+  assert.throws(() => validateCommandTargets({
+    id: 'tools', pluginKind: 'provider',
+    contributes: { commands: [{ id: 'go', title: '执行', actionId: 'refresh' }] },
+  }), /不是动态面板/);
+  assert.throws(() => validateCommandTargets({
+    id: 'tools', pluginKind: 'panel', entry: 'index.mjs', panel: { label: '工具' },
+    contributes: { commands: [{ id: 'go', title: '打开', panelId: 'other-panel' }] },
+  }), /只能指向本插件面板/);
   for (const key of ['provides', 'requires', 'optionalDependencies']) {
     for (const value of [null, 'abc', [4], [' '], ['a', 'a']])
       assert.throws(() => validateDeclarativeManifestFields({ [key]: value }), new RegExp(key));

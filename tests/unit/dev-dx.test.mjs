@@ -439,7 +439,10 @@ test('cli.mjs new 多形态模板（theme / panel / web）均通过 inspect 校�
   assert.equal(existsSync(join(webDir, 'index.test.mjs')), true);
   assert.equal(existsSync(join(webDir, '.github', 'workflows', 'plugin-ci.yml')), true);
   const testContent = readFileSync(join(webDir, 'index.test.mjs'), 'utf8');
-  assert.ok(testContent.includes('@prismgate/plugin-sdk/testing'));
+  assert.ok(testContent.includes('webProvider'));
+  assert.equal(existsSync(join(webDir, 'validation.mjs')), true);
+  assert.equal(existsSync(join(webDir, 'plugin.test.mjs')), true);
+  assert.ok(!testContent.includes('@prismgate/plugin-sdk'));
   const ciContent = readFileSync(join(webDir, '.github', 'workflows', 'plugin-ci.yml'), 'utf8');
   assert.ok(ciContent.includes('plugin-ci') || ciContent.includes('PrismGate Plugin CI'));
   const inspectedWeb = inspect(webDir, { marketStrict: true });

@@ -15,6 +15,7 @@ import { createHash, verify } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { safeFile as sdkSafeFile, bundleDigest as sdkBundleDigest } from '../packages/plugin-sdk/validation.mjs';
 
 export const OFFICIAL_REGISTRY_PUBLIC_KEY =
   '-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAMiJSbW4xIyN5SabMZ8L+ezDYU2RBI50VQyBMQwpzdcY=\n-----END PUBLIC KEY-----';
@@ -27,45 +28,18 @@ export const DEFAULT_REGISTRY_URLS = [
 const MAX_REGISTRY_BYTES = 4 * 1024 * 1024;
 const MAX_SIG_BYTES = 32 * 1024;
 const MAX_FILE_BYTES = 262144;
-const MAX_TOTAL_BYTES = 2097152;
 const FETCH_TIMEOUT_MS = 15000;
 
-const RESERVED_SEG = /^(?:con|prn|aux|nul|com\d|lpt\d)(?:\..*)?$/i;
 const GIT_SPEC_RE = /^https:\/\/github\.com\/([\w-]+\/[\w.-]+?)(?:\.git)?(?:#([\w./-]+))?$/;
 const GIT_SUBDIR_RE =
   /^https:\/\/github\.com\/([\w-]+\/[\w.-]+)\/tree\/([\w.-]+)\/([A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+){0,2})$/;
 
 export function safeFile(name) {
-  if (typeof name !== 'string' || !name || name.length > 160) return false;
-  if (name.includes('\\') || name.includes('..') || name.startsWith('/') || name.endsWith('/')) return false;
-  const parts = name.split('/');
-  if (parts.length > 3) return false;
-  const file = parts[parts.length - 1];
-  if (!/^[a-z0-9][a-z0-9_.-]*\.(?:mjs|json|md|svg)$/i.test(file) || RESERVED_SEG.test(file)) return false;
-  for (let i = 0; i < parts.length - 1; i++) {
-    const seg = parts[i];
-    if (!/^[a-z0-9][a-z0-9_-]{0,47}$/i.test(seg) || seg.toLowerCase() === 'node_modules' || RESERVED_SEG.test(seg)) {
-      return false;
-    }
-  }
-  return true;
+  return sdkSafeFile(name);
 }
 
 export function bundleDigest(names, files) {
-  const hash = createHash('sha256');
-  let total = 0;
-  for (const name of [...names].sort()) {
-    const data = files[name];
-    if (!safeFile(name) || typeof data !== 'string' || /[\0\uFFFD]/.test(data) || Buffer.from(data).toString() !== data) {
-      throw new Error(`插件文件缺失或编码无效：${name}`);
-    }
-    const size = Buffer.byteLength(data);
-    if (size > MAX_FILE_BYTES || (total += size) > MAX_TOTAL_BYTES) {
-      throw new Error(`插件文件体积超限：${name}`);
-    }
-    hash.update(name).update('\0').update(data).update('\0');
-  }
-  return hash.digest('hex');
+  return sdkBundleDigest(names, files);
 }
 
 export function verifyRegistrySignature(rawPayload, sigObj, publicKeyPem = OFFICIAL_REGISTRY_PUBLIC_KEY) {

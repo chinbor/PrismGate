@@ -20,6 +20,7 @@ import {
   fetchPluginRemoteVersions,
   verifyGitHubRepoTransfer,
   recordUninstalledPlugin,
+  clearUninstalledPlugin,
 } from './packages.js';
 import { getAppVersion } from './app-updater.js';
 import { diffPermissions, extractChangelogRange, fetchGitHubCompareSummary } from './changelog.js';
@@ -1080,18 +1081,25 @@ async function dispatch(action: string, a: any): Promise<any> {
     case 'pluginConfig':
     case 'savePluginConfig': {
       const { id } = a;
-      const item = devMounts.get(id)?.item ?? (Object.hasOwn(installed, id) && installed[id]?.current);
+      const registry = createPluginRegistry({
+        builtins: products,
+        installed,
+        overrides,
+        devMounts: devMountRecords(),
+        removedBuiltins: getRemovedBuiltins(),
+      });
+      const item = typeof id === 'string' ? registry.resolve(id)?.manifest : null;
       if (typeof id !== 'string' || !item) throw Error('插件不存在');
       const key = read('plugin-config/' + id) != null ? 'plugin-config/' + id : 'ext-config/' + id;
       const writing = action === 'savePluginConfig';
       if (writing && a.reset !== undefined && typeof a.reset !== 'boolean') throw Error('reset 必须为布尔值');
       const reset = writing && a.reset === true;
-      const { configSchema, defaults, overrides, config } = resolvePluginConfig(
+      const { configSchema, defaults, overrides: savedOverrides, config } = resolvePluginConfig(
         item, reset ? undefined : read(key), writing && !reset ? a.config : undefined,
       );
       if (!writing) return { id, configSchema, defaults, config };
       if (reset) db.prepare('DELETE FROM config WHERE id IN (?,?)').run('plugin-config/' + id, 'ext-config/' + id);
-      else save(key, overrides);
+      else save(key, savedOverrides);
       return { id, config };
     }
     case 'panelQuery':
@@ -1392,11 +1400,13 @@ async function dispatch(action: string, a: any): Promise<any> {
         if (removed.includes(item.id)) {
           saveRemovedBuiltins(removed.filter((x) => x !== item.id));
         }
+        clearUninstalledPlugin(db, item.id);
         eventBus.publish('plugin.lifecycle', { pluginId: item.id, action: 'installed' });
         return true;
       }
       if (item.pluginKind === 'theme') ensureThemeAvailable(item, installed);
       await installPackage(item, bundleFiles, installed, { canaryVerify });
+      clearUninstalledPlugin(db, item.id);
       if (item.pluginKind === 'theme' && before?.theme?.id !== item.theme.id) resetTheme(before);
       eventBus.publish('plugin.lifecycle', { pluginId: item.id, action: 'installed' });
       return true;
@@ -1406,7 +1416,9 @@ async function dispatch(action: string, a: any): Promise<any> {
       if (devMounts.has(restoreId)) {
         throw Error('该插件正通过本地开发模式挂载，请移除 PRISMGATE_DEV_PLUGINS 配置后管理');
       }
-      return restoreBuiltin(restoreId, overrides);
+      const restored = await restoreBuiltin(restoreId, overrides);
+      clearUninstalledPlugin(db, restoreId);
+      return restored;
     }
     case 'pluginVersions': {
       const id = typeof a?.id === 'string' ? a.id.trim() : '';
