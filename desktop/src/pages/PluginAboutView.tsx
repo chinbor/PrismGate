@@ -199,7 +199,9 @@ export function PluginAboutView({
       : !pack.readme && Array.isArray(serviceState?.usage?.steps)
         ? serviceState.usage.steps
         : [];
-  const guides: any[] = Array.isArray(serviceState?.guides) ? serviceState.guides : [];
+  const guides: any[] = (Array.isArray(serviceState?.guides) ? serviceState.guides : []).filter(
+    (g: any) => Boolean(g?.localFile) || !/登录|授权|oauth|login|auth/i.test(`${g?.id || ''} ${g?.title || ''}`),
+  );
 
   const npmUrl =
     pack.kind === 'npm' && pack.packageName

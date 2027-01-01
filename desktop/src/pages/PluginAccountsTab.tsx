@@ -190,7 +190,9 @@ export type PluginAccountsTabProps = {
   profiles: any[];
   loaded: boolean;
   canWebLogin: boolean;
+  canDeviceOAuth?: boolean;
   isHttpExt: boolean;
+  onOpenDeviceOAuth?: () => void;
   loading: boolean;
   busyKey: string;
   seq: number;
@@ -212,7 +214,9 @@ export function PluginAccountsTab({
   profiles,
   loaded,
   canWebLogin,
+  canDeviceOAuth = false,
   isHttpExt,
+  onOpenDeviceOAuth,
   loading,
   busyKey,
   seq,
@@ -261,7 +265,7 @@ export function PluginAccountsTab({
       <div className="px-[var(--spacing-gutter)] mb-2 flex items-center justify-between gap-2 flex-wrap">
         <span className="inline-flex items-center gap-2">
           <span className="text-xs font-semibold tracking-wide text-soft">
-            {target.name} · {canWebLogin ? '登录账号' : isHttpExt ? 'API Key 账号池' : `${target.family} 账号托管`}
+            {target.name} · {canDeviceOAuth ? '设备授权账号池' : canWebLogin ? '登录账号' : isHttpExt ? 'API Key 账号池' : `${target.family} 账号托管`}
           </span>
           <span className="inline-flex items-center justify-center min-w-[20px] h-[18px] px-1.5 rounded-full bg-hover/90 border border-edge text-[10.5px] font-mono font-medium text-soft tabular-nums">
             {rows.length}
@@ -449,7 +453,25 @@ export function PluginAccountsTab({
         </div>
       )}
 
-      {loaded && rows.length === 0 && (ext || !profiles.length) && <Empty>尚未添加账号</Empty>}
+      {loaded && rows.length === 0 && (ext || !profiles.length) && (
+        canDeviceOAuth ? (
+          <div className="mx-[var(--spacing-gutter)] mb-5 rounded-[var(--prism-radius-panel)] border border-edge bg-surface px-5 py-7 text-center shadow-sm">
+            <div className="text-sm font-semibold text-ink">尚未授权账号</div>
+            <p className="mt-1.5 text-xs text-soft max-w-md mx-auto leading-relaxed">
+              点击下方按钮通过标准设备授权码（OAuth Device Flow）在浏览器完成安全登录，PrismGate 将自动托管刷新令牌并支持多账号池轮转。
+            </p>
+            {onOpenDeviceOAuth && (
+              <div className="mt-4 flex items-center justify-center gap-2">
+                <Button variant="primary" size="sm" disabled={loading} onClick={onOpenDeviceOAuth}>
+                  设备授权登录
+                </Button>
+              </div>
+            )}
+          </div>
+        ) : (
+          <Empty>尚未添加账号</Empty>
+        )
+      )}
       {canWebLogin &&
         (() => {
           const syncedIds = new Set(rows.map((r) => r.profileId).filter(Boolean));

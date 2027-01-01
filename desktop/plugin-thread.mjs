@@ -170,6 +170,12 @@ async function invoke(action, args = {}) {
         return plugin.endpoint(ctx, args);
       case 'status':
         return plugin.status(ctx);
+      case 'deviceAuthStart':
+        if (typeof plugin.deviceAuthStart !== 'function') throw Error('当前插件不支持设备 OAuth 授权');
+        return plugin.deviceAuthStart(ctx, args);
+      case 'deviceAuthPoll':
+        if (typeof plugin.deviceAuthPoll !== 'function') throw Error('当前插件不支持设备 OAuth 授权');
+        return plugin.deviceAuthPoll(ctx, args);
       case 'isRunning':
         return plugin.isRunning?.(ctx) ?? false;
       case 'models':

@@ -101,6 +101,8 @@ const allowed = new Set([
   'accounts',
   'revealIdentity',
   'login',
+  'deviceAuthStart',
+  'deviceAuthPoll',
   'sync',
   'poll',
   'submitCode',

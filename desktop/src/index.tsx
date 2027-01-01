@@ -54,6 +54,7 @@ import { usePluginsPageState, PluginsPage, findCommunityUpdate, findOfficialUpda
 import { AppModals } from './modals/AppModals.js';
 import { AppUpdateModal, type AppUpdateInfo } from './modals/AppUpdateModal.js';
 import { CorePluginConfigModal } from './modals/CorePluginConfigModal.js';
+import { DeviceOAuthModal } from './modals/DeviceOAuthModal.js';
 import { usePlaygroundPageState, PlaygroundPage } from '../../plugins/core-playground/PlaygroundPage.js';
 import { type ClientTabKey, McpPage } from '../../plugins/core-mcp/McpPage.js';
 import { defaultPromptForModel, type ModelTestInfo } from './modals/ModelTestModal.js';
@@ -626,6 +627,7 @@ function App() {
     [appUpdate, setAppUpdate] = useState<AppUpdateInfo | null>(null),
     [appUpdateOpen, setAppUpdateOpen] = useState(false),
     [appUpdateChecking, setAppUpdateChecking] = useState(false),
+    [deviceOAuthOpen, setDeviceOAuthOpen] = useState(false),
     [seq, refresh] = useState(0),
     [activeThemePluginConfig, setActiveThemePluginConfig] = useState<Record<string, any>>({});
   const q = archive ? archiveQuery : taskQuery;
@@ -681,9 +683,13 @@ function App() {
     : ext?.current?.runtime?.type === 'openai-http'
       ? 'api-key'
       : state(p)?.accountDriver ?? (state(p)?.webUrl && p?.accountDriver === 'api-key' ? 'web' : p?.accountDriver);
+  const canDeviceOAuth = !nonProviderExt && driver === 'device-oauth';
   const isHttpExt = !nonProviderExt && (driver === 'api-key' || driver === 'web+api-key');
   const canWebLogin =
-    !nonProviderExt && (codeEnabled || (!ext && ['web', 'web+api-key'].includes(driver) && state(p)?.webUrl));
+    !nonProviderExt &&
+    ['web', 'web+api-key'].includes(driver) &&
+    state(p)?.supportsWebAuth !== false &&
+    Boolean(codeEnabled || (!ext && state(p)?.webUrl));
   const target = nonProviderExt
     ? undefined
     : ext?.current?.runtime
@@ -1616,7 +1622,7 @@ function App() {
     M('安装插件');
   }
   function login(id = '', label = '') {
-    if (isHttpExt) {
+    if (isHttpExt || canDeviceOAuth) {
       I({ id });
       setEndpoint(rows.find((r: any) => r.id === id)?.baseUrl || state(target)?.defaultUrl || '');
       V(label);
@@ -1993,7 +1999,9 @@ function App() {
             profiles={profiles}
             loaded={Boolean(data)}
             canWebLogin={canWebLogin}
+            canDeviceOAuth={canDeviceOAuth}
             isHttpExt={isHttpExt}
+            onOpenDeviceOAuth={() => setDeviceOAuthOpen(true)}
             loading={loading}
             busyKey={busyKey}
             seq={seq}
@@ -2721,8 +2729,14 @@ function App() {
                 <h1>{!activePanel && mode === 'plugins' ? '产品插件' : title}</h1>
                 {!activePanel && details && target && <Tag>模型服务</Tag>}
                 {!activePanel && details && target && target.family && <Tag>{target.family}</Tag>}
-                {!activePanel && details && nonProviderExt && (
-                  <Tag>{pluginKindLabel(pluginKindOf(ext))}</Tag>
+                {!activePanel && details && nonProviderExt && ext?.current && (
+                  <>
+                    <Tag>{pluginKindLabel(pluginKindOf(ext))}</Tag>
+                    {ext.current.version && (
+                      <span className="text-[11px] font-mono text-muted">v{ext.current.version}</span>
+                    )}
+                    <Badge good={Boolean(ext.enabled)} value={ext.enabled ? '已启用' : '已停用'} />
+                  </>
                 )}
                 {!activePanel && details && target && state(target)?.account && (
                   <Badge
@@ -2754,7 +2768,73 @@ function App() {
                 </Button>
               </div>
             )}
-            {!activePanel && details && (
+            {!activePanel && details && nonProviderExt && ext?.current && (() => {
+              const npKind = pluginKindOf(ext);
+              const npPack = pack || ext.current;
+              const npThemeId = npPack?.theme?.id;
+              const npPanelItem = registeredPanels.find(
+                (item) => item.pluginId === npPack?.id || item.id === npPack?.id,
+              );
+              const npCanRollback = Boolean(
+                ext?.previous || (Array.isArray(ext?.history) && ext.history.length > 0),
+              );
+              return (
+                <div className="flex items-center flex-wrap gap-2 shrink-0">
+                  {npKind === 'theme' && npThemeId && (
+                    <Button
+                      size="sm"
+                      variant="primary"
+                      disabled={loading || !ext.enabled}
+                      onClick={() => selectThemeId(activeThemeId === npThemeId ? '' : npThemeId)}
+                    >
+                      {activeThemeId === npThemeId ? '恢复默认主题' : '一键应用主题'}
+                    </Button>
+                  )}
+                  {npKind === 'panel' && (
+                    <Button
+                      size="sm"
+                      variant="primary"
+                      disabled={loading || !ext.enabled || !npPanelItem}
+                      onClick={() => {
+                        if (!npPanelItem) return;
+                        setActivePanelId(npPanelItem.id);
+                        D(false);
+                        Prod('');
+                        M('');
+                        E('');
+                      }}
+                    >
+                      一键打开面板
+                    </Button>
+                  )}
+                  <Button size="sm" disabled={loading} onClick={() => mutate('toggle', { id: product })}>
+                    {ext.enabled ? '停用' : '启用'}
+                  </Button>
+                  <Button size="sm" disabled={loading} onClick={() => openVersionHistory(product)}>
+                    版本历史
+                  </Button>
+                  {npCanRollback && ext?.previous && (
+                    <Button
+                      size="sm"
+                      disabled={loading}
+                      onClick={() => confirm('回滚到 ' + ext.previous.version, 'rollback', { id: product })}
+                    >
+                      回滚至 v{ext.previous.version}
+                    </Button>
+                  )}
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    className="text-critical/85 hover:text-critical hover:bg-critical/10"
+                    disabled={loading}
+                    onClick={() => confirm('卸载扩展并清除回滚记录', 'uninstall', { id: product })}
+                  >
+                    卸载
+                  </Button>
+                </div>
+              );
+            })()}
+            {!activePanel && details && !nonProviderExt && (
               <div className="flex items-center flex-wrap gap-2 shrink-0">
                 {(!ext || codeEnabled) && p && p.accountDriver !== 'none' && state(p) && (
                   <Button
@@ -2770,6 +2850,25 @@ function App() {
                   >
                     {state(p)?.running ? '停止服务' : '启动服务'}
                   </Button>
+                )}
+                {mode === 'accounts' && canDeviceOAuth && (
+                  <>
+                    <Button
+                      size="sm"
+                      variant="default"
+                      disabled={!online || (ext && !ext.enabled)}
+                      onClick={() => login()}
+                    >
+                      导入凭证
+                    </Button>
+                    <Button
+                      variant="primary"
+                      disabled={!online || loading || (ext && !ext.enabled)}
+                      onClick={() => setDeviceOAuthOpen(true)}
+                    >
+                      设备授权登录
+                    </Button>
+                  </>
                 )}
                 {mode === 'accounts' && isHttpExt && (
                   <Button
@@ -2940,6 +3039,32 @@ function App() {
             showToast('内置插件配置已保存');
           }, 'save-core-config-' + id)
         }
+      />
+      <DeviceOAuthModal
+        open={deviceOAuthOpen && Boolean(target?.id)}
+        product={target?.id || ''}
+        title={target?.name || target?.id || ''}
+        onClose={() => setDeviceOAuthOpen(false)}
+        onStart={() => api('deviceAuthStart', { product: target?.id })}
+        onPoll={(args) => api('deviceAuthPoll', { product: target?.id, ...args })}
+        onOpenUrl={(url) => {
+          void work(async () => {
+            await api('openUrl', { url });
+          });
+        }}
+        onCopy={copyText}
+        onAuthorized={() => {
+          void (async () => {
+            await reload();
+            const freshStatus = await api('status').catch(() => null);
+            if (freshStatus) {
+              O(true);
+              S(freshStatus);
+            }
+            refresh((n) => n + 1);
+            showToast(`${target?.name || target?.id || '账号'}设备授权登录成功，已自动同步`);
+          })();
+        }}
       />
       <AppUpdateModal
         open={appUpdateOpen}

@@ -150,7 +150,7 @@ export interface PluginManifest {
   entry?: string;
   capabilities?: PluginCapability[];
   service?: string;
-  accountDriver?: 'web' | 'web+api-key' | 'api-key' | 'none';
+  accountDriver?: 'web' | 'web+api-key' | 'api-key' | 'device-oauth' | 'none';
   runtime?: {
     type: 'openai-http';
     baseUrl: string;
