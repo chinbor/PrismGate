@@ -7,14 +7,5 @@
   "pageKey": "stats",
   "defaultEnabled": true,
   "disableImpact": "隐藏用量统计页并停用后台统计聚合查询",
-  "configSchema": [
-    {
-      "key": "defaultDays",
-      "label": "默认统计周期（天）",
-      "type": "number",
-      "min": 1,
-      "max": 90,
-      "default": 7
-    }
-  ]
+  "configSchema": []
 }

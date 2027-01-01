@@ -5,6 +5,8 @@ import { tmpdir } from 'node:os';
 import { setTimeout as wait } from 'node:timers/promises';
 import tools from './mcp-tools.json' with { type: 'json' };
 
+class PolicyError extends Error {}
+
 const root = new URL(
   process.env.PRISMGATE_API_BASE || process.env.PRISMGATE_BASE_URL || process.env.GM_BASE_URL || 'http://127.0.0.1:18998',
 );
@@ -15,6 +17,17 @@ const key =
   process.env.PRISMGATE_API_KEY ||
   process.env.GM_API_KEY ||
   (keyFile ? (await readFile(keyFile, 'utf8')).trim() : '');
+
+// 旧版网关尚未实现 /api/v1-gateway/mcp-policy（鉴权通过后返回 404/405）时的安全降级集合：
+// 仅保留无副作用、无计费风险的只读发现/查询工具，阻断生成与取消类工具。
+const LEGACY_READONLY_TOOLS = new Set([
+  'list_models',
+  'get_capabilities',
+  'route_preview',
+  'get_analytics',
+  'get_task',
+]);
+
 async function request(path, data, raw = false) {
   if (!key) throw Error('未配置本机子密钥');
   const url = new URL(path, root);
@@ -29,6 +42,59 @@ async function request(path, data, raw = false) {
   if (!r.ok) throw Error('HTTP ' + r.status);
   return raw ? Buffer.from(await r.arrayBuffer()) : r.json();
 }
+
+async function fetchPolicyState() {
+  if (!key) throw Error('未配置本机子密钥');
+  const url = new URL('/api/v1-gateway/mcp-policy', root);
+  if (url.origin !== root.origin) throw Error('禁止跨站');
+  const r = await fetch(url, {
+    method: 'GET',
+    redirect: 'error',
+    headers: { Authorization: 'Bearer ' + key },
+    signal: AbortSignal.timeout(15000),
+  });
+  if (r.status === 404 || r.status === 405) {
+    return { mode: 'legacy-readonly', policy: null };
+  }
+  if (!r.ok) throw Error('HTTP ' + r.status);
+  let policy;
+  try {
+    policy = await r.json();
+  } catch {
+    throw new PolicyError('本机 MCP 策略响应无效');
+  }
+  if (!policy || typeof policy !== 'object' || typeof policy.enabled !== 'boolean') {
+    throw new PolicyError('本机 MCP 策略响应无效');
+  }
+  return { mode: 'enforced', policy };
+}
+
+function isToolAllowedByPolicy(name, state) {
+  if (state.mode === 'legacy-readonly') {
+    return LEGACY_READONLY_TOOLS.has(name);
+  }
+  const { policy } = state;
+  if (!policy.enabled) return false;
+  if (Array.isArray(policy.disabledTools) && policy.disabledTools.includes(name)) return false;
+  if (name === 'generate_image' && policy.exposeImage === false) return false;
+  if (name === 'generate_video' && policy.exposeVideo === false) return false;
+  if (['generate_music', 'text_to_speech', 'transcribe_audio'].includes(name) && policy.exposeAudio === false) {
+    return false;
+  }
+  return true;
+}
+
+function assertToolAllowedByPolicy(name, state) {
+  if (isToolAllowedByPolicy(name, state)) return;
+  if (state.mode === 'legacy-readonly') {
+    throw new PolicyError('旧版网关未提供 MCP 策略接口，已按只读安全模式禁止该工具，请升级网关');
+  }
+  if (!state.policy?.enabled) {
+    throw new PolicyError('本机 MCP 工具服务已停用');
+  }
+  throw new PolicyError('该 MCP 工具已被本机策略禁用');
+}
+
 async function saveMedia(result, output) {
   let index = 0;
   for (const field of ['images', 'audios', 'videos', 'data']) {
@@ -48,10 +114,17 @@ async function saveMedia(result, output) {
   }
   return result;
 }
-const routes = { image: '/v1/images/tasks', video: '/v1/videos', audio: '/v1/audio/tasks' };
+const routes = {
+  image: '/v1/images/tasks',
+  video: '/v1/videos',
+  audio: '/v1/audio/tasks',
+  transcribe: '/v1/audio/transcriptions',
+};
 async function call(name, args) {
   const tool = tools.find((x) => x.name === name);
   if (!tool || tool.inputSchema.required?.some((k) => !args[k])) throw Error('参数错误');
+  const policyState = await fetchPolicyState();
+  assertToolAllowedByPolicy(name, policyState);
   if (name === 'list_models') {
     const { data } = await request('/v1/models');
     return data.filter(
@@ -86,12 +159,22 @@ async function call(name, args) {
       file = (await readFile(args.file_path)).toString('base64');
     }
     if (!file) throw Error('缺少音频');
-    return request('/v1/audio/transcriptions', {
+    let result = await request('/v1/audio/transcriptions', {
       model: args.model || tool.inputSchema.properties.model.default,
       file,
       content_type: type,
       prompt: args.prompt,
     });
+    const until = Date.now() + 240000;
+    while (
+      result?.id &&
+      ['queued', 'running', 'processing', 'submitting'].includes(result.status) &&
+      Date.now() < until
+    ) {
+      await wait(1500);
+      result = await request(routes.transcribe + '/' + encodeURIComponent(result.id));
+    }
+    return result;
   }
   if (name === 'text_to_speech') {
     const payload = {
@@ -135,11 +218,19 @@ async function handle(line) {
         },
       });
     if (method === 'ping') return send({ result: {} });
-    if (method === 'tools/list') return send({ result: { tools } });
+    if (method === 'tools/list') {
+      const policyState = await fetchPolicyState();
+      const allowed = tools.filter((t) => isToolAllowedByPolicy(t.name, policyState));
+      return send({ result: { tools: allowed } });
+    }
     if (method !== 'tools/call') return send({ error: { code: -32601, message: '未知方法' } });
     const data = await call(params.name, params.arguments || {});
     send({ result: { content: [{ type: 'text', text: JSON.stringify(data) }] } });
   } catch (e) {
+    if (e instanceof PolicyError) {
+      send({ error: { code: -32001, message: e.message } });
+      return;
+    }
     send({
       error: {
         code: -32603,

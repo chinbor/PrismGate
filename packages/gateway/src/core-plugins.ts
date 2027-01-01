@@ -274,9 +274,7 @@ const embedded: CoreManifest[] = [
     pageKey: 'playground',
     defaultEnabled: true,
     disableImpact: '隐藏多模态演练场页面',
-    configSchema: [
-      { key: 'defaultTimeoutSec', label: '默认超时（秒）', type: 'number', min: 15, max: 600, default: 120 },
-    ],
+    configSchema: [],
   },
   {
     id: 'core.routes',
@@ -287,9 +285,7 @@ const embedded: CoreManifest[] = [
     pageKey: 'route',
     defaultEnabled: true,
     disableImpact: '隐藏路由策略页，且停用 group/* 路由组转发（仅保留直连模型）',
-    configSchema: [
-      { key: 'cooldownSeconds', label: '故障熔断冷却（秒）', type: 'number', min: 10, max: 600, default: 60 },
-    ],
+    configSchema: [],
   },
   {
     id: 'core.tasks',
@@ -300,9 +296,7 @@ const embedded: CoreManifest[] = [
     pageKey: 'tasks',
     defaultEnabled: true,
     disableImpact: '隐藏任务与作品页并暂停前端任务轮询（不删除历史任务与媒体）',
-    configSchema: [
-      { key: 'autoArchiveDays', label: '保留历史天数参考', type: 'number', min: 1, max: 365, default: 30 },
-    ],
+    configSchema: [],
   },
   {
     id: 'core.analytics',
@@ -313,9 +307,7 @@ const embedded: CoreManifest[] = [
     pageKey: 'stats',
     defaultEnabled: true,
     disableImpact: '隐藏用量统计页并停用后台统计聚合查询',
-    configSchema: [
-      { key: 'defaultDays', label: '默认统计周期（天）', type: 'number', min: 1, max: 90, default: 7 },
-    ],
+    configSchema: [],
   },
   {
     id: 'core.access',
@@ -355,7 +347,6 @@ const embedded: CoreManifest[] = [
     disableImpact: '隐藏设置内存储面板并真正暂停后台自动缓存清理定时任务',
     configSchema: [
       { key: 'autoCleanEnabled', label: '启用后台定时缓存维护', type: 'boolean', default: true },
-      { key: 'assetMaxGb', label: '本地资产上限（GB）', type: 'number', min: 1, max: 100, default: 5 },
     ],
   },
   {
@@ -437,6 +428,15 @@ export const WORKSPACE_PROFILES: readonly WorkspaceProfile[] = [
   },
 ];
 
+// 历史版本曾暴露但无实际读取方的配置键：界面已隐藏，但允许旧已保存配置平滑兼容不报错。
+const LEGACY_IGNORED_CONFIG_KEYS: Readonly<Record<string, ReadonlySet<string>>> = {
+  'core.playground': new Set(['defaultTimeoutSec']),
+  'core.routes': new Set(['cooldownSeconds']),
+  'core.tasks': new Set(['autoArchiveDays']),
+  'core.analytics': new Set(['defaultDays']),
+  'core.storage': new Set(['assetMaxGb']),
+};
+
 function validValue(field: CorePluginConfigField, value: unknown): value is boolean | number {
   return field.type === 'boolean'
     ? typeof value === 'boolean'
@@ -455,9 +455,13 @@ export function resolveCorePluginConfig(def: CorePluginDefinition, saved: unknow
 
 export function validateCorePluginConfig(def: CorePluginDefinition, input: unknown): CoreConfig {
   if (!input || typeof input !== 'object' || Array.isArray(input)) throw Error('内置插件配置必须为对象');
+  const legacyKeys = LEGACY_IGNORED_CONFIG_KEYS[def.id];
   for (const [key, value] of Object.entries(input)) {
     const field = def.configSchema.find((f) => f.key === key);
-    if (!field) throw Error('未知配置项：' + key);
+    if (!field) {
+      if (legacyKeys?.has(key)) continue;
+      throw Error('未知配置项：' + key);
+    }
     if (!validValue(field, value))
       throw Error(
         field.label +
@@ -465,6 +469,56 @@ export function validateCorePluginConfig(def: CorePluginDefinition, input: unkno
       );
   }
   return resolveCorePluginConfig(def, input);
+}
+
+export type McpToolPolicy = {
+  enabled: boolean;
+  exposeImage: boolean;
+  exposeVideo: boolean;
+  exposeAudio: boolean;
+  categories: {
+    image: boolean;
+    video: boolean;
+    audio: boolean;
+  };
+  disabledTools: string[];
+};
+
+const MCP_CATEGORY_TOOL_MAP = {
+  image: ['generate_image'],
+  video: ['generate_video'],
+  audio: ['generate_music', 'text_to_speech', 'transcribe_audio'],
+} as const;
+
+export function resolveMcpPolicy(
+  savedCorePlugins?: Record<string, boolean> | null,
+  savedMcpConfig?: unknown,
+): McpToolPolicy {
+  const def = CORE_PLUGINS.find((p) => p.id === 'core.mcp')!;
+  const enabled =
+    savedCorePlugins && typeof savedCorePlugins === 'object' && typeof savedCorePlugins['core.mcp'] === 'boolean'
+      ? savedCorePlugins['core.mcp']
+      : def.defaultEnabled;
+  const cfg = resolveCorePluginConfig(def, savedMcpConfig);
+  const exposeImage = Boolean(cfg.exposeImage);
+  const exposeVideo = Boolean(cfg.exposeVideo);
+  const exposeAudio = Boolean(cfg.exposeAudio);
+  const disabledTools: string[] = [];
+  if (!exposeImage) disabledTools.push(...MCP_CATEGORY_TOOL_MAP.image);
+  if (!exposeVideo) disabledTools.push(...MCP_CATEGORY_TOOL_MAP.video);
+  if (!exposeAudio) disabledTools.push(...MCP_CATEGORY_TOOL_MAP.audio);
+  return {
+    enabled,
+    exposeImage,
+    exposeVideo,
+    exposeAudio,
+    categories: {
+      image: exposeImage,
+      video: exposeVideo,
+      audio: exposeAudio,
+    },
+    disabledTools,
+  };
 }
 
 export function resolveCorePluginStates(
