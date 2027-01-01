@@ -610,8 +610,11 @@ test('插件详情返回和面包屑均恢复官方、社区各自的搜索、�
       if (tab === '社区插件') assert.match(await sort.innerText(), /按名称/);
       assert.equal(await position(), before);
       await page.keyboard.press('Control+k');
-      await page.getByPlaceholder('搜索页面和产品').fill('other');
+      const palette = page.getByPlaceholder('搜索命令、页面或插件动作');
+      await palette.waitFor();
+      await palette.fill('other');
       await page.keyboard.press('Escape');
+      await palette.waitFor({ state: 'hidden' });
       assert.equal(await search.inputValue(), query);
       assert.equal(await position(), before);
     }

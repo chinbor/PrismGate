@@ -31,14 +31,84 @@ export const CORE_PLUGIN_CATEGORY_LABELS: Record<CorePluginCategory, string> = {
 
 export const ALWAYS_ON_PAGE_KEYS = new Set<string>(['plugins', 'settings']);
 
+export type CoreViewGroup = 'workspace' | 'manage';
+
+export type CoreViewDescriptor = {
+  pageKey: string;
+  index: number;
+  title: string;
+  glyph: number;
+  group: CoreViewGroup;
+  aliases?: readonly string[];
+};
+
+/**
+ * 核心视图声明表：语义化 pageKey 与宿主数字索引的唯一对照源。
+ * 工作台侧边栏、命令面板与启动页均按此表导航，避免散落硬编码页码。
+ */
+export const CORE_VIEW_REGISTRY: readonly CoreViewDescriptor[] = [
+  { pageKey: 'overview', index: 0, title: '概览', glyph: 16, group: 'workspace' },
+  { pageKey: 'plugins', index: 1, title: '插件', glyph: 0, group: 'workspace' },
+  { pageKey: 'route', index: 2, title: '路由策略', glyph: 21, group: 'workspace', aliases: ['routes'] },
+  { pageKey: 'tasks', index: 3, title: '任务与作品', glyph: 2, group: 'workspace' },
+  { pageKey: 'usage', index: 4, title: '用量统计', glyph: 14, group: 'manage', aliases: ['stats'] },
+  { pageKey: 'keys', index: 5, title: 'API 接入', glyph: 15, group: 'manage', aliases: ['access'] },
+  { pageKey: 'settings', index: 6, title: '设置', glyph: 3, group: 'manage' },
+  { pageKey: 'playground', index: 7, title: '演练场', glyph: 20, group: 'workspace' },
+  { pageKey: 'mcp', index: 8, title: 'MCP 服务', glyph: 22, group: 'manage' },
+];
+
+const PAGE_KEY_ALIASES: Record<string, string> = (() => {
+  const map: Record<string, string> = {};
+  for (const view of CORE_VIEW_REGISTRY) {
+    map[view.pageKey] = view.pageKey;
+    for (const alias of view.aliases || []) map[alias] = view.pageKey;
+  }
+  return map;
+})();
+
+export function canonicalizePageKey(pageKey: string): string {
+  const raw = String(pageKey || '').trim();
+  return PAGE_KEY_ALIASES[raw] || raw;
+}
+
+export function resolvePageKeyByIndex(index: number): string | undefined {
+  if (!Number.isInteger(index) || index < 0) return undefined;
+  return CORE_VIEW_REGISTRY.find((view) => view.index === index)?.pageKey;
+}
+
+export function resolveIndexByPageKey(pageKey: string): number {
+  const canonical = canonicalizePageKey(pageKey);
+  const found = CORE_VIEW_REGISTRY.find((view) => view.pageKey === canonical);
+  return found ? found.index : -1;
+}
+
+export function resolveCoreView(pageKey: string): CoreViewDescriptor | undefined {
+  const canonical = canonicalizePageKey(pageKey);
+  return CORE_VIEW_REGISTRY.find((view) => view.pageKey === canonical);
+}
+
+const SIDEBAR_GROUP_ORDER: Record<CoreViewGroup, readonly string[]> = {
+  workspace: ['overview', 'plugins', 'playground', 'route', 'tasks'],
+  manage: ['usage', 'keys', 'mcp', 'settings'],
+};
+
+export function listCoreViewsByGroup(group: CoreViewGroup): CoreViewDescriptor[] {
+  const order = SIDEBAR_GROUP_ORDER[group];
+  return order
+    .map((pageKey) => CORE_VIEW_REGISTRY.find((view) => view.pageKey === pageKey))
+    .filter((view): view is CoreViewDescriptor => Boolean(view));
+}
+
 /**
  * 页面 Key 到内置核心插件 ID 的映射。
- * 同时兼容 `stats`/`usage` 与 `access`/`keys` 两种命名约定。
+ * 同时兼容 `stats`/`usage`、`access`/`keys` 与 `routes`/`route` 命名约定。
  */
 export const PAGE_TO_CORE_PLUGIN: Record<string, string> = {
   overview: 'core.overview',
   playground: 'core.playground',
   route: 'core.routes',
+  routes: 'core.routes',
   tasks: 'core.tasks',
   stats: 'core.analytics',
   usage: 'core.analytics',
@@ -207,8 +277,9 @@ export function resolveWorkbenchState(corePlugins?: CorePluginItem[]): Workbench
   };
 
   const isPageEnabled = (pageKey: string): boolean => {
-    if (ALWAYS_ON_PAGE_KEYS.has(pageKey)) return true;
-    const mappedId = PAGE_TO_CORE_PLUGIN[pageKey];
+    const canonical = canonicalizePageKey(pageKey);
+    if (ALWAYS_ON_PAGE_KEYS.has(canonical)) return true;
+    const mappedId = PAGE_TO_CORE_PLUGIN[canonical] || PAGE_TO_CORE_PLUGIN[pageKey];
     if (!mappedId) return true;
     return isCoreEnabled(mappedId);
   };
