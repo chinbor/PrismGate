@@ -426,8 +426,15 @@ test('混合引号和带前缀的嵌套错误不得泄漏凭据', async t => {
   });
   for (const message of [
     'password="demo\' FAKE_PASSWORD"',
+    'password="demo\\" FAKE_PASSWORD"',
     'Upstream: {"Cookie":"sid=a\'b; second=FAKE_SECOND"}',
     'Upstream: ' + JSON.stringify({ body: nested }),
+    '[429] Upstream: ' + JSON.stringify(JSON.stringify(JSON.stringify({
+      oauth_token: 'FAKE_OAUTH', access_key: 'FAKE_ACCESS', Cookie: 'sid=FAKE_FIRST; second=FAKE_SECOND',
+    }))),
+    'meta={} Upstream: ' + JSON.stringify(JSON.stringify(JSON.stringify({
+      oauth_token: 'FAKE_OAUTH', access_key: 'FAKE_ACCESS', Cookie: 'sid=FAKE_FIRST; second=FAKE_SECOND',
+    }))),
   ]) {
     const { db, run } = jobsFixture(t, () => ({
       status: 200, state: 'failed', body: { error: { message } },
@@ -879,4 +886,26 @@ test('失败和取消各产生一次终态事件，重复查询只读', async t 
     await poll();
     assert.deepEqual(events.splice(0), [['task.started', id], ['task.failed', id]]);
   }
+});
+
+test('可恢复的未知任务只发布一次失败事件，成功后发布完成事件', async t => {
+  const { pluginHost, eventBus, gateway } = await isolatedService(t);
+  const events = [];
+  t.mock.method(eventBus, 'publish', (type, payload) => events.push([type, payload.taskId]));
+  let polls = 0;
+  const fixture = pluginHostFixture(args => {
+    if (!args.task) return processing;
+    polls++;
+    return polls < 3
+      ? { status: 200, state: 'unknown', remote: 'remote', body: { error: 'uncertain' } }
+      : { status: 200, state: 'succeeded', remote: 'remote', body: { videos: [] } };
+  });
+  t.mock.method(pluginHost, 'has', fixture.has);
+  t.mock.method(pluginHost, 'callPlugin', fixture.callPlugin);
+  const { body: { id } } = await gateway('execute', { ...submit, requestId: 'unknown-events' });
+  const poll = () => gateway('execute', { principal: 'desktop', kind: 'video', task: id });
+  await poll();
+  await poll();
+  await poll();
+  assert.deepEqual(events, [['task.started', id], ['task.failed', id], ['task.finished', id]]);
 });

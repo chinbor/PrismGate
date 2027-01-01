@@ -7,7 +7,7 @@ export function submissionEvidence(response) {
   let budget = 512;
   let blocked = false;
   const marker = /unknown|uncertain|accepted|submitted|pending|queued|running|processing|in[_ -]?progress|completed|succeeded|^(?:success|done|finished)$|已受理|结果未知/i;
-  const taskRef = /(?:^|[^A-Za-z0-9])(?:task|job|operation|remote)(?:[_-]?|\s*)id\b(?:["'\\]+)?\s*(?:[:=\uFF1A]\s*|\s+)(?:["'\\]+)?[A-Za-z0-9][\w./:-]*/i;
+  const taskRef = /(?:task|job|operation|remote)(?:[_-]?|\s*)id\b(?:["'\\]+)?\s*(?:[:=\uFF1A]\s*|\s+)(?:["'\\]+)?\S+/i;
   function extractJson(text, start) {
     const open = text[start];
     const close = open === '{' ? '}' : ']';
@@ -45,8 +45,8 @@ export function submissionEvidence(response) {
       try {
         const parsed = JSON.parse(chunk);
         if (parsed && typeof parsed === 'object' && visit(parsed, parent, depth + 1)) return true;
-      } catch { /* 片段不是完整 JSON。 */ }
-      i += chunk.length - 1;
+        i += chunk.length - 1;
+      } catch { /* 片段不是完整 JSON，继续向内扫描。 */ }
     }
     if (unescape < 3 && /\\["\\]/.test(value)) {
       const next = value.replace(/\\(["\\/bfnrt])/g, (_, ch) => ({ '"': '"', '\\': '\\', '/': '/', b: '\b', f: '\f', n: '\n', r: '\r', t: '\t' }[ch]));

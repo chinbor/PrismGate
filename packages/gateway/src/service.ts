@@ -589,8 +589,10 @@ const gateway = Object.assign(async (action: string, args: any = {}, chunk?: (da
 });
 
 function pluginHasOpenJobs(product: string) {
+  const file = path.join(home, 'tasks.db');
+  if (!fs.existsSync(file)) return false;
   try {
-    const tasks = new DatabaseSync(path.join(home, 'tasks.db'), { readOnly: true });
+    const tasks = new DatabaseSync(file, { readOnly: true });
     try {
       return Boolean(tasks.prepare(
         `SELECT 1 FROM jobs WHERE product=? AND (
@@ -601,10 +603,7 @@ function pluginHasOpenJobs(product: string) {
     } finally {
       tasks.close();
     }
-  } catch (error) {
-    const code = (error as NodeJS.ErrnoException)?.code;
-    if (code === 'ENOENT' || /unable to open|no such file/i.test(String((error as Error)?.message || error)))
-      return false;
+  } catch {
     return true;
   }
 }

@@ -58,7 +58,6 @@ function redactEmbedded(value: string, depth: number): string {
     } catch { /* 非完整 JSON 继续扫描内嵌片段。 */ }
   }
   let out = '';
-  let changed = false;
   for (let i = 0; i < value.length; ) {
     if (value[i] === '{' || value[i] === '[') {
       const chunk = extractJson(value, i);
@@ -68,23 +67,23 @@ function redactEmbedded(value: string, depth: number): string {
           if (parsed && typeof parsed === 'object') {
             out += JSON.stringify(redactDiagnostics(parsed, depth + 1));
             i += chunk.length;
-            changed = true;
             continue;
           }
-        } catch { /* 片段不是完整 JSON。 */ }
+        } catch { /* 片段不是完整 JSON，继续向内扫描。 */ }
       }
     }
     out += value[i++];
   }
-  if (changed) return redactText(out);
-  if (/\\["\\]/.test(value)) {
-    const next = unescapeJsonish(value);
-    if (next !== value) {
-      const redacted = redactEmbedded(next, depth + 1);
-      if (redacted !== next) return redacted;
-    }
+  // 先按原文清洗，避免先反转义把带转义引号的值截断。
+  let redacted = redactText(out);
+  if (/\\["\\]/.test(redacted)) {
+    const next = unescapeJsonish(redacted);
+    if (next !== redacted) redacted = redactEmbedded(next, depth + 1);
+  } else if (redacted !== value && /[{}\[\]\\]/.test(redacted)) {
+    const again = redactEmbedded(redacted, depth + 1);
+    if (again !== redacted) redacted = again;
   }
-  return redactText(value);
+  return redacted;
 }
 
 export function redactDiagnostics(value: unknown, depth = 0): any {

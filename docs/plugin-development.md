@@ -180,7 +180,7 @@ export function onEvent(ctx, event) {
 2. 首次请求确认受理后返回 `{ status: 202, remote: 'mist-job-7', body: { status: 'processing' } }`。`remote` 用可恢复的非空字符串，不能是 `.` 或 `..`。处理中必须有有效远端编号。宿主保存检查点并向客户端返回本地编号。
 3. 仍在处理就继续返回处理中状态。完成时返回 `status: 200`，用 `state` 明确标注 `succeeded`、`failed` 或 `cancelled`，把结果放进 `body`。无法确认是否受理时用 `unknown`，保留核对线索，禁止自动重提。
 4. 只有明确拒单且重放安全时才请求切号。可从工厂参数解构 `failoverError`，调用 `failoverError({ status: 429, cooldownScope: 'model', retryAfterMs: 60000 })`。它返回 `retryable: true`，也支持明确权限拒绝的 `403`。`model` 冷却当前账号的该模型，`account` 冷却整号。禁止重试时显式返回 `retryable: false`，不要靠省略字段阻止重试，宿主也会识别部分明确限流响应。
-5. **受理证据优先于 429 和 `retryable: true`**。任务号、`remote`、`X-Task-Id`、`Location`、错误消息里的 `Task ID`（含空格、全角冒号或转义 JSON）、内嵌或带前缀的 JSON 任务号、受理或处理中标记、已有输出、结果未知等都会阻止重提，嵌套响应同样检查。超时、断线、5xx、验证挑战或已绑定报价时也不要自行换号。客户端应保留原幂等键和请求体，先核对任务状态。
+5. **受理证据优先于 429 和 `retryable: true`**。任务号、`remote`、`X-Task-Id`、`Location`、错误消息里的 `Task ID`（含空格、全角冒号、路径、下划线开头或转义 JSON）、内嵌或带前缀的 JSON 任务号、受理或处理中标记、已有输出、结果未知等都会阻止重提，嵌套响应同样检查。超时、断线、5xx、验证挑战或已绑定报价时也不要自行换号。客户端应保留原幂等键和请求体，先核对任务状态。
 6. 已安装代码插件升级时，旧进程停止接新请求，等待在途调用完成，默认排空上限 90 秒。开发热重载切换实例后，旧调用按各自超时收尾。排空不代表远端作业已结束。新版本要能识别旧 `remote`，排空超时先核对上游。
 
 ## 调试与测试

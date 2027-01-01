@@ -1885,7 +1885,7 @@ function App() {
             </div>
           )}
         </span>
-        {!!x.pollable && ['queued', 'processing', 'running'].includes(x.status) && (
+        {!!x.pollable && ['queued', 'processing', 'running', 'unknown'].includes(x.status) && (
           <Button
             size="sm"
             disabled={loading}
@@ -1899,7 +1899,7 @@ function App() {
         )}
         {x.archived && <Tag>历史只读</Tag>}
         <Badge value={tr(x.status)} good={x.status === 'succeeded'} />
-        {!x.uncertain && !x.archived && ['running', 'queued', 'processing'].includes(x.status) && (
+        {!x.archived && ['running', 'queued', 'processing', 'unknown'].includes(x.status) && (
           <Button
             size="sm"
             variant="danger"
