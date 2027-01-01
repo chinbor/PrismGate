@@ -1,3 +1,7 @@
+import type { ContributionSummary, ResolvedContributions } from '../../plugin-sdk/index.js';
+// @ts-expect-error SDK 校验模块没有独立的 .d.mts 声明
+import { pluginSettings } from '../../plugin-sdk/validation.mjs';
+
 export type PluginLayer = 'dev' | 'override' | 'installed' | 'builtin';
 
 export type PluginRecord = {
@@ -34,6 +38,49 @@ export type ResolvedCatalogView = {
 };
 
 export const OFFICIAL_PLUGIN_PREFIX = '@prismgate/plugin-';
+
+/** 投影只返回公开声明，绝不把运行时配置或账号记录带入贡献目录。 */
+export function resolveContributions(manifest: Record<string, any>): ResolvedContributions {
+  const { contributes = {}, panel, theme, middleware } = manifest;
+  const views = [...(contributes.views ?? [])];
+  if (panel && !views.some(view => view.id === manifest.id)) {
+    views.push({
+      id: manifest.id, title: panel.label, placement: panel.group ?? 'extensions', order: panel.order ?? 100,
+      ...(panel.icon && { icon: panel.icon }),
+    });
+  }
+  return {
+    views,
+    commands: contributes.commands ?? [],
+    settings: pluginSettings(manifest),
+    events: contributes.events ?? [],
+    mediaResolvers: [...new Set<string>([...(manifest.mediaHosts ?? []), ...(contributes.mediaResolvers ?? [])])],
+    themes: theme ? [theme] : [],
+    middleware: middleware ? [middleware] : [],
+  };
+}
+
+type CatalogEntry = Pick<ResolvedPluginEntry, 'id' | 'manifest' | 'enabled'>;
+
+export function resolveDependencies(entries: readonly CatalogEntry[]) {
+  const active = entries.filter(entry => entry.enabled !== false);
+  const provided = new Set(active.flatMap(({ id, manifest }) => [id, ...(manifest.provides ?? [])]));
+  const missingDependencies: string[] = [];
+  for (const { id, manifest } of active) {
+    for (const name of manifest.requires ?? []) {
+      if (!provided.has(name)) missingDependencies.push(`插件「${id}」缺少依赖「${name}」，请安装或启用对应插件`);
+    }
+  }
+  return { missingDependencies };
+}
+
+export function contributionSummary(entries: readonly CatalogEntry[]): ContributionSummary {
+  return {
+    contributions: entries.filter(entry => entry.enabled !== false)
+      .map(({ id, manifest }) => ({ pluginId: id, ...resolveContributions(manifest) })),
+    ...resolveDependencies(entries),
+  };
+}
 const PLUGIN_ID_RE = /^[a-z][a-z0-9-]{1,62}$/;
 
 /**
