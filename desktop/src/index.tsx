@@ -109,9 +109,6 @@ function mapOverviewQuotaEntry(item: any, accs: any[]) {
       info.tier ||
         typeof info.credits === 'number' ||
         typeof info.tokens === 'number' ||
-        typeof info.computeUnits === 'number' ||
-        typeof info.runtimeCount === 'number' ||
-        (Array.isArray(info.eligibleGpus) && info.eligibleGpus.length > 0) ||
         (Array.isArray(info.quotas) && info.quotas.length > 0) ||
         metrics.length > 0,
     );
@@ -128,10 +125,6 @@ function mapOverviewQuotaEntry(item: any, accs: any[]) {
       creditsUnit: display.unit,
       creditsCurrency: display.currency,
       tokens: typeof info.tokens === 'number' ? info.tokens : null,
-      computeUnits: typeof info.computeUnits === 'number' ? info.computeUnits : null,
-      unitsPerHour: typeof info.unitsPerHour === 'number' ? info.unitsPerHour : null,
-      runtimeCount: typeof info.runtimeCount === 'number' ? info.runtimeCount : null,
-      eligibleGpus: Array.isArray(info.eligibleGpus) ? info.eligibleGpus : undefined,
       quotas: Array.isArray(info.quotas) ? info.quotas : undefined,
       metrics,
       note: typeof info.note === 'string' ? info.note : undefined,
@@ -154,10 +147,6 @@ function mapOverviewQuotaEntry(item: any, accs: any[]) {
     quotaState: first.quotaState,
     credits: first.credits,
     tokens: first.tokens,
-    computeUnits: first.computeUnits,
-    unitsPerHour: first.unitsPerHour,
-    runtimeCount: first.runtimeCount,
-    eligibleGpus: first.eligibleGpus,
     quotas: first.quotas,
     note: first.note,
     accounts: mapped,
@@ -1867,7 +1856,6 @@ function App() {
             title: typeof modelItem?.title === 'string' ? modelItem.title : undefined,
             category: typeof modelItem?.category === 'string' ? modelItem.category : undefined,
             input: typeof modelItem?.input === 'string' ? modelItem.input : undefined,
-            computeTier: typeof modelItem?.computeTier === 'string' ? modelItem.computeTier : undefined,
             samplePrompt: typeof modelItem?.samplePrompt === 'string' ? modelItem.samplePrompt : undefined,
             testMediaHint: typeof modelItem?.testMediaHint === 'string' ? modelItem.testMediaHint : undefined,
           };

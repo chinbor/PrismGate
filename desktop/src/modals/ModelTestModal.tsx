@@ -7,7 +7,6 @@ export type ModelTestInfo = {
   title?: string;
   category?: string;
   input?: string;
-  computeTier?: string;
   samplePrompt?: string;
   testMediaHint?: string;
 };
@@ -245,11 +244,10 @@ export function ModelTestModal({
           {target.id}/{info.model}
         </code>
       </div>
-      {(categoryLabel || info?.input || info?.computeTier) && (
+      {(categoryLabel || info?.input) && (
         <div className="flex flex-wrap items-center gap-1.5 mt-2 mb-2.5">
           {categoryLabel && <Tag accent>{categoryLabel}</Tag>}
           {info?.input && <Tag>输入：{info.input}</Tag>}
-          {info?.computeTier && <Tag>算力：{info.computeTier}</Tag>}
         </div>
       )}
       <div className="flex items-center justify-between gap-2 mt-2 mb-1">

@@ -182,12 +182,10 @@ test('协议契约快照锁：SDK index.d.ts 核心契约接口顶层字段冻�
     ],
     AccountInfo: [
       'checkedAt',
-      'computeUnits',
       'credits',
       'creditsCurrency',
       'creditsLabel',
       'creditsUnit',
-      'eligibleGpus',
       'expiresAt',
       'identityMissingHint',
       'metrics',
@@ -196,12 +194,10 @@ test('协议契约快照锁：SDK index.d.ts 核心契约接口顶层字段冻�
       'quotaState',
       'quotas',
       'refreshAt',
-      'runtimeCount',
       'source',
       'tier',
       'tiers',
       'tokens',
-      'unitsPerHour',
     ],
     AccountRecord: [
       'accountInfo',
@@ -248,14 +244,9 @@ test('业务领域词棘轮门禁：核心契约接口禁止新增垂直领域�
   const dts = readFileSync(join(root, 'packages/plugin-sdk/index.d.ts'), 'utf8');
   const domainPattern =
     /(?:gpu|vram|cuda|instance|container|workflow|comfy|notebook|ssh|docker|sandbox|imageUuid|applicationUuid|compute|runtime|unitsPerHour)/i;
-  // 只减不增的历史兼容字段白名单；严禁往此集合追加新字段！
+  // 历史算力/GPU 字段已清零，仅保留通用声明式 HTTP 的 PluginManifest.runtime。
   const LEGACY_DOMAIN_FIELDS = new Set([
     'PluginManifest.runtime', // 声明式 HTTP 运行时通用配置
-    'AccountInfo.computeUnits',
-    'AccountInfo.unitsPerHour',
-    'AccountInfo.runtimeCount',
-    'AccountInfo.eligibleGpus',
-    'ModelInfo.computeTier',
   ]);
   const violations = [];
   for (const iface of ['PluginManifest', 'AccountInfo', 'AccountRecord', 'ModelInfo']) {

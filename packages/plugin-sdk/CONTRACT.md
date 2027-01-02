@@ -34,7 +34,7 @@
 ## 3. 完整 RPC 与导出接口
 
 ### 3.1 代码提供方（`provider`）
-默认导出工厂函数 `({ provider, webProvider, buildCookieHeader, cookieMap, buildSapisidAuth, failoverError }) => PrismGatePlugin`：
+默认导出工厂函数 `({ provider, webProvider, buildCookieHeader, cookieMap, failoverError }) => PrismGatePlugin`（如需 Google 网页身份或 SAPISID 签名，显式导入可选适配器 `@prismgate/plugin-sdk/google-web`）：
 
 | 方法 | 必填 | 说明 |
 | --- | --- | --- |

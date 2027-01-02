@@ -102,8 +102,6 @@ export function AccountBenefits({
     ...declaredMetrics.map(
       (metric) => `${metric.label} ${metric.value}${metric.unit ? ` ${metric.unit}` : ''}`,
     ),
-    info.computeUnits != null && '剩余 ' + amount(info.computeUnits) + ' 计算单元',
-    info.unitsPerHour != null && '消耗 ' + amount(info.unitsPerHour) + ' 单元/小时',
     info.credits != null &&
       '剩余 ' + formatCreditsAmount(info.credits, creditsDisplay, (n) => (n == null ? null : amount(n))) + ' ' + creditsDisplay.label,
     info.tokens != null && '剩余 ' + amount(info.tokens) + ' tokens',
@@ -116,18 +114,11 @@ export function AccountBenefits({
     ),
     info.modelCount && '可见模型 ' + info.modelCount + ' 个',
   ].filter(Boolean);
-  const resources = [
-    info.runtimeCount != null && '已分配 ' + info.runtimeCount + ' 台',
-    info.eligibleGpus?.length && '可申请规格 ' + info.eligibleGpus.join(' / '),
-  ].filter(Boolean);
   return (
     <div className="mt-1.5 space-y-0.5 text-[11.5px] leading-4">
-      {(facts.length > 0 || !resources.length) && (
-        <div className="text-soft">
-          {facts.join(' · ') || '暂未查询到可核实的权益'}
-        </div>
-      )}
-      {resources.length > 0 && <div className="text-soft">{resources.join(' · ')}</div>}
+      <div className="text-soft">
+        {facts.join(' · ') || '暂未查询到可核实的权益'}
+      </div>
       <div className="text-[11px] text-muted font-mono">
         {info.source && info.source + ' · '}更新于 {new Date(info.checkedAt).toLocaleString()}
       </div>

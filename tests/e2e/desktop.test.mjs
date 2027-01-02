@@ -18,7 +18,8 @@ const providers = {
   studio: {
     name: 'Demo Studio', driver: 'web+api-key',
     spec: `
-      cookieDomains: ['example.invalid'], requiredCookies: ['sid'], googleIdentity: true,
+      cookieDomains: ['example.invalid'], requiredCookies: ['sid'],
+      pageIdentity: (_origin, _mask, reveal) => (reveal ? 'dexmo@example.invalid' : 'de•••mo@example.invalid'),
       readAccountInfo: () => ({ tier: 'Demo Plus', modelCount: 1 }),
       discoverModels: () => [{ id: 'chat', category: 'text' }],
     `,
@@ -76,7 +77,7 @@ test('协议插件登录后自动关窗、刷新账号，已登录打开网页�
     const wc = BrowserWindow.getAllWindows().find(w => w.webContents.getURL().startsWith('https://accounts.')).webContents;
     wc.getURL = () => 'https://example.invalid/chat';
     const execute = wc.executeJavaScript.bind(wc);
-    wc.executeJavaScript = (code, ...args) => code.includes('currentGoogleIdentity')
+    wc.executeJavaScript = (code, ...args) => code.includes('dexmo@example.invalid')
       ? Promise.resolve(code.endsWith(',true)') ? 'dexmo@example.invalid' : 'de•••mo@example.invalid') : execute(code, ...args);
     wc.emit('did-finish-load');
     wc.emit('did-finish-load');
@@ -813,7 +814,7 @@ test('概览待同步账号可就地同步并刷新额度状态', async t => {
       if (product === 'ready-demo') {
         return [{
           id: 'ready-1', label: '已同步号', mode: 'web', profileId: 'prof-ready', enabled: true, status: 'ok',
-          accountInfo: { computeUnits: 9 },
+          accountInfo: { metrics: [{ key: 'quota', label: '余额', value: 9, unit: '点' }] },
         }];
       }
       return [];

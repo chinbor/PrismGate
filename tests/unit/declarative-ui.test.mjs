@@ -34,8 +34,7 @@ const render = (name, props) => renderToStaticMarkup(createElement(mod.exports[n
 
 test('概览按总量加权计算百分比，合计同名指标且不重复计算首号', () => {
   const row = (value, remaining, total = 100) => ({
-    computeUnits: value,
-    metrics: [{ key: 'computeUnits', label: '计算单元', value, unit: 'CU' }],
+    metrics: [{ key: 'units', label: '计算单元', value, unit: 'CU' }],
     quotas: [{ label: '周配额', remaining, total, unit: '%' }, { label: '次数', remaining: 60, total: 100, unit: '次' }],
   });
   const overview = accounts => render('OverviewPage', { jobs: [], expandedQuotas: {}, endpointUrl: 'local',
