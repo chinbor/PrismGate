@@ -5,7 +5,6 @@ import test from 'node:test';
 
 const root = resolve(import.meta.dirname, '../..');
 const roots = ['desktop/src', 'packages/gateway/src', 'packages/plugin-sdk', 'packages/ui/src', 'scripts'];
-const googleAdapter = 'packages/plugin-sdk/google-web.mjs';
 const pluginIds = [
   'autodl', 'colab', 'muse', 'grok', 'flow', 'flowmusic', 'gemini', 'aistudio', 'vids', 'quota-radar', 'webhook-alerts',
   'grok-build', 'tokyo-night-studio',
@@ -36,10 +35,9 @@ function violations(file, source) {
     ['插件 ID 字面量', pluginLiteral],
     ['插件 ID 映射', pluginKey],
     ['Google family 特判', googleFamily],
+    ['厂商域名', vendorDomain],
+    ['Google 页面选择器', googleSelector],
   ];
-  if (file !== googleAdapter) {
-    rules.push(['厂商域名', vendorDomain], ['Google 页面选择器', googleSelector]);
-  }
   if (
     file === 'packages/plugin-sdk/web-provider.mjs' ||
     file === 'packages/plugin-sdk/instantiate.mjs' ||
@@ -79,7 +77,7 @@ test('桌面、网关与 SDK 的全部源码不得硬编码插件特判、厂商
   assert.deepEqual(findings, [], `零耦合门禁未通过：\n${findings.join('\n')}`);
 });
 
-test('门禁覆盖反向比较、集合、映射及转义域名，适配器只豁免域名和选择器', () => {
+test('门禁覆盖反向比较、集合、映射及转义域名，全仓无厂商豁免', () => {
   const core = 'packages/plugin-sdk/web-provider.mjs';
   for (const id of pluginIds) assert.ok(violations(core, `if (id === '${id}') {}`).length);
   for (const source of [
@@ -87,7 +85,6 @@ test('门禁覆盖反向比较、集合、映射及转义域名，适配器只�
     "p?.family === 'Google'", "'Google' == p.family", '/labs\\.google/i', 'https://flow-content.google/',
     '*.googleusercontent.com', 'accounts.google.com', 'window.WIZ_global_data',
   ]) assert.ok(violations(core, source).length, source);
-  assert.deepEqual(violations(googleAdapter, 'accounts.google.com window.WIZ_global_data'), []);
-  assert.ok(violations(googleAdapter, "id === 'flow'").length);
+  assert.equal(existsSync(join(root, 'packages/plugin-sdk/google-web.mjs')), false, 'SDK 不得保留 google-web.mjs 厂商代码');
   assert.deepEqual(violations(core, "'OAuth Device Flow' + workflow.id"), []);
 });

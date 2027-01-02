@@ -1,11 +1,30 @@
 // 仅加载宿主核验过的入口。Worker 不是第三方代码沙箱。
 import { parentPort as port, workerData, MessageChannel, receiveMessageOnPort } from 'node:worker_threads';
+import { registerHooks } from 'node:module';
 import { pathToFileURL } from 'node:url';
 import fs from 'node:fs';
 import path from 'node:path';
 
 const { entryPath, manifest, dir, home } = workerData;
 import { contextCapabilities, instantiate } from '../packages/plugin-sdk/instantiate.mjs';
+
+// 为无 node_modules 的运行态插件提供宿主内置 @prismgate/plugin-sdk 虚拟模块解析（类似 import 'vscode'）。
+const SDK_VIRTUAL_MAP = new Map([
+  ['@prismgate/plugin-sdk', new URL('../packages/plugin-sdk/index.mjs', import.meta.url).href],
+  ['@prismgate/plugin-sdk/instantiate', new URL('../packages/plugin-sdk/instantiate.mjs', import.meta.url).href],
+  ['@prismgate/plugin-sdk/entitlement', new URL('../packages/plugin-sdk/entitlement.mjs', import.meta.url).href],
+  ['@prismgate/plugin-sdk/validation', new URL('../packages/plugin-sdk/validation.mjs', import.meta.url).href],
+  ['@prismgate/plugin-sdk/testing', new URL('../packages/plugin-sdk/testing.mjs', import.meta.url).href],
+]);
+if (typeof registerHooks === 'function') {
+  registerHooks({
+    resolve(specifier, context, nextResolve) {
+      const mapped = SDK_VIRTUAL_MAP.get(specifier);
+      if (mapped) return { url: mapped, shortCircuit: true };
+      return nextResolve(specifier, context);
+    },
+  });
+}
 
 const nativeFetch = globalThis.fetch;
 
