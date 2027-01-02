@@ -319,9 +319,21 @@ export function PluginAccountsTab({
                         {target.accountPrompt.extraFields.map((field: any) => {
                           const value = typeof x.meta?.[field.key] === 'string' ? x.meta[field.key].trim() : '';
                           if (!field?.key || !field?.label || !value) return null;
+                          const matchedOption =
+                            field.type === 'select' && Array.isArray(field.options)
+                              ? field.options.find((opt: any) => opt?.value === value)
+                              : null;
+                          const displayValue =
+                            field.type === 'password'
+                              ? '已配置'
+                              : field.type === 'boolean'
+                                ? value === 'true'
+                                  ? '是'
+                                  : '否'
+                                : matchedOption?.label || (value.length > 48 ? value.slice(0, 48) + '…' : value);
                           return (
                             <Tag key={field.key} className="h-5 px-1.5 text-[10.5px] leading-none">
-                              {field.label}: {value}
+                              {field.label}: {displayValue}
                             </Tag>
                           );
                         })}

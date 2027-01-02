@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Button, Field } from '../components.js';
+import { Button, Checkbox, Field, Select, Textarea } from '../components.js';
 
 export type AccountModalsProps = {
   modal: string;
@@ -32,6 +32,30 @@ function extraFieldList(target: any) {
   return Array.isArray(target?.accountPrompt?.extraFields) ? target.accountPrompt.extraFields : [];
 }
 
+function initialExtraValues(extraFields: any[], info: any) {
+  const initial: Record<string, string> = {};
+  for (const field of extraFields) {
+    const saved = typeof info?.meta?.[field.key] === 'string' ? info.meta[field.key] : '';
+    if (saved) {
+      initial[field.key] = saved;
+    } else if (typeof field.default === 'string' && field.default) {
+      initial[field.key] = field.default;
+    } else if (
+      field.type === 'select' &&
+      field.optional !== true &&
+      Array.isArray(field.options) &&
+      field.options[0]?.value
+    ) {
+      initial[field.key] = String(field.options[0].value);
+    } else if (field.type === 'boolean') {
+      initial[field.key] = field.default === 'true' ? 'true' : 'false';
+    } else {
+      initial[field.key] = '';
+    }
+  }
+  return initial;
+}
+
 export function AccountModals({
   modal,
   spec,
@@ -51,13 +75,9 @@ export function AccountModals({
 }: AccountModalsProps) {
   const prompt = target?.accountPrompt;
   const extraFields = extraFieldList(target);
-  const [extraValues, setExtraValues] = useState<Record<string, string>>(() => {
-    const initial: Record<string, string> = {};
-    for (const field of extraFields) {
-      initial[field.key] = String(info?.meta?.[field.key] || '');
-    }
-    return initial;
-  });
+  const [extraValues, setExtraValues] = useState<Record<string, string>>(() =>
+    initialExtraValues(extraFields, info),
+  );
 
   if (modal === '创建子密钥') {
     return (
@@ -143,7 +163,10 @@ export function AccountModals({
     const hideBaseUrl = prompt?.hideBaseUrl === true;
     const resolvedBaseUrl = (endpoint || target?.defaultUrl || state(target)?.defaultUrl || '').trim();
     const missingRequiredExtra = extraFields.some(
-      (field: any) => field?.optional !== true && !String(extraValues[field.key] || '').trim(),
+      (field: any) =>
+        field?.optional !== true &&
+        field?.type !== 'boolean' &&
+        !String(extraValues[field.key] || '').trim(),
     );
     return (
       <>
@@ -168,19 +191,79 @@ export function AccountModals({
           onChange={(e) => setSecretInput(e.target.value)}
           placeholder={prompt?.secretField?.placeholder || 'sk-...'}
         />
-        {extraFields.map((field: any) => (
-          <div key={field.key}>
-            <Field
-              label={field.label}
-              value={extraValues[field.key] || ''}
-              onChange={(e) => setExtraValues((prev) => ({ ...prev, [field.key]: e.target.value }))}
-              placeholder={field.placeholder || ''}
-            />
-            {field.description && (
-              <small className="mb-3 -mt-2 block text-[11px] text-muted">{field.description}</small>
-            )}
-          </div>
-        ))}
+        {extraFields.map((field: any) => {
+          const currentValue = extraValues[field.key] || '';
+          if (field.type === 'select' && Array.isArray(field.options)) {
+            const selectOptions = field.optional
+              ? [{ value: '', label: field.placeholder || '不指定' }, ...field.options]
+              : field.options;
+            const selectedOption = field.options.find((opt: any) => opt?.value === currentValue);
+            const helperText = selectedOption?.description || field.description;
+            return (
+              <div key={field.key}>
+                <Select
+                  label={field.label}
+                  value={currentValue}
+                  options={selectOptions}
+                  placeholder={field.placeholder || '请选择'}
+                  onChange={(e) => setExtraValues((prev) => ({ ...prev, [field.key]: e.target.value }))}
+                />
+                {helperText && (
+                  <small className="mb-3 -mt-2 block text-[11px] text-muted">{helperText}</small>
+                )}
+              </div>
+            );
+          }
+          if (field.type === 'boolean') {
+            return (
+              <div key={field.key} className="mb-3">
+                <Checkbox
+                  label={field.label}
+                  checked={currentValue === 'true'}
+                  onChange={(e) =>
+                    setExtraValues((prev) => ({ ...prev, [field.key]: e.target.checked ? 'true' : 'false' }))
+                  }
+                />
+                {field.description && (
+                  <small className="mt-1 block text-[11px] text-muted">{field.description}</small>
+                )}
+              </div>
+            );
+          }
+          if (field.type === 'textarea') {
+            return (
+              <div key={field.key}>
+                <Textarea
+                  label={field.label}
+                  rows={3}
+                  value={currentValue}
+                  onChange={(e) => setExtraValues((prev) => ({ ...prev, [field.key]: e.target.value }))}
+                  placeholder={field.placeholder || ''}
+                />
+                {field.description && (
+                  <small className="mb-3 -mt-2 block text-[11px] text-muted">{field.description}</small>
+                )}
+              </div>
+            );
+          }
+          return (
+            <div key={field.key}>
+              <Field
+                label={field.label}
+                type={field.type === 'password' ? 'password' : field.type === 'number' ? 'number' : 'text'}
+                min={field.type === 'number' ? field.min : undefined}
+                max={field.type === 'number' ? field.max : undefined}
+                step={field.type === 'number' ? field.step : undefined}
+                value={currentValue}
+                onChange={(e) => setExtraValues((prev) => ({ ...prev, [field.key]: e.target.value }))}
+                placeholder={field.placeholder || ''}
+              />
+              {field.description && (
+                <small className="mb-3 -mt-2 block text-[11px] text-muted">{field.description}</small>
+              )}
+            </div>
+          );
+        })}
         <div className="dialog-footer">
           <Button variant="ghost" onClick={close}>
             取消

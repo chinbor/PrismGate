@@ -485,6 +485,18 @@ jobs:
     );
   }
   copySdkCheckFiles(dir);
+  const pluginAgentsMd = `# ${name} 插件开发规范（AI Agent 红线）
+
+本目录是独立的 PrismGate 外部插件仓库（\`id: ${id}\`，\`protocolVersion: 1\`）。所有 AI Agent（Codex、Claude Code、Gemini、Cursor、Copilot 等）在本仓库开发时必须遵守：
+
+1. **严格黑盒与零宿主耦合**：只消费公开的 \`protocolVersion: 1\` 清单规范与宿主注入上下文（\`ctx.store\`、\`ctx.config\`、\`ctx.accounts\`、\`ctx.webFetch\` 等），禁止假设或修改本机相邻的 \`PrismGate\` 宿主源码。
+2. **在现有通用原语内完成交互**：登录凭据与附加属性用 \`accountPrompt.extraFields\`（\`string / password / number / boolean / select / textarea\`），全局配置用 \`configSchema\`，账号权益用通用 \`metrics[]\` / \`quotas[]\` / \`note\`，复杂运维或动态流程用插件动态面板（\`panelQuery / panelAction\`）。
+3. **凭据与安全隔离**：严禁把真实密钥、Token、Cookie、邮箱写入代码、测试、日志或持久化任务记录；发布前必须通过 \`node check.mjs --strict --security\` 与离线单测 \`npm test\`。
+`;
+  const pluginPointerMd = `@AGENTS.md\n\n请先完整阅读并严格遵循本仓库根目录的 \`AGENTS.md\`（外部黑盒插件禁止修改或耦合 PrismGate 宿主源码）。\n`;
+  writeFileSync(join(dir, 'AGENTS.md'), pluginAgentsMd, { flag: 'wx', encoding: 'utf8' });
+  writeFileSync(join(dir, 'CLAUDE.md'), pluginPointerMd, { flag: 'wx', encoding: 'utf8' });
+  writeFileSync(join(dir, 'GEMINI.md'), pluginPointerMd, { flag: 'wx', encoding: 'utf8' });
   console.log('已创建 ' + dir + '（模板：' + template + '），进入目录后运行 npm test 或在 PrismGate 中导入本地文件夹调试');
 } else if (command === 'check') {
   const targetDir = resolve(args[0] || process.cwd());
