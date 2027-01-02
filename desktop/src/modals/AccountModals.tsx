@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Button, Field, Select } from '../components.js';
+import { Button, Checkbox, Field, Select, Textarea } from '../components.js';
 
 export type AccountModalsProps = {
   modal: string;
@@ -47,6 +47,8 @@ function initialExtraValues(extraFields: any[], info: any) {
       field.options[0]?.value
     ) {
       initial[field.key] = String(field.options[0].value);
+    } else if (field.type === 'boolean') {
+      initial[field.key] = field.default === 'true' ? 'true' : 'false';
     } else {
       initial[field.key] = '';
     }
@@ -161,7 +163,10 @@ export function AccountModals({
     const hideBaseUrl = prompt?.hideBaseUrl === true;
     const resolvedBaseUrl = (endpoint || target?.defaultUrl || state(target)?.defaultUrl || '').trim();
     const missingRequiredExtra = extraFields.some(
-      (field: any) => field?.optional !== true && !String(extraValues[field.key] || '').trim(),
+      (field: any) =>
+        field?.optional !== true &&
+        field?.type !== 'boolean' &&
+        !String(extraValues[field.key] || '').trim(),
     );
     return (
       <>
@@ -209,10 +214,46 @@ export function AccountModals({
               </div>
             );
           }
+          if (field.type === 'boolean') {
+            return (
+              <div key={field.key} className="mb-3">
+                <Checkbox
+                  label={field.label}
+                  checked={currentValue === 'true'}
+                  onChange={(e) =>
+                    setExtraValues((prev) => ({ ...prev, [field.key]: e.target.checked ? 'true' : 'false' }))
+                  }
+                />
+                {field.description && (
+                  <small className="mt-1 block text-[11px] text-muted">{field.description}</small>
+                )}
+              </div>
+            );
+          }
+          if (field.type === 'textarea') {
+            return (
+              <div key={field.key}>
+                <Textarea
+                  label={field.label}
+                  rows={3}
+                  value={currentValue}
+                  onChange={(e) => setExtraValues((prev) => ({ ...prev, [field.key]: e.target.value }))}
+                  placeholder={field.placeholder || ''}
+                />
+                {field.description && (
+                  <small className="mb-3 -mt-2 block text-[11px] text-muted">{field.description}</small>
+                )}
+              </div>
+            );
+          }
           return (
             <div key={field.key}>
               <Field
                 label={field.label}
+                type={field.type === 'password' ? 'password' : field.type === 'number' ? 'number' : 'text'}
+                min={field.type === 'number' ? field.min : undefined}
+                max={field.type === 'number' ? field.max : undefined}
+                step={field.type === 'number' ? field.step : undefined}
                 value={currentValue}
                 onChange={(e) => setExtraValues((prev) => ({ ...prev, [field.key]: e.target.value }))}
                 placeholder={field.placeholder || ''}

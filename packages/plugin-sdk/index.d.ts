@@ -243,9 +243,12 @@ export interface PluginManifest {
     extraFields?: Array<{
       key: string;
       label: string;
-      type?: 'string' | 'select';
+      type?: 'string' | 'password' | 'number' | 'boolean' | 'select' | 'textarea';
       default?: string;
       options?: Array<{ value: string; label: string; description?: string }>;
+      min?: number;
+      max?: number;
+      step?: number;
       placeholder?: string;
       description?: string;
       optional?: boolean;
@@ -296,11 +299,15 @@ export interface AccountInfo {
   metrics?: { key: string; label: string; value: string | number; unit?: string; pct?: number }[];
   identityMissingHint?: string;
   tiers?: PluginTier[];
+  /** @deprecated 历史兼容字段，只减不增；新插件请统一使用 metrics[] 声明通用指标。 */
   computeUnits?: number;
+  /** @deprecated 历史兼容字段，只减不增；新插件请统一使用 metrics[] 声明通用指标。 */
   unitsPerHour?: number;
   tokens?: number;
   quotas?: AccountQuotaItem[];
+  /** @deprecated 历史兼容字段，只减不增；新插件请统一使用 metrics[] 声明通用指标。 */
   runtimeCount?: number;
+  /** @deprecated 历史兼容字段，只减不增；新插件请统一使用 metrics[] 或 note 展示。 */
   eligibleGpus?: string[];
   modelCount: number | null;
   note: string;

@@ -12,3 +12,4 @@
 - [ ] 已运行 `npm run inventory:check` 并确认清单同步
 - [ ] 已确认未提交真实 API Key、Cookie、邮箱、数据库或本机运行数据
 - [ ] 已确认未在宿主或 SDK 中按产品插件名硬编码分支
+- [ ] 若改动插件协议契约（`prism-plugin.json` / `index.d.ts` / `validation.mjs`），已确认满足 3 次法则、使用陌生虚构插件验证并同步更新 `tests/unit/protocol-contract-lock.test.mjs` 与公开文档

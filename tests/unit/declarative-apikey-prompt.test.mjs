@@ -72,6 +72,29 @@ const accountPrompt = {
       optional: true,
     },
     { key: 'region', label: '区域', placeholder: '例如 east' },
+    {
+      key: 'secondarySecret',
+      label: '二级口令',
+      type: 'password',
+      optional: true,
+    },
+    {
+      key: 'maxConcurrency',
+      label: '并发上限',
+      type: 'number',
+      min: 1,
+      max: 16,
+      step: 1,
+      default: '2',
+      optional: true,
+    },
+    {
+      key: 'autoRetry',
+      label: '启用自动重试',
+      type: 'boolean',
+      default: 'true',
+      optional: true,
+    },
   ],
 };
 
@@ -124,6 +147,15 @@ test('accountPrompt 新字段通过校验并完整保留', () => {
   }));
   assert.throws(() => validateAccountPrompt({
     extraFields: [{ key: 'tpl', label: '模板', type: 'checkbox' }],
+  }));
+  assert.throws(() => validateAccountPrompt({
+    extraFields: [{ key: 'limit', label: '上限', type: 'number', min: 10, max: 5 }],
+  }));
+  assert.throws(() => validateAccountPrompt({
+    extraFields: [{ key: 'flag', label: '开关', type: 'boolean', default: 'yes' }],
+  }));
+  assert.throws(() => validateAccountPrompt({
+    extraFields: [{ key: 'limit', label: '上限', type: 'string', min: 1 }],
   }));
   assert.throws(() => validateAccountPrompt({
     extraFields: [{ key: 'tpl', label: '模板', type: 'select', options: [] }],
@@ -290,7 +322,14 @@ test('桌面弹窗与账号卡片按 accountPrompt 声明渲染 extraFields 与 
       label: 'alpha',
       enabled: true,
       status: 'ok',
-      meta: { templateId: 'standard-gpu', instanceId: 'box-1', region: 'east' },
+      meta: {
+        templateId: 'standard-gpu',
+        instanceId: 'box-1',
+        region: 'east',
+        secondarySecret: 'top-secret-pass',
+        maxConcurrency: '4',
+        autoRetry: 'true',
+      },
     }],
     profiles: [],
     loaded: true,
@@ -313,5 +352,9 @@ test('桌面弹窗与账号卡片按 accountPrompt 声明渲染 extraFields 与 
   assert.match(cards, /运行模板: 标准算力模板/);
   assert.match(cards, /绑定机器实例 ID: box-1/);
   assert.match(cards, /区域: east/);
+  assert.match(cards, /二级口令: 已配置/);
+  assert.doesNotMatch(cards, /top-secret-pass/);
+  assert.match(cards, /并发上限: 4/);
+  assert.match(cards, /启用自动重试: 是/);
   assert.equal(readFileSync(join(root, 'desktop/src/modals/AccountModals.tsx'), 'utf8').includes('hideBaseUrl'), true);
 });
