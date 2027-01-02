@@ -544,3 +544,72 @@ test('McpPage 使用真实端口与 PRISMGATE_* 环境变量，端口未就绪�
   assert.doesNotMatch(notReadyHtml, /18998/);
   assert.match(notReadyHtml, /disabled=""[^>]*>复制配置 JSON/);
 });
+
+test('McpPage 传入 skill 数据时默认展示 Agent Skills 一键安装面板，且端口未就绪时禁用安装', () => {
+  const skillBundle = {
+    skillName: 'prismgate',
+    version: '1.0.0',
+    baseUrl: 'http://127.0.0.1:19001',
+    skillMarkdown: '---\nname: prismgate\n---\n# PrismGate',
+    scriptSource: '// cli',
+    targets: [
+      {
+        id: 'claude',
+        label: 'Claude Code',
+        description: '写入 ~/.claude/skills/prismgate',
+        skillsDir: '/home/demo/.claude/skills',
+        installDir: '/home/demo/.claude/skills/prismgate',
+        skillFilePath: '/home/demo/.claude/skills/prismgate/SKILL.md',
+        detected: true,
+        installed: false,
+        upToDate: false,
+        installedVersion: null,
+      },
+    ],
+    quickCommands: {
+      checkModels: 'node scripts/prismgate.mjs models',
+      generateImage: 'node scripts/prismgate.mjs image --prompt "test"',
+      routePreview: 'node scripts/prismgate.mjs route --model auto/image-best',
+    },
+  };
+
+  const html = render('McpPage', {
+    clientTab: 'claude',
+    setClientTab() {},
+    apiPort: 19001,
+    mcpInfo: {
+      enabled: true,
+      baseUrl: 'http://127.0.0.1:19001',
+      entryPath: '/app/mcp.mjs',
+      nodePath: 'node',
+      tools: [{ name: 'generate_image', description: '生图' }],
+      skill: skillBundle,
+    },
+    loading: false,
+    onRefresh() {},
+    onCopy() {},
+    onInstallSkill() {},
+    onInstallCustomSkill() {},
+  });
+  assert.match(html, /MCP &amp; Skills/);
+  assert.match(html, /一键安装 Agent Skill/);
+  assert.match(html, /Claude Code/);
+  assert.match(html, /复制 SKILL\.md/);
+
+  const disabledHtml = render('McpPage', {
+    clientTab: 'claude',
+    setClientTab() {},
+    apiPort: 0,
+    mcpInfo: {
+      enabled: true,
+      baseUrl: 'http://127.0.0.1:19001',
+      tools: [],
+      skill: skillBundle,
+    },
+    loading: false,
+    onRefresh() {},
+    onCopy() {},
+    onInstallSkill() {},
+  });
+  assert.match(disabledHtml, /disabled=""[^>]*>一键安装/);
+});

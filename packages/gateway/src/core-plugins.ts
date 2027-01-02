@@ -323,13 +323,13 @@ const embedded: CoreManifest[] = [
   {
     id: 'core.mcp',
     dir: 'core-mcp',
-    name: 'MCP 工具服务',
-    description: '为外部 AI 客户端提供本机 MCP 工具接入配置。',
+    name: 'MCP & Skills',
+    description: '为外部 AI Agent 提供一键安装的 Agent Skill 与本机 MCP 工具接入配置。',
     category: 'protocol',
     pageKey: 'mcp',
     featureKey: 'mcp',
     defaultEnabled: true,
-    disableImpact: '隐藏 MCP 接入页并标记本机 MCP 工具服务为停用',
+    disableImpact: '隐藏 MCP & Skills 接入页并标记本机 MCP / Skill 工具服务为停用',
     configSchema: [
       { key: 'exposeImage', label: '暴露生图工具', type: 'boolean', default: true },
       { key: 'exposeVideo', label: '暴露生视频工具', type: 'boolean', default: true },

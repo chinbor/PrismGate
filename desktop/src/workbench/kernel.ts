@@ -55,7 +55,7 @@ export const CORE_VIEW_REGISTRY: readonly CoreViewDescriptor[] = [
   { pageKey: 'keys', index: 5, title: 'API 接入', glyph: 15, group: 'manage', aliases: ['access'] },
   { pageKey: 'settings', index: 6, title: '设置', glyph: 3, group: 'manage' },
   { pageKey: 'playground', index: 7, title: '演练场', glyph: 20, group: 'workspace' },
-  { pageKey: 'mcp', index: 8, title: 'MCP 服务', glyph: 22, group: 'manage' },
+  { pageKey: 'mcp', index: 8, title: 'MCP & Skills', glyph: 22, group: 'manage', aliases: ['skills'] },
 ];
 
 const PAGE_KEY_ALIASES: Record<string, string> = (() => {
@@ -184,11 +184,11 @@ export const DEFAULT_CORE_PLUGINS: CorePluginItem[] = [
   },
   {
     id: 'core.mcp',
-    name: 'MCP 服务',
-    description: '对外提供 Model Context Protocol 工具调用与客户端配置示例',
+    name: 'MCP & Skills',
+    description: '提供一键安装的 Agent Skill 与 Model Context Protocol 工具接入配置',
     category: 'protocol',
     pageKey: 'mcp',
-    disableImpact: '关闭后隐藏「MCP 服务」配置页并停用 MCP 协议桥接入口',
+    disableImpact: '关闭后隐藏「MCP & Skills」配置页并停用 MCP / Skill 协议桥接入口',
     enabled: true,
     defaultEnabled: true,
   },

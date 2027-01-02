@@ -640,6 +640,25 @@ else {
             if (result.canceled) return { cancelled: true };
             return call(action, { folder: result.filePaths[0] });
           }
+          if (action === 'pickSkillDirectory') {
+            const result = await dialog.showOpenDialog(win!, {
+              title: '选择目标 Agent 的 skills 目录（将写入 prismgate 子目录）',
+              properties: ['openDirectory', 'createDirectory'],
+            });
+            if (result.canceled || !result.filePaths[0]) return { cancelled: true };
+            return { data: { dir: result.filePaths[0] } };
+          }
+          if (action === 'openSkillFolder') {
+            const raw = typeof args?.dir === 'string' ? args.dir.trim() : '';
+            if (!raw || !path.isAbsolute(raw)) return { error: '无效的 Skill 目录路径' };
+            const resolved = path.resolve(raw);
+            const skillMd = path.join(resolved, 'SKILL.md');
+            if (path.basename(resolved).toLowerCase() !== 'prismgate' || !fs.existsSync(skillMd)) {
+              return { error: '未找到已安装的 PrismGate Skill 文件' };
+            }
+            shell.showItemInFolder(skillMd);
+            return { data: skillMd };
+          }
           if (action === 'importProvider') {
             const selection = await dialog.showOpenDialog(win!, {
               properties: ['openFile'],

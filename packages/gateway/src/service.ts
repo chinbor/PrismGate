@@ -1,4 +1,9 @@
 import { isDeepStrictEqual } from 'node:util';
+import {
+  buildSkillBundleInfo,
+  installAgentSkill,
+  uninstallAgentSkill,
+} from './agent-skills.js';
 import { redactDiagnostics, redactText } from './redaction.js';
 import { analytics } from './analytics.js';
 import { archivePath, archiveRows, archiveDetail, withArchive } from './archive.js';
@@ -1110,9 +1115,10 @@ async function dispatch(action: string, a: any): Promise<any> {
       const config = coreConfig('core.mcp');
       const tools: { name: string }[] = require('../../../desktop/mcp-tools.json');
       const enabled = kernel.isMounted('core.mcp');
+      const baseUrl = 'http://127.0.0.1:' + (apiPort || 18998);
       return {
         enabled,
-        baseUrl: 'http://127.0.0.1:' + (apiPort || 18998),
+        baseUrl,
         entryPath: path.resolve(__dirname, '../mcp.mjs'),
         nodePath: process.execPath,
         config,
@@ -1122,6 +1128,40 @@ async function dispatch(action: string, a: any): Promise<any> {
           if (['generate_music', 'text_to_speech', 'transcribe_audio'].includes(name)) return config.exposeAudio;
           return true;
         }) : [],
+        skill: buildSkillBundleInfo({ baseUrl, enabled, config }),
+      };
+    }
+    case 'installAgentSkill': {
+      const config = coreConfig('core.mcp');
+      const enabled = kernel.isMounted('core.mcp');
+      const baseUrl = 'http://127.0.0.1:' + (apiPort || 18998);
+      const targetId = typeof a?.targetId === 'string' ? a.targetId.trim() : '';
+      const customDir = typeof a?.customDir === 'string' ? a.customDir : undefined;
+      const result = installAgentSkill({
+        targetId: targetId as any,
+        customDir,
+        baseUrl,
+        enabled,
+        config,
+      });
+      return {
+        ...result,
+        skill: buildSkillBundleInfo({ baseUrl, enabled, config }),
+      };
+    }
+    case 'uninstallAgentSkill': {
+      const config = coreConfig('core.mcp');
+      const enabled = kernel.isMounted('core.mcp');
+      const baseUrl = 'http://127.0.0.1:' + (apiPort || 18998);
+      const targetId = typeof a?.targetId === 'string' ? a.targetId.trim() : '';
+      const customDir = typeof a?.customDir === 'string' ? a.customDir : undefined;
+      const result = uninstallAgentSkill({
+        targetId: targetId as any,
+        customDir,
+      });
+      return {
+        ...result,
+        skill: buildSkillBundleInfo({ baseUrl, enabled, config }),
       };
     }
     case 'toggleCorePlugin': {

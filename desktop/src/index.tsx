@@ -2524,7 +2524,7 @@ function App() {
               work(async () => {
                 const fresh = await api('mcpConfig');
                 setMcpInfo(fresh);
-                showToast('MCP 配置已刷新');
+                showToast('MCP & Skills 配置已刷新');
               }, 'refresh-mcp')
             }
             onCopy={copyText}
@@ -2540,8 +2540,42 @@ function App() {
                 }
                 const fresh = await api('mcpConfig');
                 setMcpInfo(fresh);
-                showToast('已启用 MCP 工具服务');
+                showToast('已启用 MCP & Skills 服务');
               }, 'enable-mcp')
+            }
+            onInstallSkill={(targetId) =>
+              work(async () => {
+                const res = await api('installAgentSkill', { targetId });
+                if (res?.skill) {
+                  setMcpInfo((prev: any) => (prev ? { ...prev, skill: res.skill } : prev));
+                }
+                showToast(`已安装 Skill 到 ${res?.label || targetId}`);
+              }, `install-skill-${targetId}`)
+            }
+            onUninstallSkill={(targetId) =>
+              work(async () => {
+                const res = await api('uninstallAgentSkill', { targetId });
+                if (res?.skill) {
+                  setMcpInfo((prev: any) => (prev ? { ...prev, skill: res.skill } : prev));
+                }
+                showToast(`已从 ${res?.label || targetId} 卸载 Skill`);
+              }, `uninstall-skill-${targetId}`)
+            }
+            onInstallCustomSkill={() =>
+              work(async () => {
+                const picked = await api('pickSkillDirectory');
+                if (!picked?.dir) return;
+                const res = await api('installAgentSkill', { targetId: 'custom', customDir: picked.dir });
+                if (res?.skill) {
+                  setMcpInfo((prev: any) => (prev ? { ...prev, skill: res.skill } : prev));
+                }
+                showToast(`已安装 Skill 到 ${res?.installDir || picked.dir}`);
+              }, 'install-skill-custom')
+            }
+            onOpenSkillFolder={(dir) =>
+              work(async () => {
+                await api('openSkillFolder', { dir });
+              }, 'open-skill-folder')
             }
           />
         );

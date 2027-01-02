@@ -455,9 +455,9 @@ export const HOST_COMMAND_DEFS: readonly HostCommandDef[] = [
   },
   {
     id: 'host.nav.mcp',
-    title: 'MCP 服务',
+    title: 'MCP & Skills',
     category: '管理',
-    keywords: ['mcp', '协议', '服务', '工具'],
+    keywords: ['mcp', 'skill', 'skills', '技能', 'agent', 'claude', 'codex', '协议', '服务', '工具'],
     pageKey: 'mcp',
     navTarget: true,
     run: (actions) => actions.navigate('mcp'),
