@@ -250,12 +250,18 @@ export function formatSyncTime(ts?: number | null, now = Date.now()): string {
   return `${Math.floor(diff / 86_400_000)} 天前同步`;
 }
 
+export function formatPluginVersion(raw?: string): string {
+  const s = typeof raw === 'string' ? raw.trim() : '';
+  if (!s) return '';
+  return /^v/i.test(s) ? s : `v${s}`;
+}
+
 export function resolveDiscoverVersionDisplay(
   localVersion?: string,
   remoteVersion?: string,
 ): { text: string; title?: string; relation: 'upgrade' | 'local-newer' | 'same' | 'remote-only' | 'local-only' | 'none' } {
-  const vLocal = typeof localVersion === 'string' ? localVersion.trim() : '';
-  const vRemote = typeof remoteVersion === 'string' ? remoteVersion.trim() : '';
+  const vLocal = typeof localVersion === 'string' ? localVersion.trim().replace(/^v/i, '') : '';
+  const vRemote = typeof remoteVersion === 'string' ? remoteVersion.trim().replace(/^v/i, '') : '';
   if (vLocal && vRemote) {
     const cmp = compareSemver(vRemote, vLocal);
     if (cmp > 0) {
@@ -589,7 +595,9 @@ export function PluginsPage({
                       <div className="flex items-center gap-2 min-w-0">
                         <b className="text-[13.5px] font-semibold text-ink tracking-tight truncate">{x.name}</b>
                         {x.version && (
-                          <span className="text-[11px] font-mono text-muted shrink-0">v{x.version}</span>
+                          <span className="text-[11px] font-mono text-muted shrink-0">
+                            {formatPluginVersion(x.version)}
+                          </span>
                         )}
                         {x.devMount ? (
                           <span
@@ -691,13 +699,12 @@ export function PluginsPage({
                     {renderLogo(c.icon ? c : adapterProduct || c)}
                     <div className="flex-1 min-w-0">
                       <div className="flex items-center gap-2 min-w-0">
-                        <span className="inline-flex items-center gap-1.5 min-w-0">
-                          <b className="text-[13.5px] font-semibold text-ink tracking-tight truncate">{c.name}</b>
-                          {' '}
-                          {c.version && (
-                            <span className="text-[11px] font-mono text-muted shrink-0">· {c.version}</span>
-                          )}
-                        </span>
+                        <b className="text-[13.5px] font-semibold text-ink tracking-tight truncate">{c.name}</b>
+                        {c.version && (
+                          <span className="text-[11px] font-mono text-muted shrink-0">
+                            {formatPluginVersion(c.version)}
+                          </span>
+                        )}
                         {c.devMount && (
                           <span
                             className="inline-flex items-center h-5 px-1.5 rounded border border-accent/40 bg-accent/10 text-[10.5px] font-medium text-accent leading-none shrink-0"
