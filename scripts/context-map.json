@@ -1,0 +1,200 @@
+{
+  "schemaVersion": 1,
+  "domains": {
+    "protocol": {
+      "summary": "插件公开协议（protocolVersion: 1）、清单校验、SDK 类型与黑盒 CLI",
+      "sources": [
+        "packages/plugin-sdk/validation.mjs",
+        "packages/plugin-sdk/index.d.ts",
+        "packages/plugin-sdk/check.mjs",
+        "packages/plugin-sdk/cli.mjs",
+        "packages/plugin-sdk/testing.mjs",
+        "packages/plugin-sdk/context.mjs",
+        "packages/plugin-sdk/provider.mjs",
+        "packages/plugin-sdk/web-provider.mjs",
+        "packages/plugin-sdk/instantiate.mjs"
+      ],
+      "read": [
+        "ARCHITECTURE-PRINCIPLES.md",
+        "packages/plugin-sdk/CONTRACT.md",
+        "docs/plugin-development.md"
+      ],
+      "tests": [
+        "tests/unit/protocol-contract-lock.test.mjs",
+        "tests/unit/declarative-apikey-prompt.test.mjs",
+        "tests/unit/zero-coupling-guard.test.mjs",
+        "packages/plugin-sdk/provider-test.mjs"
+      ],
+      "commands": [
+        "npm run test:sdk",
+        "npm run context:check"
+      ],
+      "review": [
+        "确认变更满足「3 次法则」或仅修正既有运行时行为文档，未引入垂直领域专属字段",
+        "检查 packages/plugin-sdk/CONTRACT.md 与 docs/plugin-development.md 是否同步",
+        "确认脚手架 plugin:new 与 plugin:test 在无宿主源码环境下仍可闭环"
+      ]
+    },
+    "gateway": {
+      "summary": "纯 Node 网关路由、任务执行、429 续查、幂等与账号调度",
+      "sources": [
+        "packages/gateway/src/routes.ts",
+        "packages/gateway/src/executor.ts",
+        "packages/gateway/src/service.ts",
+        "packages/gateway/src/account-scheduler.ts",
+        "packages/gateway/src/entitlements.ts",
+        "packages/gateway/src/task-checkpoint.ts"
+      ],
+      "read": [
+        "docs/architecture.md",
+        "ARCHITECTURE-PRINCIPLES.md"
+      ],
+      "tests": [
+        "tests/unit/entitlement-and-failover.test.mjs",
+        "tests/unit/r1-429-remote-persist.test.mjs",
+        "tests/unit/zero-coupling-guard.test.mjs",
+        "tests/integration/native-gateway.test.mjs",
+        "tests/integration/unknown-provider.test.mjs"
+      ],
+      "commands": [
+        "npm run build",
+        "npm run test:unit"
+      ],
+      "review": [
+        "确认仅监听 127.0.0.1 回环，未引入按产品名硬编码分支",
+        "确认已受理任务与 429 唯一任务号禁止换号重提",
+        "若修改对外路由或任务语义，检查 docs/architecture.md 是否需要更新"
+      ]
+    },
+    "permissions": {
+      "summary": "插件进程隔离、权限预览、受限 fetch 白名单与脱敏边界",
+      "sources": [
+        "packages/gateway/src/plugin-host.ts",
+        "packages/gateway/src/redaction.ts",
+        "packages/gateway/src/media-preview.ts",
+        "desktop/plugin-thread.mjs",
+        "SECURITY.md"
+      ],
+      "read": [
+        "SECURITY.md",
+        "ARCHITECTURE-PRINCIPLES.md"
+      ],
+      "tests": [
+        "tests/unit/plugin-fetch-guard.test.mjs",
+        "tests/unit/plugin-permission-preview.test.mjs",
+        "tests/integration/process-isolation.test.mjs",
+        "tests/integration/session-isolation.test.mjs"
+      ],
+      "commands": [
+        "npm run verify:plugins"
+      ],
+      "review": [
+        "确认未把进程隔离夸大为 OS 级安全沙箱",
+        "确认日志、错误与前端返回均已脱敏，不暴露密钥/Cookie/Token",
+        "若改变权限提示或守卫行为，检查 SECURITY.md 同步"
+      ]
+    },
+    "core-mcp": {
+      "summary": "9 个内置 core-* 模块、事件总线与 MCP 工具清单",
+      "sources": [
+        "plugins/",
+        "desktop/mcp.mjs",
+        "desktop/mcp-tools.json",
+        "packages/gateway/src/core-plugins.ts",
+        "packages/gateway/src/event-bus.ts",
+        "scripts/generate-inventory.mjs"
+      ],
+      "read": [
+        "docs/inventory.md",
+        "docs/architecture.md"
+      ],
+      "tests": [
+        "tests/unit/p1-contributes-and-event-bus.test.mjs",
+        "tests/unit/zero-coupling-guard.test.mjs"
+      ],
+      "commands": [
+        "npm run inventory:check"
+      ],
+      "review": [
+        "确认 plugins/ 仍仅保留 9 个 core-* 模块，未放回外部产品插件",
+        "修改 MCP 工具或内置清单后必须执行 npm run inventory 刷新 docs/inventory.md"
+      ]
+    },
+    "desktop": {
+      "summary": "Electron 桌面端、preload、工作台视图与声明式交互",
+      "sources": [
+        "desktop/src/",
+        "desktop/launch.mjs",
+        "desktop/build.mjs",
+        "packages/ui/"
+      ],
+      "read": [
+        "docs/architecture.md",
+        "ARCHITECTURE-PRINCIPLES.md"
+      ],
+      "tests": [
+        "tests/unit/declarative-ui.test.mjs",
+        "tests/unit/declarative-apikey-prompt.test.mjs",
+        "tests/e2e/desktop.test.mjs"
+      ],
+      "commands": [
+        "npm run lint",
+        "npm run typecheck",
+        "npm run test:e2e"
+      ],
+      "review": [
+        "确认桌面 UI 仅消费声明式协议字段，无按产品名硬编码分支",
+        "联调桌面端必须使用临时 PRISMGATE_NEXT_HOME、PRISMGATE_API_PORT=0 与 --user-data-dir"
+      ]
+    },
+    "release-and-governance": {
+      "summary": "发版门禁、便携包暂存、Agent 协作准则与上下文索引",
+      "sources": [
+        "AGENTS.md",
+        "CLAUDE.md",
+        "GEMINI.md",
+        ".cursor/rules/prismgate.mdc",
+        "docs/NOW.md",
+        "package.json",
+        "scripts/check-release.mjs",
+        "scripts/agent-state.mjs",
+        "scripts/agent-context.mjs",
+        "scripts/context-map.json",
+        "desktop/stage.mjs"
+      ],
+      "read": [
+        "AGENTS.md",
+        "docs/NOW.md",
+        "ACCEPTANCE.md"
+      ],
+      "tests": [
+        "tests/unit/protocol-contract-lock.test.mjs",
+        "tests/unit/agent-governance.test.mjs"
+      ],
+      "commands": [
+        "npm run context:check",
+        "npm run release:check"
+      ],
+      "review": [
+        "确认 docs/NOW.md 不超过 80 行且版本号与 package.json 一致",
+        "确认多平台 Agent 规则入口均指向唯一事实源 AGENTS.md"
+      ]
+    }
+  },
+  "requiredVerifyPluginTests": [
+    "tests/unit/zero-coupling-guard.test.mjs",
+    "tests/unit/protocol-contract-lock.test.mjs",
+    "tests/unit/declarative-apikey-prompt.test.mjs",
+    "tests/unit/plugin-fetch-guard.test.mjs",
+    "tests/unit/plugin-permission-preview.test.mjs"
+  ],
+  "forbiddenDocHostLinks": [
+    {
+      "doc": "docs/plugin-development.md",
+      "patterns": [
+        "packages/gateway/src/",
+        "desktop/src/"
+      ]
+    }
+  ]
+}

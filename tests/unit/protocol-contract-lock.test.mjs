@@ -277,7 +277,10 @@ test('AI Agent 多平台协作规则入口保持同步指向 AGENTS.md', () => {
   const agents = readFileSync(join(root, 'AGENTS.md'), 'utf8');
   assert.match(agents, /协议冻结|3 次法则/);
   assert.match(agents, /protocol-contract-lock\.test\.mjs/);
-  for (const file of ['CLAUDE.md', 'GEMINI.md', '.github/copilot-instructions.md']) {
+  assert.match(agents, /agent:resume/);
+  assert.match(agents, /docs\/NOW\.md/);
+  assert.match(agents, /PROTOCOL_GAP\.md/);
+  for (const file of ['CLAUDE.md', 'GEMINI.md', '.github/copilot-instructions.md', '.cursor/rules/prismgate.mdc']) {
     assert.equal(existsSync(join(root, file)), true, `缺少 Agent 规则入口 ${file}`);
     const content = readFileSync(join(root, file), 'utf8');
     assert.match(content, /AGENTS\.md/, `${file} 必须引用唯一事实源 AGENTS.md`);
@@ -297,6 +300,7 @@ test('脚手架 plugin:new 自动生成 AGENTS.md / CLAUDE.md / GEMINI.md 且不
   const agents = readFileSync(join(target, 'AGENTS.md'), 'utf8');
   assert.match(agents, /protocolVersion: 1/);
   assert.match(agents, /零宿主耦合/);
+  assert.match(agents, /PROTOCOL_GAP\.md/);
   const pkg = JSON.parse(readFileSync(join(target, 'package.json'), 'utf8'));
   assert.equal(pkg.files.includes('AGENTS.md'), false);
   execFileSync(process.execPath, [join(root, 'packages/plugin-sdk/cli.mjs'), 'check', target, '--strict', '--security'], {
