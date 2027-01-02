@@ -20,10 +20,6 @@ export type AccountQuotaItem = {
   creditsUnit?: string;
   creditsCurrency?: string;
   tokens?: number | null;
-  computeUnits?: number | null;
-  unitsPerHour?: number | null;
-  runtimeCount?: number | null;
-  eligibleGpus?: string[];
   quotas?: Array<{ label: string; remaining: number; total: number; unit?: string }>;
   metrics?: DeclarativeMetric[];
   note?: string;
@@ -132,10 +128,6 @@ export function accountHasQuotaData(item: AccountQuotaItem): boolean {
     item.tier ||
       item.credits != null ||
       item.tokens != null ||
-      item.computeUnits != null ||
-      item.unitsPerHour != null ||
-      item.runtimeCount != null ||
-      item.eligibleGpus?.length ||
       item.quotas?.length ||
       item.metrics?.length,
   );
@@ -185,7 +177,6 @@ function QuotaAccountDetail({
   showLabel: boolean;
   creditsSource: AccountQuotaItem;
 }) {
-  const unitsPerHourText = formatMetricNumber(item.unitsPerHour);
   const creditsDisplay = creditsDisplayFor(item, creditsDisplayFor(creditsSource));
   const declaredMetrics = normalizeMetrics(item.metrics);
   const metrics = (
@@ -201,10 +192,6 @@ function QuotaAccountDetail({
             item.credits == null ? null : formatCreditsAmount(item.credits, creditsDisplay, formatMetricNumber),
           ],
           ['可用 Tokens', formatMetricNumber(item.tokens)],
-          ['计算单元', formatMetricNumber(item.computeUnits)],
-          ['每小时消耗', unitsPerHourText == null ? null : `${unitsPerHourText} 单元/小时`],
-          ['在线实例', item.runtimeCount],
-          ['可用 GPU', item.eligibleGpus?.join('、')],
         ]
   ).filter(([, value]) => value != null && value !== '');
 
@@ -330,21 +317,6 @@ function buildCompactPills(entry: OverviewQuotaEntry): Array<{
     });
   }
 
-  const totalUnits = accounts.reduce(
-    (sum, item) =>
-      typeof item.computeUnits === 'number' && Number.isFinite(item.computeUnits) ? sum + item.computeUnits : sum,
-    0,
-  );
-  if (!metrics.has('computeUnits') && accounts.some((item) => typeof item.computeUnits === 'number' && Number.isFinite(item.computeUnits))) {
-    const exact = formatExactNumber(totalUnits);
-    pills.push({
-      key: 'units',
-      label: '算力',
-      value: `${formatMetricNumber(totalUnits) ?? '0'} CU`,
-      title: exact ? `${exact} CU` : undefined,
-    });
-  }
-
   // 同名同单位配额先合计分子、分母，百分比仅在展示时计算。
   const mergedQuotas = new Map<string, { remaining: number; total: number; unit?: string; label: string }>();
   for (const acc of accounts) {
@@ -380,15 +352,6 @@ function buildCompactPills(entry: OverviewQuotaEntry): Array<{
         .join(' · ');
       pills.push({ key: 'tier', label: '档位', value: text });
     }
-  }
-
-  const totalRuntimes = accounts.reduce(
-    (sum, item) =>
-      typeof item.runtimeCount === 'number' && Number.isFinite(item.runtimeCount) ? sum + item.runtimeCount : sum,
-    0,
-  );
-  if (totalRuntimes > 0 && pills.length < 3) {
-    pills.push({ key: 'runtimes', label: '在线实例', value: `${totalRuntimes} 台` });
   }
 
   return pills.slice(0, 3);

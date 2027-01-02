@@ -299,16 +299,8 @@ export interface AccountInfo {
   metrics?: { key: string; label: string; value: string | number; unit?: string; pct?: number }[];
   identityMissingHint?: string;
   tiers?: PluginTier[];
-  /** @deprecated 历史兼容字段，只减不增；新插件请统一使用 metrics[] 声明通用指标。 */
-  computeUnits?: number;
-  /** @deprecated 历史兼容字段，只减不增；新插件请统一使用 metrics[] 声明通用指标。 */
-  unitsPerHour?: number;
   tokens?: number;
   quotas?: AccountQuotaItem[];
-  /** @deprecated 历史兼容字段，只减不增；新插件请统一使用 metrics[] 声明通用指标。 */
-  runtimeCount?: number;
-  /** @deprecated 历史兼容字段，只减不增；新插件请统一使用 metrics[] 或 note 展示。 */
-  eligibleGpus?: string[];
   modelCount: number | null;
   note: string;
 }
@@ -448,7 +440,6 @@ export interface ModelInfo {
   id: string;
   category: string;
   title?: string;
-  computeTier?: string;
   guideUrl?: string;
   offlineGuide?: string | { label?: string; detail?: string };
   badge?: string | { label: string; accent?: boolean; title?: string };
@@ -565,7 +556,6 @@ export interface WebProviderOptions {
   cookieDomains?: string[];
   requiredCookies?: string[] | string[][];
   externalBrowserAuth?: boolean;
-  googleIdentity?: boolean;
   accountInfoNote?: string;
   loginReady?: (page: URL) => boolean;
   pageIdentity?: (origin: string, mask: (value: string) => string | null, reveal: boolean) => string | null;
@@ -651,7 +641,6 @@ export interface PluginFactoryTools {
   webProvider: typeof webProvider;
   buildCookieHeader: typeof buildCookieHeader;
   cookieMap: typeof cookieMap;
-  buildSapisidAuth: typeof buildSapisidAuth;
   failoverError: typeof failoverError;
 }
 
@@ -673,7 +662,6 @@ export function provider(spec: {
 }): PrismGatePlugin;
 export function buildCookieHeader(cookies?: WebCookie[]): string;
 export function cookieMap(cookies?: WebCookie[]): Map<string, string>;
-export function buildSapisidAuth(cookies: WebCookie[], origin: string): string;
 export function normalizeBaseUrl(value: string): string;
 
 export interface MockStore extends PluginStore {

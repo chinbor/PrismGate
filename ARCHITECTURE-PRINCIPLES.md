@@ -10,7 +10,7 @@
 ## 新能力接入与协议冻结（3 次法则）
 
 1. **插件任务期间宿主默认只读**：开发具体产品插件时，先基于已发布的公开 SDK 和清单原语完成设计（静态凭据与附加属性用 `accountPrompt.extraFields` 的 6 种通用基础类型，全局设置用 `configSchema`，动态运维/初始化/多步流程用插件自带的动态面板 `panelQuery / panelAction`，账号展示用通用 `metrics[]` + `quotas[]` + `note`）。禁止为单个插件顺手给宿主加字段。
-2. **协议升级遵循「3 次法则」**：确需改变宿主公开协议时，须单独立项并说明：① 至少 2–3 个不同品类插件共同暴露的协议缺口；② 用陌生虚构插件验证的正反用例；③ 兼容旧插件与回退方式；④ 同步更新 `tests/unit/protocol-contract-lock.test.mjs` 中的契约快照锁。禁止新增任何垂直领域专属字段（`AccountInfo` 中遗留的 `computeUnits`、`unitsPerHour`、`runtimeCount`、`eligibleGpus` 仅作只减不增的历史兼容白名单）。
+2. **协议升级遵循「3 次法则」**：确需改变宿主公开协议时，须单独立项并说明：① 至少 2–3 个不同品类插件共同暴露的协议缺口；② 用陌生虚构插件验证的正反用例；③ 兼容旧插件与回退方式；④ 同步更新 `tests/unit/protocol-contract-lock.test.mjs` 中的契约快照锁。禁止新增任何垂直领域专属字段（`AccountInfo` 与 `ModelInfo` 已彻底清空历史算力/GPU 遗留字段，统一使用 `metrics[]` / `quotas[]` / `note` / `requiredTier`）。
 3. 禁止按产品名补特判。安全、授权、插件加载和存储边界由宿主把关。
 
 ## 证明独立性的方式
@@ -21,6 +21,6 @@
 
 ## 当前边界
 
-九个核心模块仍有宿主内置定义。通用 `web-provider.mjs` 已解除对 Google 身份适配器的静态依赖，仅在插件工厂兼容层 `instantiate.mjs` 为已发布旧插件保留过渡适配；新插件应显式传入 `pageIdentity` 或导入可选适配器 `@prismgate/plugin-sdk/google-web`。自动路由只匹配插件显式声明的 `category`，不再按模型名正则或旧 `audio` 分类猜测。静态扫描只能检查已列举的模式。移除兼容逻辑前应先验证现有插件，禁止把这些目标提前描述为已经完成。
+九个核心模块仍有宿主内置定义。通用 `web-provider.mjs`、`instantiate.mjs` 与 SDK 根入口 `index.mjs` 均已彻底解除对 Google 身份适配器的静态依赖和过渡桥；需要该能力的插件应显式导入可选适配器 `@prismgate/plugin-sdk/google-web` 并传入 `pageIdentity`。自动路由只匹配插件显式声明的 `category`，不再按模型名正则或旧 `audio` 分类猜测。静态扫描只能检查已列举的模式。移除兼容逻辑前应先验证现有插件，禁止把这些目标提前描述为已经完成。
 
 Beta.2 将产品专属测试数据移到测试目录，只有显式列入测试场景的插件才能使用夹具。跨仓脚手架测试使用生产模式加载。检查范围包括桌面入口和构建脚本、共享 UI、宿主、SDK 和核心插件。新增协议字段须有陌生插件正例和拒绝路径，不能用现有产品名单替代能力探测。

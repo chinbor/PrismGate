@@ -24,7 +24,8 @@ test('仓库外打包、离线安装、独立线程和 HTTP 路由', async (t) =
   const sdk = join(dir, 'node_modules/@prismgate/plugin-sdk');
   const { instantiate } = await import(pathToFileURL(join(sdk, 'instantiate.mjs')));
   const google = await import(pathToFileURL(join(sdk, 'google-web.mjs')));
-  assert.equal(instantiate(tools => tools.buildSapisidAuth), google.buildSapisidAuth);
+  assert.equal(instantiate(tools => tools.buildSapisidAuth), undefined);
+  assert.equal(typeof google.buildSapisidAuth, 'function');
   const sdkExports = await import(pathToFileURL(join(sdk, 'index.mjs')));
   const declarations = readFileSync(join(sdk, 'index.d.ts'), 'utf8');
   for (const [, name] of declarations.matchAll(/^export function (\w+)/gm)) {
@@ -219,21 +220,20 @@ test('已脱敏邮箱仅可展示，分项配额保留两位小数和硬限制�
   }), /无法确认/);
 });
 
-test('通用 GPU 名称与配额标点保留，控制字符、HTML 和过长字段被过滤', async () => {
+test('通用指标与配额标点保留，控制字符、HTML 和过长字段被过滤', async () => {
   const { createMockPluginContext } = await import('./testing.mjs');
   const webMod = await import('./web-provider.mjs');
   const { webProvider } = webMod;
   assert.equal('buildSapisidAuth' in webMod, false);
   assert.equal('currentGoogleIdentity' in webMod, false);
   const ctx = createMockPluginContext({ id: 'demo', accounts: [{ id: 'a' }] });
-  const valid = ['RTX 4090D', 'H100', 'MI300X', 'GPU / 80 GB'];
   const labels = ['推理 · 图像/天 (Pro)', '配额（每小时）'];
   const bad = ['<tag>', 'bad\nname', 'x'.repeat(65)];
   const sdk = webProvider({ id: 'demo', webUrl: 'https://demo.invalid/', readAccountInfo: () => ({
-    eligibleGpus: [...valid, ...bad, ...valid],
+    metrics: [...labels, ...bad].map((label, idx) => ({ key: `m${idx}`, label, value: idx + 1, unit: '次' })),
     quotas: [...labels, ...bad].map(label => ({ label, remaining: 1, total: 2 })),
   }) });
   const [row] = await sdk.accounts(ctx, 'accounts', { includeBenefits: true });
-  assert.deepEqual(row.accountInfo.eligibleGpus, valid);
+  assert.deepEqual(row.accountInfo.metrics.map(m => m.label), labels);
   assert.deepEqual(row.accountInfo.quotas.map(q => q.label), labels);
 });

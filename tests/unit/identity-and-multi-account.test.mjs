@@ -78,7 +78,9 @@ test('webProvider 多账号列表返回各自独立的脱敏身份与权益，�
     webUrl: 'https://multi.example.invalid/',
     pageIdentity: () => null,
     readAccountInfo: async (_ctx, { profileId }) =>
-      profileId === 'p1' ? { tier: 'Pro', computeUnits: 144.0685 } : { tier: 'Free', computeUnits: 12.5 },
+      profileId === 'p1'
+        ? { tier: 'Pro', metrics: [{ key: 'balance', label: '余额', value: 144.0685, unit: 'CU' }] }
+        : { tier: 'Free', metrics: [{ key: 'balance', label: '余额', value: 12.5, unit: 'CU' }] },
     models: () => [],
   });
   const ctx = {
@@ -93,6 +95,6 @@ test('webProvider 多账号列表返回各自独立的脱敏身份与权益，�
   assert.equal(rows[1].identity, 'bb•••22@example.com');
   assert.equal(rows[0].accountInfo?.tier, 'Pro');
   assert.equal(rows[1].accountInfo?.tier, 'Free');
-  assert.equal(rows[0].accountInfo?.computeUnits, 144.0685);
-  assert.equal(rows[1].accountInfo?.computeUnits, 12.5);
+  assert.equal(rows[0].accountInfo?.metrics?.[0]?.value, 144.0685);
+  assert.equal(rows[1].accountInfo?.metrics?.[0]?.value, 12.5);
 });

@@ -88,7 +88,7 @@ function formatUnavailableReason(raw?: unknown, model?: any): string {
   if (!text) return '';
   const key = text.toLowerCase();
   if (key === 'tier') {
-    const tier = model?.requiredTier ?? model?.tier ?? model?.computeTier;
+    const tier = model?.requiredTier ?? model?.tier;
     if (typeof tier === 'string' && tier.trim()) {
       return `账号订阅档位不足，需要 ${tier.trim()} 或更高档位`;
     }
@@ -325,8 +325,7 @@ export function PluginModelsTab({
       {visibleModels.length > 0 && (
         <div className="mx-[var(--spacing-gutter)] mb-5 rounded-[var(--prism-radius-panel)] border border-edge bg-surface overflow-hidden shadow-sm [&>.line]:px-4 [&>.line:last-child]:border-b-0">
           {visibleModels.map((x) => {
-            const tierInfo = tierMeta(x.requiredTier ?? x.tier ?? x.computeTier, x.tiers ?? pack?.tiers);
-            const showSeparateComputeTier = Boolean(x.computeTier && (x.requiredTier || x.tier));
+            const tierInfo = tierMeta(x.requiredTier ?? x.tier, x.tiers ?? pack?.tiers);
             const isExhausted = x.quotaState === 'exhausted';
             const isLowQuota = x.quotaState === 'low';
             const hasEligibleCount = typeof x.eligibleAccountCount === 'number';
@@ -379,7 +378,6 @@ export function PluginModelsTab({
                       {tierInfo.label}
                     </span>
                   )}
-                  {showSeparateComputeTier && <Tag className="h-6 leading-none">{x.computeTier}</Tag>}
                   <Tag className="h-6 leading-none">{tr(x.category)}</Tag>
                   {offlineMeta ? (
                     <span title={offlineMeta.detail} className="inline-flex items-center">

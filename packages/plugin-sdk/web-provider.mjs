@@ -152,11 +152,8 @@ export function webProvider(spec) {
         item && typeof item.id === 'string' && Number.isFinite(item.rank)
           ? [{ id: item.id, rank: item.rank, ...(displayLabel(item.label) ? { label: item.label.trim() } : {}),
             ...(typeof item.tone === 'string' ? { tone: item.tone } : {}) }] : []) } : {}),
-      ...Object.fromEntries(['computeUnits', 'unitsPerHour', 'tokens'].flatMap(key =>
-        Number.isFinite(info?.[key]) && info[key] >= 0 ? [[key, info[key]]] : [])),
+      ...(Number.isFinite(info?.tokens) && info.tokens >= 0 ? { tokens: info.tokens } : {}),
       ...(Array.isArray(info?.quotas) ? { quotas: info.quotas.slice(0, 6).flatMap(sanitizeQuota) } : {}),
-      ...(Number.isSafeInteger(info?.runtimeCount) && info.runtimeCount >= 0 ? { runtimeCount: info.runtimeCount } : {}),
-      ...(Array.isArray(info?.eligibleGpus) ? { eligibleGpus: [...new Set(info.eligibleGpus.filter(displayLabel))].slice(0, 10) } : {}),
       modelCount: Number.isSafeInteger(info?.modelCount) && info.modelCount > 0 ? info.modelCount : null,
       note: spec.accountInfoNote || '产品未提供可核实的订阅与额度信息',
     };

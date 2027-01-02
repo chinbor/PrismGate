@@ -278,7 +278,7 @@ function savePluginState(key: string, value: any, source?: string) {
   eventBus.publish('account.changed', { pluginId }, source);
   const quotas = (rows: any) => JSON.stringify(Array.isArray(rows) ? rows.flatMap(row => {
     const info = row?.accountInfo ?? row;
-    return [info?.quotaState, info?.quota, info?.quotas, info?.credits, info?.tokens, info?.computeUnits]
+    return [info?.quotaState, info?.quota, info?.quotas, info?.credits, info?.tokens, info?.metrics]
       .filter(v => v !== undefined);
   }) : []);
   if (quotas(previous) !== quotas(value)) eventBus.publish('quota.changed', { pluginId }, source);
