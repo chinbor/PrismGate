@@ -1079,7 +1079,8 @@ const ACCOUNT_PROMPT_KEYS = [
   'extraFields',
 ];
 const ACCOUNT_PROMPT_FIELD_KEYS = ['label', 'placeholder'];
-const ACCOUNT_PROMPT_EXTRA_KEYS = ['key', 'label', 'placeholder', 'description', 'optional'];
+const ACCOUNT_PROMPT_EXTRA_KEYS = ['key', 'label', 'type', 'default', 'options', 'placeholder', 'description', 'optional'];
+const ACCOUNT_PROMPT_OPTION_KEYS = ['value', 'label', 'description'];
 const ACCOUNT_META_KEY = /^[a-zA-Z][a-zA-Z0-9_-]{0,31}$/;
 const CREDITS_DISPLAY_KEYS = ['label', 'unit', 'currency'];
 const TIER_KEYS = ['id', 'rank', 'label', 'tone'];
@@ -1115,6 +1116,40 @@ function validateAccountPromptExtraFields(raw) {
     const label = optionalText(item.label, 'accountPrompt.extraFields.label', 64);
     if (!label) throw Error('插件 accountPrompt.extraFields.label 格式无效');
     const entry = { key, label };
+    let fieldType = 'string';
+    if (item.type !== undefined) {
+      if (item.type !== 'string' && item.type !== 'select')
+        throw Error('插件 accountPrompt.extraFields.type 仅支持 string 或 select');
+      fieldType = item.type;
+      entry.type = item.type;
+    }
+    if (fieldType === 'select') {
+      if (!Array.isArray(item.options) || !item.options.length || item.options.length > 20)
+        throw Error('插件 accountPrompt.extraFields.options 须为 1-20 项数组');
+      const options = item.options.map((opt) => {
+        if (!record(opt) || Object.keys(opt).some((k) => !ACCOUNT_PROMPT_OPTION_KEYS.includes(k)))
+          throw Error('插件 accountPrompt.extraFields.options 条目无效');
+        const value = optionalText(opt.value, 'accountPrompt.extraFields.options.value', 64);
+        const optLabel = optionalText(opt.label, 'accountPrompt.extraFields.options.label', 64);
+        if (!value || !optLabel) throw Error('插件 accountPrompt.extraFields.options 缺少 value 或 label');
+        const normalized = { value, label: optLabel };
+        const optDesc = optionalText(opt.description, 'accountPrompt.extraFields.options.description', 160);
+        if (optDesc) normalized.description = optDesc;
+        return normalized;
+      });
+      if (new Set(options.map((opt) => opt.value)).size !== options.length)
+        throw Error('插件 accountPrompt.extraFields.options.value 重复');
+      entry.options = options;
+    } else if (item.options !== undefined) {
+      throw Error('仅 select 类型的 accountPrompt.extraFields 可声明 options');
+    }
+    if (item.default !== undefined) {
+      const def = optionalText(item.default, 'accountPrompt.extraFields.default', 128);
+      if (!def) throw Error('插件 accountPrompt.extraFields.default 格式无效');
+      if (fieldType === 'select' && !entry.options.some((opt) => opt.value === def))
+        throw Error('插件 accountPrompt.extraFields.default 须匹配 options 中的 value');
+      entry.default = def;
+    }
     const placeholder = optionalText(item.placeholder, 'accountPrompt.extraFields.placeholder', 120);
     if (placeholder) entry.placeholder = placeholder;
     const description = optionalText(item.description, 'accountPrompt.extraFields.description', 200);

@@ -243,6 +243,9 @@ export interface PluginManifest {
     extraFields?: Array<{
       key: string;
       label: string;
+      type?: 'string' | 'select';
+      default?: string;
+      options?: Array<{ value: string; label: string; description?: string }>;
       placeholder?: string;
       description?: string;
       optional?: boolean;

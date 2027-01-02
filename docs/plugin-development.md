@@ -87,7 +87,7 @@ npm run plugin:dev -- "$lab"
 | `execution: "plugin"` 和 `accountId` | 调用插件的 `execute`。API Key 或设备授权也能用自定义执行协议 |
 | `execution: "openai-http"`、`accountId`、`baseUrl`、`apiKey` | 宿主向上游转发。密钥只在内部传递 |
 
-旧接口的 `mode: "web"` 和 `mode: "stdio"` 仍走插件执行。不要更换宿主选定的账号。`accountPrompt`、`identityMissingHint`、`creditsDisplay` 可调整账号页文案，`tiers` 用 `id` 和数值 `rank` 声明档位。`quotas` 分项默认只展示。要阻止超额调用须用 `enforcement: "hard"` 并指定模型或模态范围，整号耗尽用 `quotaState: "exhausted"`。
+旧接口的 `mode: "web"` 和 `mode: "stdio"` 仍走插件执行。不要更换宿主选定的账号。`accountPrompt`、`identityMissingHint`、`creditsDisplay` 可调整账号页文案，其中 API Key 提供方可通过 `accountPrompt.labelField`、`secretField`、`hideBaseUrl` 与 `extraFields`（支持 `string` 和带 `options`/`default` 的 `select` 下拉字段，值持久化到账号级 `account.meta`）自定义登录表单；`tiers` 用 `id` 和数值 `rank` 声明档位。`quotas` 分项默认只展示。要阻止超额调用须用 `enforcement: "hard"` 并指定模型或模态范围，整号耗尽用 `quotaState: "exhausted"`。
 
 需要借用隔离会话预览媒体时，用提供方顶层 `mediaHosts` 指定域名，格式同 `permissions.network`。仅在未声明时回退到 `permissions.network`。`contributes.mediaResolvers` 是贡献目录中的名称列表，不能代替预览域名授权。
 

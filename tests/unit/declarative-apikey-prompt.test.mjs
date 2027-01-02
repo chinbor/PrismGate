@@ -47,6 +47,24 @@ const accountPrompt = {
   hideBaseUrl: true,
   extraFields: [
     {
+      key: 'templateId',
+      label: '运行模板',
+      type: 'select',
+      default: 'standard-gpu',
+      description: '按所选模板准备算力与模型目录',
+      options: [
+        {
+          value: 'standard-gpu',
+          label: '标准算力模板',
+          description: '包含图像与视频基础工作流',
+        },
+        {
+          value: 'lite-cpu',
+          label: '轻量模板',
+        },
+      ],
+    },
+    {
       key: 'instanceId',
       label: '绑定机器实例 ID',
       placeholder: '可选实例编号',
@@ -103,6 +121,29 @@ test('accountPrompt 新字段通过校验并完整保留', () => {
   assert.throws(() => validateAccountPrompt({ extraFields: [{ key: '1bad', label: '坏键' }] }));
   assert.throws(() => validateAccountPrompt({
     extraFields: Array.from({ length: 7 }, (_, i) => ({ key: 'field' + i, label: '字段' })),
+  }));
+  assert.throws(() => validateAccountPrompt({
+    extraFields: [{ key: 'tpl', label: '模板', type: 'checkbox' }],
+  }));
+  assert.throws(() => validateAccountPrompt({
+    extraFields: [{ key: 'tpl', label: '模板', type: 'select', options: [] }],
+  }));
+  assert.throws(() => validateAccountPrompt({
+    extraFields: [{
+      key: 'tpl',
+      label: '模板',
+      type: 'select',
+      default: 'missing',
+      options: [{ value: 'a', label: '方案 A' }],
+    }],
+  }));
+  assert.throws(() => validateAccountPrompt({
+    extraFields: [{
+      key: 'tpl',
+      label: '模板',
+      type: 'string',
+      options: [{ value: 'a', label: '方案 A' }],
+    }],
   }));
   assert.throws(() => validateAccountPrompt({ hideBaseUrl: 'yes' }));
   assert.throws(() => validateAccountMeta({ apiKey: 'secret' }));
@@ -234,6 +275,9 @@ test('桌面弹窗与账号卡片按 accountPrompt 声明渲染 extraFields 与 
   });
   assert.match(modal, /账号昵称/);
   assert.match(modal, /访问令牌/);
+  assert.match(modal, /运行模板/);
+  assert.match(modal, /标准算力模板/);
+  assert.match(modal, /包含图像与视频基础工作流/);
   assert.match(modal, /绑定机器实例 ID/);
   assert.match(modal, /区域/);
   assert.match(modal, /box-1/);
@@ -241,7 +285,13 @@ test('桌面弹窗与账号卡片按 accountPrompt 声明渲染 extraFields 与 
 
   const cards = render('PluginAccountsTab', {
     target,
-    rows: [{ id: 'a1', label: 'alpha', enabled: true, status: 'ok', meta: { instanceId: 'box-1', region: 'east' } }],
+    rows: [{
+      id: 'a1',
+      label: 'alpha',
+      enabled: true,
+      status: 'ok',
+      meta: { templateId: 'standard-gpu', instanceId: 'box-1', region: 'east' },
+    }],
     profiles: [],
     loaded: true,
     canWebLogin: false,
@@ -260,6 +310,7 @@ test('桌面弹窗与账号卡片按 accountPrompt 声明渲染 extraFields 与 
     onUpdateApiKey() {},
     onEditAlias() {},
   });
+  assert.match(cards, /运行模板: 标准算力模板/);
   assert.match(cards, /绑定机器实例 ID: box-1/);
   assert.match(cards, /区域: east/);
   assert.equal(readFileSync(join(root, 'desktop/src/modals/AccountModals.tsx'), 'utf8').includes('hideBaseUrl'), true);
