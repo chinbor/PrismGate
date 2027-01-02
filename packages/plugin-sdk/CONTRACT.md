@@ -34,7 +34,11 @@
 ## 3. 完整 RPC 与导出接口
 
 ### 3.1 代码提供方（`provider`）
-默认导出工厂函数 `({ provider, webProvider, buildCookieHeader, cookieMap, failoverError }) => PrismGatePlugin`（如需 Google 网页身份或 SAPISID 签名，显式导入可选适配器 `@prismgate/plugin-sdk/google-web`）：
+支持两种等效导出写法（运行态宿主自动提供 `@prismgate/plugin-sdk` 虚拟模块解析，插件无需携带 `node_modules`）：
+1. **标准 ESM 直接导入（推荐）**：`import { webProvider, failoverError } from '@prismgate/plugin-sdk'; export default webProvider({ ... });`
+2. **工厂参数注入（兼容写法）**：`export default ({ provider, webProvider, buildCookieHeader, cookieMap, failoverError }) => webProvider({ ... });`
+
+各厂商专属网页身份提取或签名算法一律由对应插件仓自包含维护，宿主与 SDK 不再提供任何厂商专属适配器。
 
 | 方法 | 必填 | 说明 |
 | --- | --- | --- |

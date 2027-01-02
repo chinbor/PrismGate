@@ -23,9 +23,7 @@ test('仓库外打包、离线安装、独立线程和 HTTP 路由', async (t) =
   npm(dir, 'install', '--ignore-scripts', './prismgate-plugin-sdk-1.0.0.tgz');
   const sdk = join(dir, 'node_modules/@prismgate/plugin-sdk');
   const { instantiate } = await import(pathToFileURL(join(sdk, 'instantiate.mjs')));
-  const google = await import(pathToFileURL(join(sdk, 'google-web.mjs')));
   assert.equal(instantiate(tools => tools.buildSapisidAuth), undefined);
-  assert.equal(typeof google.buildSapisidAuth, 'function');
   const sdkExports = await import(pathToFileURL(join(sdk, 'index.mjs')));
   const declarations = readFileSync(join(sdk, 'index.d.ts'), 'utf8');
   for (const [, name] of declarations.matchAll(/^export function (\w+)/gm)) {

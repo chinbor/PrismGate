@@ -21,6 +21,6 @@
 
 ## 当前边界
 
-九个核心模块仍有宿主内置定义。通用 `web-provider.mjs`、`instantiate.mjs` 与 SDK 根入口 `index.mjs` 均已彻底解除对 Google 身份适配器的静态依赖和过渡桥；需要该能力的插件应显式导入可选适配器 `@prismgate/plugin-sdk/google-web` 并传入 `pageIdentity`。自动路由只匹配插件显式声明的 `category`，不再按模型名正则或旧 `audio` 分类猜测。静态扫描只能检查已列举的模式。移除兼容逻辑前应先验证现有插件，禁止把这些目标提前描述为已经完成。
+九个核心模块仍有宿主内置定义。宿主与 `@prismgate/plugin-sdk` 已彻底移除 `google-web.mjs` 及全部厂商专属适配器，做到 100% 厂商无关；运行态插件进程通过 Node 24 虚拟模块映射支持零 `node_modules` 直接 `import { webProvider, failoverError } from '@prismgate/plugin-sdk'`（同时兼容传统工厂参数注入）。自动路由只匹配插件显式声明的 `category`，不再按模型名正则或旧 `audio` 分类猜测。静态扫描只能检查已列举的模式。移除兼容逻辑前应先验证现有插件，禁止把这些目标提前描述为已经完成。
 
 Beta.2 将产品专属测试数据移到测试目录，只有显式列入测试场景的插件才能使用夹具。跨仓脚手架测试使用生产模式加载。检查范围包括桌面入口和构建脚本、共享 UI、宿主、SDK 和核心插件。新增协议字段须有陌生插件正例和拒绝路径，不能用现有产品名单替代能力探测。

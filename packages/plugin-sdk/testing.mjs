@@ -5,12 +5,33 @@
  * `models()`、`accounts()`、`benefits`（`readAccountInfo`）与 `execute()`。
  */
 
+import { registerHooks } from 'node:module';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { evaluateCheckResult, inspect } from './check.mjs';
 import { contextCapabilities, submissionEvidence } from './context.mjs';
 import { instantiate } from './instantiate.mjs';
 import { validatePanelSchema, validatePluginKind } from './validation.mjs';
+
+let sdkHooksRegistered = false;
+function ensureVirtualSdkHooks() {
+  if (sdkHooksRegistered || typeof registerHooks !== 'function') return;
+  sdkHooksRegistered = true;
+  const map = new Map([
+    ['@prismgate/plugin-sdk', new URL('./index.mjs', import.meta.url).href],
+    ['@prismgate/plugin-sdk/instantiate', new URL('./instantiate.mjs', import.meta.url).href],
+    ['@prismgate/plugin-sdk/entitlement', new URL('./entitlement.mjs', import.meta.url).href],
+    ['@prismgate/plugin-sdk/validation', new URL('./validation.mjs', import.meta.url).href],
+    ['@prismgate/plugin-sdk/testing', new URL('./testing.mjs', import.meta.url).href],
+  ]);
+  registerHooks({
+    resolve(specifier, context, nextResolve) {
+      const mapped = map.get(specifier);
+      if (mapped) return { url: mapped, shortCircuit: true };
+      return nextResolve(specifier, context);
+    },
+  });
+}
 
 function cloneValue(value) {
   if (value === null || value === undefined || typeof value !== 'object') return value;
@@ -390,6 +411,7 @@ export async function runBlackboxContractTest(dir, { strict = false, security = 
     return { ok: true, id: manifest.id, version: manifest.version, pluginKind, codePlugin: false, checks };
   }
 
+  ensureVirtualSdkHooks();
   const entryPath = resolve(absDir, manifest.entry || 'index.mjs');
   const mod = await import(`${pathToFileURL(entryPath).href}?t=${Date.now()}`);
   const plugin = instantiate(mod.default ?? mod);
