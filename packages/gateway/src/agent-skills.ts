@@ -4,55 +4,491 @@ import os from 'node:os';
 import path from 'node:path';
 
 export const PRISM_SKILL_NAME = 'prismgate';
-export const PRISM_SKILL_VERSION = '1.0.0';
+export const PRISM_SKILL_VERSION = '1.1.0';
+const DEFAULT_KEY_FILE_PLACEHOLDER = '<前往「API 接入」签发子密钥并保存至本地文件后填入路径>';
+const TOML_BEGIN_MARKER = '# prismgate:begin (managed by PrismGate MCP & Skills)';
+const TOML_END_MARKER = '# prismgate:end';
 
-export type AgentSkillTargetId = 'claude' | 'codex' | 'cursor' | 'gemini-cli' | 'opencode';
+export type AgentTargetId =
+  | 'claude-code'
+  | 'claude-desktop'
+  | 'codex'
+  | 'antigravity'
+  | 'gemini-cli'
+  | 'opencode'
+  | 'pi'
+  | 'cursor'
+  | 'copilot'
+  | 'deepseek-harness'
+  | 'droid'
+  | 'qoder'
+  | 'qoder-cn'
+  | 'grok-cli'
+  | 'zcode'
+  | 'workbuddy'
+  | 'workbuddy-ai'
+  | 'codebuddy'
+  | 'openmausbot'
+  | 'trae-cn'
+  | 'qwen'
+  | 'kimi'
+  | 'cline'
+  | 'windsurf'
+  | 'zed';
 
-export type AgentSkillTargetDef = {
-  id: AgentSkillTargetId;
+export type AgentSkillTargetId = AgentTargetId;
+
+export type McpConfigFormat = 'mcpServers' | 'opencode' | 'codex-toml' | 'zcode';
+
+export type AgentTargetDef = {
+  id: AgentTargetId;
   label: string;
   description: string;
-  relativeRoot: string;
-  relativeSkillsDir: string;
+  detectPaths: (homeDir: string, env: NodeJS.ProcessEnv, platform: NodeJS.Platform) => string[];
+  skillDir: ((homeDir: string, env: NodeJS.ProcessEnv, platform: NodeJS.Platform) => string) | null;
+  mcpConfig:
+    | {
+        format: McpConfigFormat;
+        configPath: (homeDir: string, env: NodeJS.ProcessEnv, platform: NodeJS.Platform) => string;
+        note: string;
+      }
+    | null;
 };
 
-export const AGENT_SKILL_TARGETS: readonly AgentSkillTargetDef[] = [
+function resolveAppDataDir(homeDir: string, env: NodeJS.ProcessEnv, platform: NodeJS.Platform): string {
+  if (platform === 'win32') {
+    return env.APPDATA && env.APPDATA.trim() ? env.APPDATA.trim() : path.join(homeDir, 'AppData', 'Roaming');
+  }
+  if (platform === 'darwin') {
+    return path.join(homeDir, 'Library', 'Application Support');
+  }
+  return env.XDG_CONFIG_HOME && env.XDG_CONFIG_HOME.trim()
+    ? env.XDG_CONFIG_HOME.trim()
+    : path.join(homeDir, '.config');
+}
+
+function resolveEnvDir(env: NodeJS.ProcessEnv, key: string, fallback: string): string {
+  const val = env[key];
+  return typeof val === 'string' && val.trim() ? path.resolve(val.trim()) : fallback;
+}
+
+function resolveClaudeDesktopConfigDir(
+  homeDir: string,
+  env: NodeJS.ProcessEnv,
+  platform: NodeJS.Platform,
+): string {
+  if (platform === 'win32') {
+    const appData = resolveAppDataDir(homeDir, env, platform);
+    const classicDir = path.join(appData, 'Claude');
+    if (fs.existsSync(classicDir)) return classicDir;
+
+    const localAppData =
+      env.LOCALAPPDATA && env.LOCALAPPDATA.trim()
+        ? env.LOCALAPPDATA.trim()
+        : path.join(homeDir, 'AppData', 'Local');
+    const packagesDir = path.join(localAppData, 'Packages');
+    if (fs.existsSync(packagesDir)) {
+      try {
+        const entries = fs.readdirSync(packagesDir, { withFileTypes: true });
+        for (const entry of entries) {
+          if (!entry.isDirectory() || !entry.name.startsWith('Claude_')) continue;
+          const msixDir = path.join(packagesDir, entry.name, 'LocalCache', 'Roaming', 'Claude');
+          if (fs.existsSync(msixDir)) return msixDir;
+        }
+      } catch {}
+    }
+    return classicDir;
+  }
+  return path.join(resolveAppDataDir(homeDir, env, platform), 'Claude');
+}
+
+function resolveQoderCnDir(homeDir: string, env: NodeJS.ProcessEnv): string {
+  if (env.QODERCN_CONFIG_DIR && env.QODERCN_CONFIG_DIR.trim()) {
+    return path.resolve(env.QODERCN_CONFIG_DIR.trim());
+  }
+  const dashed = path.join(homeDir, '.qoder-cn');
+  if (fs.existsSync(dashed)) return dashed;
+  const plain = path.join(homeDir, '.qodercn');
+  if (fs.existsSync(plain)) return plain;
+  return dashed;
+}
+
+function resolveKimiDir(homeDir: string, env: NodeJS.ProcessEnv): string {
+  if (env.KIMI_CODE_HOME && env.KIMI_CODE_HOME.trim()) {
+    return path.resolve(env.KIMI_CODE_HOME.trim());
+  }
+  const v2 = path.join(homeDir, '.kimi-code');
+  if (fs.existsSync(v2)) return v2;
+  if (env.KIMI_SHARE_DIR && env.KIMI_SHARE_DIR.trim()) {
+    return path.resolve(env.KIMI_SHARE_DIR.trim());
+  }
+  return path.join(homeDir, '.kimi');
+}
+
+export const AGENT_TARGETS: readonly AgentTargetDef[] = [
   {
-    id: 'claude',
+    id: 'claude-code',
     label: 'Claude Code',
-    description: '写入 ~/.claude/skills/prismgate，Claude Code 新会话自动发现技能。',
-    relativeRoot: '.claude',
-    relativeSkillsDir: path.join('.claude', 'skills'),
+    description: 'Anthropic CLI Agent，支持全局 skills 符号链接与 ~/.claude.json MCP 配置。',
+    detectPaths: (home, env) => [
+      resolveEnvDir(env, 'CLAUDE_CONFIG_DIR', path.join(home, '.claude')),
+      path.join(home, '.claude.json'),
+    ],
+    skillDir: (home, env) => path.join(resolveEnvDir(env, 'CLAUDE_CONFIG_DIR', path.join(home, '.claude')), 'skills'),
+    mcpConfig: {
+      format: 'mcpServers',
+      configPath: (home) => path.join(home, '.claude.json'),
+      note: '合并写入 ~/.claude.json 的 mcpServers.prismgate',
+    },
+  },
+  {
+    id: 'claude-desktop',
+    label: 'Claude Desktop',
+    description: 'Claude 桌面客户端，与 Claude Code 共用 ~/.claude/skills 并同步 claude_desktop_config.json。',
+    detectPaths: (home, env, platform) => [resolveClaudeDesktopConfigDir(home, env, platform)],
+    skillDir: (home, env) => path.join(resolveEnvDir(env, 'CLAUDE_CONFIG_DIR', path.join(home, '.claude')), 'skills'),
+    mcpConfig: {
+      format: 'mcpServers',
+      configPath: (home, env, platform) =>
+        path.join(resolveClaudeDesktopConfigDir(home, env, platform), 'claude_desktop_config.json'),
+      note: '合并写入 claude_desktop_config.json 的 mcpServers.prismgate',
+    },
   },
   {
     id: 'codex',
     label: 'Codex',
-    description: '写入 ~/.codex/skills/prismgate，Codex CLI 与桌面端自动加载。',
-    relativeRoot: '.codex',
-    relativeSkillsDir: path.join('.codex', 'skills'),
+    description: 'OpenAI Codex CLI / 桌面端，支持 skills 符号链接与 config.toml MCP 托管块。',
+    detectPaths: (home, env) => [resolveEnvDir(env, 'CODEX_HOME', path.join(home, '.codex'))],
+    skillDir: (home, env) => path.join(resolveEnvDir(env, 'CODEX_HOME', path.join(home, '.codex')), 'skills'),
+    mcpConfig: {
+      format: 'codex-toml',
+      configPath: (home, env) => path.join(resolveEnvDir(env, 'CODEX_HOME', path.join(home, '.codex')), 'config.toml'),
+      note: '以托管注释块写入 ~/.codex/config.toml 的 [mcp_servers.prismgate]',
+    },
   },
   {
-    id: 'cursor',
-    label: 'Cursor',
-    description: '写入 ~/.cursor/skills/prismgate，Cursor Agent 对话按需触发。',
-    relativeRoot: '.cursor',
-    relativeSkillsDir: path.join('.cursor', 'skills'),
+    id: 'antigravity',
+    label: 'Antigravity',
+    description: 'Antigravity 应用与 CLI，支持 ~/.gemini/config/skills 与 mcp_config.json。',
+    detectPaths: (home) => [
+      path.join(home, '.gemini', 'antigravity'),
+      path.join(home, '.gemini', 'antigravity-cli'),
+      path.join(home, '.gemini', 'config'),
+    ],
+    skillDir: (home) => path.join(home, '.gemini', 'config', 'skills'),
+    mcpConfig: {
+      format: 'mcpServers',
+      configPath: (home) => path.join(home, '.gemini', 'config', 'mcp_config.json'),
+      note: '合并写入 ~/.gemini/config/mcp_config.json 的 mcpServers.prismgate',
+    },
   },
   {
     id: 'gemini-cli',
-    label: 'Gemini / Antigravity',
-    description: '写入 ~/.gemini/skills/prismgate，支持 Gemini CLI 与 Antigravity。',
-    relativeRoot: '.gemini',
-    relativeSkillsDir: path.join('.gemini', 'skills'),
+    label: 'Gemini CLI',
+    description: 'CLI Agent，支持 ~/.gemini/skills 符号链接与 ~/.gemini/settings.json。',
+    detectPaths: (home) => [path.join(home, '.gemini', 'settings.json')],
+    skillDir: (home) => path.join(home, '.gemini', 'skills'),
+    mcpConfig: {
+      format: 'mcpServers',
+      configPath: (home) => path.join(home, '.gemini', 'settings.json'),
+      note: '合并写入 ~/.gemini/settings.json 的 mcpServers.prismgate',
+    },
   },
   {
     id: 'opencode',
     label: 'OpenCode',
-    description: '写入 ~/.config/opencode/skills/prismgate，供 OpenCode Agent 调用。',
-    relativeRoot: path.join('.config', 'opencode'),
-    relativeSkillsDir: path.join('.config', 'opencode', 'skills'),
+    description: 'OpenCode Agent，支持 skills 符号链接与 opencode.json 本地 MCP 节点。',
+    detectPaths: (home) => [path.join(home, '.config', 'opencode')],
+    skillDir: (home) => path.join(home, '.config', 'opencode', 'skills'),
+    mcpConfig: {
+      format: 'opencode',
+      configPath: (home) => path.join(home, '.config', 'opencode', 'opencode.json'),
+      note: '合并写入 ~/.config/opencode/opencode.json 的 mcp.prismgate',
+    },
+  },
+  {
+    id: 'pi',
+    label: 'Pi',
+    description: 'Pi Coding Agent，支持 ~/.pi/agent/skills 符号链接与 ~/.pi/agent/mcp.json。',
+    detectPaths: (home, env) => [
+      resolveEnvDir(env, 'PI_CODING_AGENT_DIR', path.join(home, '.pi', 'agent')),
+      path.join(home, '.pi'),
+    ],
+    skillDir: (home, env) =>
+      path.join(resolveEnvDir(env, 'PI_CODING_AGENT_DIR', path.join(home, '.pi', 'agent')), 'skills'),
+    mcpConfig: {
+      format: 'mcpServers',
+      configPath: (home, env) =>
+        path.join(resolveEnvDir(env, 'PI_CODING_AGENT_DIR', path.join(home, '.pi', 'agent')), 'mcp.json'),
+      note: '合并写入 ~/.pi/agent/mcp.json 的 mcpServers.prismgate',
+    },
+  },
+  {
+    id: 'cursor',
+    label: 'Cursor',
+    description: 'Cursor IDE Agent，支持 ~/.cursor/skills 符号链接与 ~/.cursor/mcp.json。',
+    detectPaths: (home) => [path.join(home, '.cursor')],
+    skillDir: (home) => path.join(home, '.cursor', 'skills'),
+    mcpConfig: {
+      format: 'mcpServers',
+      configPath: (home) => path.join(home, '.cursor', 'mcp.json'),
+      note: '合并写入 ~/.cursor/mcp.json 的 mcpServers.prismgate',
+    },
+  },
+  {
+    id: 'copilot',
+    label: 'GitHub Copilot',
+    description: 'GitHub Copilot CLI / IDE，支持 ~/.copilot/skills 与 mcp-config.json。',
+    detectPaths: (home, env) => [resolveEnvDir(env, 'COPILOT_HOME', path.join(home, '.copilot'))],
+    skillDir: (home, env) => path.join(resolveEnvDir(env, 'COPILOT_HOME', path.join(home, '.copilot')), 'skills'),
+    mcpConfig: {
+      format: 'mcpServers',
+      configPath: (home, env) =>
+        path.join(resolveEnvDir(env, 'COPILOT_HOME', path.join(home, '.copilot')), 'mcp-config.json'),
+      note: '合并写入 ~/.copilot/mcp-config.json 的 mcpServers.prismgate',
+    },
+  },
+  {
+    id: 'deepseek-harness',
+    label: 'DeepSeek Harness',
+    description: 'DeepSeek Harness（dsh），支持 ~/.dsh/skills 符号链接与 ~/.dsh/mcp.json MCP 同步。',
+    detectPaths: (home, env) => [resolveEnvDir(env, 'DSH_HOME', path.join(home, '.dsh'))],
+    skillDir: (home, env) => path.join(resolveEnvDir(env, 'DSH_HOME', path.join(home, '.dsh')), 'skills'),
+    mcpConfig: {
+      format: 'mcpServers',
+      configPath: (home, env) => path.join(resolveEnvDir(env, 'DSH_HOME', path.join(home, '.dsh')), 'mcp.json'),
+      note: '合并写入 ~/.dsh/mcp.json 的 mcpServers.prismgate',
+    },
+  },
+  {
+    id: 'droid',
+    label: 'Droid',
+    description: 'Factory Droid CLI，支持 ~/.factory/skills 符号链接与 ~/.factory/mcp.json。',
+    detectPaths: (home, env) => [
+      env.FACTORY_HOME_OVERRIDE && env.FACTORY_HOME_OVERRIDE.trim()
+        ? path.join(path.resolve(env.FACTORY_HOME_OVERRIDE.trim()), '.factory')
+        : path.join(home, '.factory'),
+    ],
+    skillDir: (home, env) =>
+      path.join(
+        env.FACTORY_HOME_OVERRIDE && env.FACTORY_HOME_OVERRIDE.trim()
+          ? path.join(path.resolve(env.FACTORY_HOME_OVERRIDE.trim()), '.factory')
+          : path.join(home, '.factory'),
+        'skills',
+      ),
+    mcpConfig: {
+      format: 'mcpServers',
+      configPath: (home, env) =>
+        path.join(
+          env.FACTORY_HOME_OVERRIDE && env.FACTORY_HOME_OVERRIDE.trim()
+            ? path.join(path.resolve(env.FACTORY_HOME_OVERRIDE.trim()), '.factory')
+            : path.join(home, '.factory'),
+          'mcp.json',
+        ),
+      note: '合并写入 ~/.factory/mcp.json 的 mcpServers.prismgate',
+    },
+  },
+  {
+    id: 'qoder',
+    label: 'Qoder',
+    description: 'Qoder 国际版，支持 ~/.qoder/skills 符号链接与 settings.json MCP 同步。',
+    detectPaths: (home, env) => [resolveEnvDir(env, 'QODER_CONFIG_DIR', path.join(home, '.qoder'))],
+    skillDir: (home, env) => path.join(resolveEnvDir(env, 'QODER_CONFIG_DIR', path.join(home, '.qoder')), 'skills'),
+    mcpConfig: {
+      format: 'mcpServers',
+      configPath: (home, env) =>
+        path.join(resolveEnvDir(env, 'QODER_CONFIG_DIR', path.join(home, '.qoder')), 'settings.json'),
+      note: '合并写入 ~/.qoder/settings.json 的 mcpServers.prismgate',
+    },
+  },
+  {
+    id: 'qoder-cn',
+    label: 'Qoder CN',
+    description: 'Qoder 国内版，支持 ~/.qoder-cn/skills 符号链接与 settings.json MCP 同步。',
+    detectPaths: (home, env) => [
+      resolveQoderCnDir(home, env),
+      path.join(home, '.qodercn'),
+      path.join(home, '.qoder-cn'),
+    ],
+    skillDir: (home, env) => path.join(resolveQoderCnDir(home, env), 'skills'),
+    mcpConfig: {
+      format: 'mcpServers',
+      configPath: (home, env) => path.join(resolveQoderCnDir(home, env), 'settings.json'),
+      note: '合并写入 Qoder CN settings.json 的 mcpServers.prismgate',
+    },
+  },
+  {
+    id: 'grok-cli',
+    label: 'Grok Build CLI',
+    description: 'Grok Build CLI，支持 ~/.grok/skills 符号链接与 config.toml MCP 托管块。',
+    detectPaths: (home, env) => [resolveEnvDir(env, 'GROK_HOME', path.join(home, '.grok'))],
+    skillDir: (home, env) => path.join(resolveEnvDir(env, 'GROK_HOME', path.join(home, '.grok')), 'skills'),
+    mcpConfig: {
+      format: 'codex-toml',
+      configPath: (home, env) =>
+        path.join(resolveEnvDir(env, 'GROK_HOME', path.join(home, '.grok')), 'config.toml'),
+      note: '以托管注释块写入 ~/.grok/config.toml 的 [mcp_servers.prismgate]',
+    },
+  },
+  {
+    id: 'zcode',
+    label: 'ZCode',
+    description: 'ZCode 桌面客户端，支持 ~/.zcode/skills 符号链接与 cli/config.json MCP 配置。',
+    detectPaths: (home) => [path.join(home, '.zcode')],
+    skillDir: (home) => path.join(home, '.zcode', 'skills'),
+    mcpConfig: {
+      format: 'zcode',
+      configPath: (home) => path.join(home, '.zcode', 'cli', 'config.json'),
+      note: '合并写入 ~/.zcode/cli/config.json 的 mcp.servers.prismgate',
+    },
+  },
+  {
+    id: 'workbuddy',
+    label: 'WorkBuddy',
+    description: 'WorkBuddy 客户端，支持 ~/.workbuddy/skills 符号链接与 mcp.json。',
+    detectPaths: (home, env) => [resolveEnvDir(env, 'WORKBUDDY_CONFIG_DIR', path.join(home, '.workbuddy'))],
+    skillDir: (home, env) =>
+      path.join(resolveEnvDir(env, 'WORKBUDDY_CONFIG_DIR', path.join(home, '.workbuddy')), 'skills'),
+    mcpConfig: {
+      format: 'mcpServers',
+      configPath: (home, env) =>
+        path.join(resolveEnvDir(env, 'WORKBUDDY_CONFIG_DIR', path.join(home, '.workbuddy')), 'mcp.json'),
+      note: '合并写入 ~/.workbuddy/mcp.json 的 mcpServers.prismgate',
+    },
+  },
+  {
+    id: 'workbuddy-ai',
+    label: 'WorkBuddy AI',
+    description: 'WorkBuddy 国际版，支持 ~/.workbuddy-ai/skills 符号链接与 mcp.json。',
+    detectPaths: (home) => [path.join(home, '.workbuddy-ai')],
+    skillDir: (home) => path.join(home, '.workbuddy-ai', 'skills'),
+    mcpConfig: {
+      format: 'mcpServers',
+      configPath: (home) => path.join(home, '.workbuddy-ai', 'mcp.json'),
+      note: '合并写入 ~/.workbuddy-ai/mcp.json 的 mcpServers.prismgate',
+    },
+  },
+  {
+    id: 'codebuddy',
+    label: 'CodeBuddy',
+    description: 'CodeBuddy CLI / IDE，支持 ~/.codebuddy/skills 符号链接与 .mcp.json / mcp.json。',
+    detectPaths: (home, env) => [resolveEnvDir(env, 'CODEBUDDY_CONFIG_DIR', path.join(home, '.codebuddy'))],
+    skillDir: (home, env) =>
+      path.join(resolveEnvDir(env, 'CODEBUDDY_CONFIG_DIR', path.join(home, '.codebuddy')), 'skills'),
+    mcpConfig: {
+      format: 'mcpServers',
+      configPath: (home, env) => {
+        const dir = resolveEnvDir(env, 'CODEBUDDY_CONFIG_DIR', path.join(home, '.codebuddy'));
+        for (const name of ['.mcp.json', 'mcp.json']) {
+          const candidate = path.join(dir, name);
+          if (fs.existsSync(candidate)) return candidate;
+        }
+        return path.join(dir, '.mcp.json');
+      },
+      note: '合并写入 ~/.codebuddy/.mcp.json 的 mcpServers.prismgate',
+    },
+  },
+  {
+    id: 'openmausbot',
+    label: 'OpenMausBot',
+    description: 'OpenMausBot 平台，支持 ~/.openmausbot/imported-skills 符号链接。',
+    detectPaths: (home, env) => [resolveEnvDir(env, 'OMB_DATA_DIR', path.join(home, '.openmausbot'))],
+    skillDir: (home, env) =>
+      path.join(resolveEnvDir(env, 'OMB_DATA_DIR', path.join(home, '.openmausbot')), 'imported-skills'),
+    mcpConfig: null,
+  },
+  {
+    id: 'trae-cn',
+    label: 'TRAE CN',
+    description: 'TRAE 国内版 IDE，支持 ~/.trae-cn/skills 与 User/mcp.json 自动配置。',
+    detectPaths: (home, env, platform) => [
+      path.join(home, '.trae-cn'),
+      path.join(resolveAppDataDir(home, env, platform), 'Trae CN'),
+    ],
+    skillDir: (home) => path.join(home, '.trae-cn', 'skills'),
+    mcpConfig: {
+      format: 'mcpServers',
+      configPath: (home, env, platform) =>
+        path.join(resolveAppDataDir(home, env, platform), 'Trae CN', 'User', 'mcp.json'),
+      note: '合并写入 Trae CN/User/mcp.json 的 mcpServers.prismgate',
+    },
+  },
+  {
+    id: 'qwen',
+    label: 'Qwen Code',
+    description: 'Qwen Code CLI，支持 ~/.qwen/skills 符号链接与 settings.json MCP 配置。',
+    detectPaths: (home, env) => [resolveEnvDir(env, 'QWEN_HOME', path.join(home, '.qwen'))],
+    skillDir: (home, env) => path.join(resolveEnvDir(env, 'QWEN_HOME', path.join(home, '.qwen')), 'skills'),
+    mcpConfig: {
+      format: 'mcpServers',
+      configPath: (home, env) => path.join(resolveEnvDir(env, 'QWEN_HOME', path.join(home, '.qwen')), 'settings.json'),
+      note: '合并写入 ~/.qwen/settings.json 的 mcpServers.prismgate',
+    },
+  },
+  {
+    id: 'kimi',
+    label: 'Kimi Code',
+    description: 'Kimi Code CLI / 桌面端，支持 ~/.kimi-code/skills 与 mcp.json。',
+    detectPaths: (home, env) => [
+      resolveKimiDir(home, env),
+      path.join(home, '.kimi-code'),
+      path.join(home, '.kimi'),
+    ],
+    skillDir: (home, env) => path.join(resolveKimiDir(home, env), 'skills'),
+    mcpConfig: {
+      format: 'mcpServers',
+      configPath: (home, env) => path.join(resolveKimiDir(home, env), 'mcp.json'),
+      note: '合并写入 Kimi Code mcp.json 的 mcpServers.prismgate',
+    },
+  },
+  {
+    id: 'cline',
+    label: 'Cline',
+    description: 'Cline CLI，支持 ~/.cline/skills 符号链接与 data/settings/cline_mcp_settings.json。',
+    detectPaths: (home, env) => [resolveEnvDir(env, 'CLINE_DIR', path.join(home, '.cline'))],
+    skillDir: (home, env) => path.join(resolveEnvDir(env, 'CLINE_DIR', path.join(home, '.cline')), 'skills'),
+    mcpConfig: {
+      format: 'mcpServers',
+      configPath: (home, env) => {
+        if (env.CLINE_MCP_SETTINGS_PATH && env.CLINE_MCP_SETTINGS_PATH.trim()) {
+          return path.resolve(env.CLINE_MCP_SETTINGS_PATH.trim());
+        }
+        const dataDir =
+          env.CLINE_DATA_DIR && env.CLINE_DATA_DIR.trim()
+            ? path.resolve(env.CLINE_DATA_DIR.trim())
+            : path.join(resolveEnvDir(env, 'CLINE_DIR', path.join(home, '.cline')), 'data');
+        return path.join(dataDir, 'settings', 'cline_mcp_settings.json');
+      },
+      note: '合并写入 cline_mcp_settings.json 的 mcpServers.prismgate',
+    },
+  },
+  {
+    id: 'windsurf',
+    label: 'Windsurf',
+    description: 'Windsurf IDE，支持 ~/.codeium/windsurf/skills 与 mcp_config.json。',
+    detectPaths: (home) => [path.join(home, '.codeium', 'windsurf')],
+    skillDir: (home) => path.join(home, '.codeium', 'windsurf', 'skills'),
+    mcpConfig: {
+      format: 'mcpServers',
+      configPath: (home) => path.join(home, '.codeium', 'windsurf', 'mcp_config.json'),
+      note: '合并写入 ~/.codeium/windsurf/mcp_config.json 的 mcpServers.prismgate',
+    },
+  },
+  {
+    id: 'zed',
+    label: 'Zed',
+    description: 'Zed 编辑器，支持 ~/.agents/skills 共享技能目录符号链接。',
+    detectPaths: (home, env, platform) => [
+      path.join(home, '.config', 'zed'),
+      path.join(resolveAppDataDir(home, env, platform), 'Zed'),
+    ],
+    skillDir: (home) => path.join(home, '.agents', 'skills'),
+    mcpConfig: null,
   },
 ];
+
+// 兼容旧名称导出
+export const AGENT_SKILL_TARGETS = AGENT_TARGETS;
 
 export type SkillPolicyConfig = {
   exposeImage?: boolean;
@@ -68,18 +504,81 @@ export type RenderSkillOptions = {
   config?: SkillPolicyConfig | null;
 };
 
-export type AgentSkillTargetStatus = {
-  id: AgentSkillTargetId;
+export type CustomSkillTarget = {
+  id: string;
+  label: string;
+  skillsDir: string;
+};
+
+export type LibraryOptions = RenderSkillOptions & {
+  libraryRoot?: string;
+  entryPath?: string;
+  nodePath?: string;
+  apiKeyFile?: string;
+  homeDir?: string;
+  env?: NodeJS.ProcessEnv;
+  platform?: NodeJS.Platform;
+  customTargets?: CustomSkillTarget[];
+};
+
+export type SkillLinkStatus = 'linked' | 'copied' | 'drifted' | 'unlinked' | 'unsupported';
+export type McpSyncStatus = 'synced' | 'outdated' | 'unconfigured' | 'conflict' | 'unsupported';
+
+export type AgentIntegrationStatus = {
+  id: string;
   label: string;
   description: string;
-  skillsDir: string;
-  installDir: string;
-  skillFilePath: string;
   detected: boolean;
-  installed: boolean;
-  upToDate: boolean;
-  installedVersion: string | null;
+  isCustom?: boolean;
+  skill: {
+    supported: boolean;
+    status: SkillLinkStatus;
+    skillsDir: string | null;
+    installDir: string | null;
+    linkTarget: string | null;
+    installedVersion: string | null;
+  };
+  mcp: {
+    supported: boolean;
+    status: McpSyncStatus;
+    configPath: string | null;
+    format: McpConfigFormat | null;
+    note: string | null;
+  };
 };
+
+export type AgentLibraryPaths = {
+  libraryRoot: string;
+  skillsRoot: string;
+  skillDir: string;
+  skillFilePath: string;
+  scriptFilePath: string;
+  mcpRoot: string;
+  mcpManifestPath: string;
+};
+
+export function resolveDefaultLibraryRoot(serviceHome?: string): string {
+  if (typeof serviceHome === 'string' && serviceHome.trim()) {
+    return path.join(path.resolve(serviceHome), 'agent-library');
+  }
+  return path.join(os.tmpdir(), 'prismgate-agent-library');
+}
+
+export function resolveLibraryPaths(libraryRoot: string): AgentLibraryPaths {
+  const root = path.resolve(libraryRoot);
+  const skillsRoot = path.join(root, 'skills');
+  const skillDir = path.join(skillsRoot, PRISM_SKILL_NAME);
+  const mcpRoot = path.join(root, 'mcp');
+  return {
+    libraryRoot: root,
+    skillsRoot,
+    skillDir,
+    skillFilePath: path.join(skillDir, 'SKILL.md'),
+    scriptFilePath: path.join(skillDir, 'scripts', 'prismgate.mjs'),
+    mcpRoot,
+    mcpManifestPath: path.join(mcpRoot, 'prismgate.json'),
+  };
+}
 
 export function normalizeLocalBaseUrl(raw?: string): string {
   const candidate = typeof raw === 'string' && raw.trim() ? raw.trim() : 'http://127.0.0.1:18998';
@@ -172,23 +671,24 @@ description: 调用本机 PrismGate 多模态聚合网关执行图片生成、�
 metadata:
   version: "${PRISM_SKILL_VERSION}"
   gateway: "${baseUrl}"
+  managed_by: "prismgate-library"
 ---
 
 # PrismGate 本机多模态技能
 
-通过随技能附带的零依赖脚本 \`scripts/prismgate.mjs\` 直接调用本机 PrismGate HTTP 网关（默认 \`${baseUrl}\`），无需常驻 MCP 子进程，也不占用长驻上下文。
+通过随技能附带的零依赖脚本 \`scripts/prismgate.mjs\` 直接调用本机 PrismGate HTTP 网关（默认 \`${baseUrl}\`），无需常驻 MCP 子进程，也不占用长驻上下文。本技能由 PrismGate 托管库统一维护，并通过符号链接分发到各 Agent。
 
 ## 当前可用能力
 
 ${capabilityLines}
 
-## 前置鉴权（必填，禁止明文写入技能文件）
+## 鉴权说明（已自动就绪，禁止明文写入技能文件）
 
-调用前请确保已通过以下任一环境变量提供从 PrismGate「API 接入」页面签发的本机子密钥：
+本技能已自动关联本机专用子密钥文件（仅当前用户可读，不含明文密钥），通常**无需手动配置环境变量**即可直接运行。如需覆盖或切换到其他子密钥，支持以下环境变量（优先级从高到低）：
 
-- **推荐**：\`PRISMGATE_API_KEY_FILE\` 指向仅当前用户可读的本地密钥文件路径
-- **备选**：\`PRISMGATE_API_KEY\` 直接传入子密钥（仅限当前进程环境变量，不要写入仓库或日志）
-- **可选**：\`PRISMGATE_API_BASE\` 覆盖本机网关地址（仅允许 \`http://127.0.0.1:<port>\`，默认 \`${baseUrl}\`）
+- \`PRISMGATE_API_KEY\`：直接传入子密钥（仅限当前进程环境变量，不要写入仓库或日志）
+- \`PRISMGATE_API_KEY_FILE\`：指向自定义本地密钥文件路径
+- \`PRISMGATE_API_BASE\`：覆盖本机网关地址（仅允许 \`http://127.0.0.1:<port>\`，默认 \`${baseUrl}\`）
 
 ## 常用命令
 
@@ -205,8 +705,10 @@ ${examples.join('\n')}
 `;
 }
 
-export function renderSkillScript(options: { baseUrl?: string } = {}): string {
+export function renderSkillScript(options: { baseUrl?: string; apiKeyFile?: string } = {}): string {
   const defaultBaseUrl = normalizeLocalBaseUrl(options.baseUrl);
+  const defaultKeyFile =
+    typeof options.apiKeyFile === 'string' && options.apiKeyFile.trim() ? options.apiKeyFile.trim() : '';
   return `#!/usr/bin/env node
 // PrismGate Agent Skill CLI v${PRISM_SKILL_VERSION}
 // 零外部依赖，仅支持连接本机 127.0.0.1 PrismGate 网关。
@@ -216,6 +718,7 @@ import { tmpdir } from 'node:os';
 import { setTimeout as wait } from 'node:timers/promises';
 
 const DEFAULT_BASE = ${JSON.stringify(defaultBaseUrl)};
+const DEFAULT_KEY_FILE = ${JSON.stringify(defaultKeyFile)};
 const ROUTES = {
   image: '/v1/images/tasks',
   video: '/v1/videos',
@@ -281,13 +784,13 @@ function resolveRoot() {
 }
 
 async function resolveKey() {
-  const keyFile = process.env.PRISMGATE_API_KEY_FILE || process.env.GM_API_KEY_FILE;
+  const keyFile = process.env.PRISMGATE_API_KEY_FILE || process.env.GM_API_KEY_FILE || DEFAULT_KEY_FILE;
   const direct = process.env.PRISMGATE_API_KEY || process.env.GM_API_KEY;
   if (direct && direct.trim()) return direct.trim();
   if (keyFile && keyFile.trim()) {
     return (await readFile(keyFile.trim(), 'utf8')).trim();
   }
-  throw new Error('未配置本机子密钥，请设置 PRISMGATE_API_KEY_FILE 或 PRISMGATE_API_KEY');
+  throw new Error('未配置本机子密钥，请打开 PrismGate「MCP & Skills」自动生成或设置 PRISMGATE_API_KEY_FILE');
 }
 
 async function request(root, key, pathname, data, raw = false) {
@@ -524,6 +1027,110 @@ main().catch((err) => {
 `;
 }
 
+export function buildMcpServerDefinition(options: {
+  baseUrl?: string;
+  nodePath?: string;
+  entryPath?: string;
+  apiKeyFile?: string;
+}): {
+  command: string;
+  args: string[];
+  env: {
+    PRISMGATE_API_BASE: string;
+    PRISMGATE_API_KEY_FILE: string;
+  };
+} {
+  const baseUrl = normalizeLocalBaseUrl(options.baseUrl);
+  const command = typeof options.nodePath === 'string' && options.nodePath.trim() ? options.nodePath.trim() : 'node';
+  const entryPath =
+    typeof options.entryPath === 'string' && options.entryPath.trim()
+      ? options.entryPath.trim()
+      : '<prismgate-mcp-entry.mjs>';
+  const keyFile =
+    typeof options.apiKeyFile === 'string' && options.apiKeyFile.trim()
+      ? options.apiKeyFile.trim()
+      : DEFAULT_KEY_FILE_PLACEHOLDER;
+  return {
+    command,
+    args: [entryPath],
+    env: {
+      PRISMGATE_API_BASE: baseUrl,
+      PRISMGATE_API_KEY_FILE: keyFile,
+    },
+  };
+}
+
+export function renderMcpLibraryManifest(options: {
+  baseUrl?: string;
+  nodePath?: string;
+  entryPath?: string;
+  apiKeyFile?: string;
+}): string {
+  const server = buildMcpServerDefinition(options);
+  return (
+    JSON.stringify(
+      {
+        managedBy: 'prismgate-library',
+        version: PRISM_SKILL_VERSION,
+        mcpServers: {
+          prismgate: server,
+        },
+      },
+      null,
+      2,
+    ) + '\n'
+  );
+}
+
+function writeFileIfChanged(filePath: string, content: string): boolean {
+  fs.mkdirSync(path.dirname(filePath), { recursive: true });
+  if (fs.existsSync(filePath)) {
+    try {
+      const existing = fs.readFileSync(filePath, 'utf8');
+      if (existing === content) return false;
+    } catch {}
+  }
+  fs.writeFileSync(filePath, content, 'utf8');
+  return true;
+}
+
+export function ensureAgentLibrary(options: LibraryOptions = {}): {
+  paths: AgentLibraryPaths;
+  skillMarkdown: string;
+  scriptSource: string;
+  mcpManifest: string;
+  updated: boolean;
+} {
+  const baseUrl = normalizeLocalBaseUrl(options.baseUrl);
+  const paths = resolveLibraryPaths(options.libraryRoot || resolveDefaultLibraryRoot());
+  const skillMarkdown = renderSkillMarkdown({ ...options, baseUrl });
+  const scriptSource = renderSkillScript({ baseUrl, apiKeyFile: options.apiKeyFile });
+  const mcpManifest = renderMcpLibraryManifest({
+    baseUrl,
+    nodePath: options.nodePath,
+    entryPath: options.entryPath,
+    apiKeyFile: options.apiKeyFile,
+  });
+
+  const c1 = writeFileIfChanged(paths.skillFilePath, skillMarkdown);
+  const c2 = writeFileIfChanged(paths.scriptFilePath, scriptSource);
+  const c3 = writeFileIfChanged(paths.mcpManifestPath, mcpManifest);
+
+  if (process.platform !== 'win32') {
+    try {
+      fs.chmodSync(paths.scriptFilePath, 0o755);
+    } catch {}
+  }
+
+  return {
+    paths,
+    skillMarkdown,
+    scriptSource,
+    mcpManifest,
+    updated: c1 || c2 || c3,
+  };
+}
+
 function sha256(text: string): string {
   return crypto.createHash('sha256').update(text, 'utf8').digest('hex');
 }
@@ -531,6 +1138,14 @@ function sha256(text: string): string {
 function extractInstalledVersion(markdown: string): string | null {
   const match = markdown.match(/^\s*version:\s*"?([0-9A-Za-z._-]+)"?\s*$/m);
   return match ? match[1] : null;
+}
+
+function normalizePathForCompare(p: string): string {
+  let resolved = path.resolve(p);
+  try {
+    resolved = fs.realpathSync(resolved);
+  } catch {}
+  return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
 }
 
 function resolveSafeCustomSkillsDir(customDir: string): { skillsDir: string; installDir: string } {
@@ -554,109 +1169,211 @@ function resolveSafeCustomSkillsDir(customDir: string): { skillsDir: string; ins
   return { skillsDir: normalized, installDir: path.join(normalized, PRISM_SKILL_NAME) };
 }
 
-function resolveTargetPaths(
+function getAgentDef(targetId: string): AgentTargetDef {
+  const def = AGENT_TARGETS.find((item) => item.id === targetId);
+  if (!def) throw new Error(`不支持的 Agent 目标: ${targetId}`);
+  return def;
+}
+
+function resolveSkillTargetPath(
   targetId: string,
   customDir?: string,
   homeDir = os.homedir(),
+  env = process.env,
+  platform = process.platform,
 ): { skillsDir: string; installDir: string; label: string } {
   if (targetId === 'custom') {
     const resolved = resolveSafeCustomSkillsDir(customDir || '');
     return { ...resolved, label: '自定义目录' };
   }
-  const def = AGENT_SKILL_TARGETS.find((item) => item.id === targetId);
-  if (!def) {
-    throw new Error(`不支持的 Agent Skill 目标: ${targetId}`);
+  const def = getAgentDef(targetId);
+  if (!def.skillDir) {
+    throw new Error(`${def.label} 不支持本地 Skill 目录`);
   }
-  const resolvedHome = path.resolve(homeDir);
-  const skillsDir = path.resolve(resolvedHome, def.relativeSkillsDir);
-  const installDir = path.join(skillsDir, PRISM_SKILL_NAME);
-  return { skillsDir, installDir, label: def.label };
+  const skillsDir = path.resolve(def.skillDir(path.resolve(homeDir), env, platform));
+  return {
+    skillsDir,
+    installDir: path.join(skillsDir, PRISM_SKILL_NAME),
+    label: def.label,
+  };
 }
 
-export function inspectAgentSkillTargets(
-  options: RenderSkillOptions & { homeDir?: string } = {},
-): AgentSkillTargetStatus[] {
-  const homeDir = path.resolve(options.homeDir || os.homedir());
-  const expectedMdHash = sha256(renderSkillMarkdown(options));
-  const expectedScriptHash = sha256(renderSkillScript(options));
+function inspectSingleSkillPath(installDir: string, librarySkillDir: string): {
+  status: SkillLinkStatus;
+  linkTarget: string | null;
+  installedVersion: string | null;
+} {
+  let stat: fs.Stats | null = null;
+  try {
+    stat = fs.lstatSync(installDir);
+  } catch {
+    return { status: 'unlinked', linkTarget: null, installedVersion: null };
+  }
 
-  return AGENT_SKILL_TARGETS.map((def) => {
-    const rootDir = path.resolve(homeDir, def.relativeRoot);
-    const skillsDir = path.resolve(homeDir, def.relativeSkillsDir);
-    const installDir = path.join(skillsDir, PRISM_SKILL_NAME);
-    const skillFilePath = path.join(installDir, 'SKILL.md');
-    const scriptFilePath = path.join(installDir, 'scripts', 'prismgate.mjs');
+  let installedVersion: string | null = null;
+  const skillMd = path.join(installDir, 'SKILL.md');
+  if (fs.existsSync(skillMd)) {
+    try {
+      installedVersion = extractInstalledVersion(fs.readFileSync(skillMd, 'utf8'));
+    } catch {}
+  }
 
-    const detected = fs.existsSync(rootDir);
-    let installed = false;
-    let upToDate = false;
-    let installedVersion: string | null = null;
-
-    if (fs.existsSync(skillFilePath)) {
-      try {
-        const md = fs.readFileSync(skillFilePath, 'utf8');
-        installed = true;
-        installedVersion = extractInstalledVersion(md);
-        const scriptOk =
-          fs.existsSync(scriptFilePath) && sha256(fs.readFileSync(scriptFilePath, 'utf8')) === expectedScriptHash;
-        upToDate = sha256(md) === expectedMdHash && scriptOk;
-      } catch {
-        installed = false;
-      }
-    }
-
+  if (stat.isSymbolicLink()) {
+    let rawLink = '';
+    try {
+      rawLink = fs.readlinkSync(installDir);
+    } catch {}
+    const resolvedTarget = rawLink ? path.resolve(path.dirname(installDir), rawLink) : '';
+    const same =
+      Boolean(resolvedTarget) &&
+      normalizePathForCompare(resolvedTarget) === normalizePathForCompare(librarySkillDir);
     return {
-      id: def.id,
-      label: def.label,
-      description: def.description,
-      skillsDir,
-      installDir,
-      skillFilePath,
-      detected,
-      installed,
-      upToDate,
+      status: same ? 'linked' : 'drifted',
+      linkTarget: resolvedTarget || null,
       installedVersion,
     };
-  });
+  }
+
+  if (stat.isDirectory()) {
+    return {
+      status: 'copied',
+      linkTarget: null,
+      installedVersion,
+    };
+  }
+
+  return { status: 'drifted', linkTarget: null, installedVersion: null };
 }
 
-export function installAgentSkill(
-  params: RenderSkillOptions & {
-    targetId: AgentSkillTargetId | 'custom';
+function isPureManagedSkillCopy(dirPath: string): boolean {
+  try {
+    const entries = fs.readdirSync(dirPath, { withFileTypes: true });
+    for (const entry of entries) {
+      if (entry.name === 'SKILL.md' && entry.isFile()) continue;
+      if (entry.name === 'scripts' && entry.isDirectory()) {
+        const scriptEntries = fs.readdirSync(path.join(dirPath, 'scripts'), { withFileTypes: true });
+        if (scriptEntries.every((e) => e.isFile() && e.name === 'prismgate.mjs')) continue;
+      }
+      return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function removeLinkOnly(linkPath: string): void {
+  const stat = fs.lstatSync(linkPath);
+  if (!stat.isSymbolicLink()) {
+    throw new Error('目标路径不是符号链接');
+  }
+  fs.unlinkSync(linkPath);
+}
+
+export function normalizeCustomSkillTarget(customDir: string, customLabel?: string): CustomSkillTarget {
+  const { skillsDir } = resolveSafeCustomSkillsDir(customDir);
+  const key = process.platform === 'win32' ? skillsDir.toLowerCase() : skillsDir;
+  const id = `custom:${sha256(key).slice(0, 10)}`;
+  let label = typeof customLabel === 'string' && customLabel.trim() ? customLabel.trim() : '';
+  if (!label) {
+    const base = path.basename(skillsDir);
+    const parent = path.basename(path.dirname(skillsDir));
+    if (base.toLowerCase() === 'skills' && parent) {
+      label = `${parent}/${base}`;
+    } else {
+      label = base || skillsDir;
+    }
+  }
+  return { id, label, skillsDir };
+}
+
+export function linkAgentSkill(
+  params: LibraryOptions & {
+    targetId: AgentTargetId | 'custom';
     customDir?: string;
-    homeDir?: string;
   },
 ): {
-  targetId: AgentSkillTargetId | 'custom';
+  targetId: AgentTargetId | 'custom';
   label: string;
+  skillsDir: string;
   installDir: string;
-  skillFilePath: string;
-  scriptFilePath: string;
+  linkTarget: string;
+  backupDir: string | null;
   version: string;
 } {
-  const { installDir, label } = resolveTargetPaths(params.targetId, params.customDir, params.homeDir);
-  const skillMarkdown = renderSkillMarkdown(params);
-  const scriptSource = renderSkillScript(params);
+  const homeDir = path.resolve(params.homeDir || os.homedir());
+  const env = params.env || process.env;
+  const platform = params.platform || process.platform;
+  const lib = ensureAgentLibrary(params);
+  const { skillsDir, installDir, label } = resolveSkillTargetPath(
+    params.targetId,
+    params.customDir,
+    homeDir,
+    env,
+    platform,
+  );
 
-  const scriptsDir = path.join(installDir, 'scripts');
-  const skillFilePath = path.join(installDir, 'SKILL.md');
-  const scriptFilePath = path.join(scriptsDir, 'prismgate.mjs');
+  try {
+    fs.mkdirSync(skillsDir, { recursive: true });
+  } catch (err) {
+    throw new Error(`无法创建目标目录（${skillsDir}）：${(err as Error)?.message || String(err)}`);
+  }
+  let backupDir: string | null = null;
 
-  fs.mkdirSync(scriptsDir, { recursive: true });
-  fs.writeFileSync(skillFilePath, skillMarkdown, 'utf8');
-  fs.writeFileSync(scriptFilePath, scriptSource, 'utf8');
-  if (process.platform !== 'win32') {
-    try {
-      fs.chmodSync(scriptFilePath, 0o755);
-    } catch {}
+  let existing: fs.Stats | null = null;
+  try {
+    existing = fs.lstatSync(installDir);
+  } catch {}
+
+  if (existing) {
+    if (existing.isSymbolicLink()) {
+      const inspected = inspectSingleSkillPath(installDir, lib.paths.skillDir);
+      if (inspected.status === 'linked') {
+        return {
+          targetId: params.targetId,
+          label,
+          skillsDir,
+          installDir,
+          linkTarget: lib.paths.skillDir,
+          backupDir: null,
+          version: PRISM_SKILL_VERSION,
+        };
+      }
+      removeLinkOnly(installDir);
+    } else if (existing.isDirectory()) {
+      if (isPureManagedSkillCopy(installDir)) {
+        fs.rmSync(installDir, { recursive: true, force: true });
+      } else {
+        backupDir = `${installDir}.bak.${Date.now()}`;
+        fs.renameSync(installDir, backupDir);
+      }
+    } else {
+      throw new Error(`目标位置已存在同名文件，无法创建符号链接: ${installDir}`);
+    }
+  }
+
+  const symlinkType: fs.symlink.Type = platform === 'win32' ? 'junction' : 'dir';
+  try {
+    fs.symlinkSync(lib.paths.skillDir, installDir, symlinkType);
+  } catch (err) {
+    throw new Error(`创建符号链接失败（${installDir}）：${(err as Error)?.message || String(err)}`);
+  }
+
+  let verified = false;
+  try {
+    verified = fs.lstatSync(installDir).isSymbolicLink();
+  } catch {}
+  if (!verified) {
+    throw new Error(`符号链接创建后校验失败，请检查目标目录权限或文件系统类型：${installDir}`);
   }
 
   return {
     targetId: params.targetId,
     label,
+    skillsDir,
     installDir,
-    skillFilePath,
-    scriptFilePath,
+    linkTarget: lib.paths.skillDir,
+    backupDir,
     version: PRISM_SKILL_VERSION,
   };
 }
@@ -669,21 +1386,45 @@ function removeDirIfEmpty(dirPath: string): void {
   } catch {}
 }
 
-export function uninstallAgentSkill(params: {
-  targetId: AgentSkillTargetId | 'custom';
+export function unlinkAgentSkill(params: {
+  targetId: AgentTargetId | 'custom';
   customDir?: string;
   homeDir?: string;
+  env?: NodeJS.ProcessEnv;
+  platform?: NodeJS.Platform;
 }): {
-  targetId: AgentSkillTargetId | 'custom';
+  targetId: AgentTargetId | 'custom';
   label: string;
   installDir: string;
   removed: boolean;
 } {
-  const { installDir, label } = resolveTargetPaths(params.targetId, params.customDir, params.homeDir);
+  const homeDir = path.resolve(params.homeDir || os.homedir());
+  const env = params.env || process.env;
+  const platform = params.platform || process.platform;
+  const { installDir, label } = resolveSkillTargetPath(
+    params.targetId,
+    params.customDir,
+    homeDir,
+    env,
+    platform,
+  );
+
+  let existing: fs.Stats | null = null;
+  try {
+    existing = fs.lstatSync(installDir);
+  } catch {
+    return { targetId: params.targetId, label, installDir, removed: false };
+  }
+
+  if (existing.isSymbolicLink()) {
+    removeLinkOnly(installDir);
+    return { targetId: params.targetId, label, installDir, removed: true };
+  }
+
+  // 兼容移除旧版复制安装的受控文件，绝不删除用户自有文件
   const skillFilePath = path.join(installDir, 'SKILL.md');
   const scriptsDir = path.join(installDir, 'scripts');
   const scriptFilePath = path.join(scriptsDir, 'prismgate.mjs');
-
   let removed = false;
   for (const file of [skillFilePath, scriptFilePath]) {
     if (fs.existsSync(file)) {
@@ -693,41 +1434,476 @@ export function uninstallAgentSkill(params: {
   }
   removeDirIfEmpty(scriptsDir);
   removeDirIfEmpty(installDir);
+  return { targetId: params.targetId, label, installDir, removed };
+}
 
+function escapeTomlString(value: string): string {
+  return JSON.stringify(value);
+}
+
+function renderCodexTomlBlock(server: ReturnType<typeof buildMcpServerDefinition>): string {
+  return [
+    TOML_BEGIN_MARKER,
+    '[mcp_servers.prismgate]',
+    `command = ${escapeTomlString(server.command)}`,
+    `args = [${server.args.map(escapeTomlString).join(', ')}]`,
+    '',
+    '[mcp_servers.prismgate.env]',
+    `PRISMGATE_API_BASE = ${escapeTomlString(server.env.PRISMGATE_API_BASE)}`,
+    `PRISMGATE_API_KEY_FILE = ${escapeTomlString(server.env.PRISMGATE_API_KEY_FILE)}`,
+    TOML_END_MARKER,
+  ].join('\n');
+}
+
+function buildExpectedJsonEntry(
+  format: 'mcpServers' | 'opencode' | 'zcode',
+  server: ReturnType<typeof buildMcpServerDefinition>,
+): Record<string, any> {
+  if (format === 'opencode') {
+    return {
+      type: 'local',
+      command: [server.command, ...server.args],
+      environment: {
+        PRISMGATE_API_BASE: server.env.PRISMGATE_API_BASE,
+        PRISMGATE_API_KEY_FILE: server.env.PRISMGATE_API_KEY_FILE,
+      },
+      enabled: true,
+    };
+  }
+  return server;
+}
+
+function readJsonFileSafe(filePath: string): { exists: boolean; data: Record<string, any> | null; invalid: boolean } {
+  if (!fs.existsSync(filePath)) return { exists: false, data: null, invalid: false };
+  try {
+    const raw = fs.readFileSync(filePath, 'utf8').trim();
+    if (!raw) return { exists: true, data: {}, invalid: false };
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return { exists: true, data: null, invalid: true };
+    }
+    return { exists: true, data: parsed, invalid: false };
+  } catch {
+    return { exists: true, data: null, invalid: true };
+  }
+}
+
+function writeFileAtomic(filePath: string, content: string): void {
+  fs.mkdirSync(path.dirname(filePath), { recursive: true });
+  const tmpPath = `${filePath}.prismgate-${process.pid}-${Date.now()}.tmp`;
+  fs.writeFileSync(tmpPath, content, 'utf8');
+  fs.renameSync(tmpPath, filePath);
+}
+
+function inspectMcpConfigStatus(
+  def: AgentTargetDef,
+  homeDir: string,
+  env: NodeJS.ProcessEnv,
+  platform: NodeJS.Platform,
+  server: ReturnType<typeof buildMcpServerDefinition>,
+): AgentIntegrationStatus['mcp'] {
+  if (!def.mcpConfig) {
+    return {
+      supported: false,
+      status: 'unsupported',
+      configPath: null,
+      format: null,
+      note: '请参考下方手动配置片段接入',
+    };
+  }
+  const configPath = path.resolve(def.mcpConfig.configPath(homeDir, env, platform));
+  const { format, note } = def.mcpConfig;
+
+  if (format === 'codex-toml') {
+    if (!fs.existsSync(configPath)) {
+      return { supported: true, status: 'unconfigured', configPath, format, note };
+    }
+    const raw = fs.readFileSync(configPath, 'utf8');
+    const blockRegex = new RegExp(
+      `${TOML_BEGIN_MARKER.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}[\\s\\S]*?${TOML_END_MARKER.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`,
+    );
+    const match = raw.match(blockRegex);
+    if (match) {
+      const expected = renderCodexTomlBlock(server);
+      return {
+        supported: true,
+        status: match[0].trim() === expected.trim() ? 'synced' : 'outdated',
+        configPath,
+        format,
+        note,
+      };
+    }
+    if (/^\s*\[mcp_servers\.prismgate\]/m.test(raw)) {
+      return { supported: true, status: 'conflict', configPath, format, note };
+    }
+    return { supported: true, status: 'unconfigured', configPath, format, note };
+  }
+
+  const parsed = readJsonFileSafe(configPath);
+  if (!parsed.exists) {
+    return { supported: true, status: 'unconfigured', configPath, format, note };
+  }
+  if (parsed.invalid || !parsed.data) {
+    return { supported: true, status: 'conflict', configPath, format, note };
+  }
+
+  let current: any;
+  if (format === 'zcode') {
+    const mcpObj = parsed.data.mcp;
+    const serversObj = mcpObj && typeof mcpObj === 'object' ? mcpObj.servers : undefined;
+    current = serversObj && typeof serversObj === 'object' ? serversObj.prismgate : undefined;
+  } else {
+    const rootKey = format === 'opencode' ? 'mcp' : 'mcpServers';
+    const bucket = parsed.data[rootKey];
+    current = bucket && typeof bucket === 'object' ? bucket.prismgate : undefined;
+  }
+  if (!current) {
+    return { supported: true, status: 'unconfigured', configPath, format, note };
+  }
+
+  const expected = buildExpectedJsonEntry(format, server);
+  const synced = sha256(JSON.stringify(current)) === sha256(JSON.stringify(expected));
   return {
-    targetId: params.targetId,
-    label,
-    installDir,
-    removed,
+    supported: true,
+    status: synced ? 'synced' : 'outdated',
+    configPath,
+    format,
+    note,
   };
 }
 
-export function buildSkillBundleInfo(
-  options: RenderSkillOptions & { homeDir?: string } = {},
+export function syncAgentMcp(
+  params: LibraryOptions & {
+    targetId: AgentTargetId;
+  },
 ): {
-  skillName: string;
-  version: string;
-  baseUrl: string;
-  skillMarkdown: string;
-  scriptSource: string;
-  targets: AgentSkillTargetStatus[];
-  quickCommands: {
-    checkModels: string;
-    generateImage: string;
-    routePreview: string;
-  };
+  targetId: AgentTargetId;
+  label: string;
+  configPath: string;
+  format: McpConfigFormat;
 } {
+  const homeDir = path.resolve(params.homeDir || os.homedir());
+  const env = params.env || process.env;
+  const platform = params.platform || process.platform;
+  const def = getAgentDef(params.targetId);
+  if (!def.mcpConfig) {
+    throw new Error(`${def.label} 暂不支持自动写入 MCP 配置，请使用手动配置片段`);
+  }
+
+  ensureAgentLibrary(params);
+  const server = buildMcpServerDefinition(params);
+  const configPath = path.resolve(def.mcpConfig.configPath(homeDir, env, platform));
+  const { format } = def.mcpConfig;
+
+  if (format === 'codex-toml') {
+    const existing = fs.existsSync(configPath) ? fs.readFileSync(configPath, 'utf8') : '';
+    const blockRegex = new RegExp(
+      `${TOML_BEGIN_MARKER.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}[\\s\\S]*?${TOML_END_MARKER.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`,
+    );
+    const block = renderCodexTomlBlock(server);
+    let next: string;
+    if (blockRegex.test(existing)) {
+      next = existing.replace(blockRegex, block);
+    } else if (/^\s*\[mcp_servers\.prismgate\]/m.test(existing)) {
+      throw new Error('config.toml 已存在手动编写的 [mcp_servers.prismgate]，已停止写入以避免覆盖');
+    } else {
+      const trimmed = existing.trimEnd();
+      next = trimmed ? `${trimmed}\n\n${block}\n` : `${block}\n`;
+    }
+    writeFileAtomic(configPath, next);
+    return { targetId: def.id, label: def.label, configPath, format };
+  }
+
+  const parsed = readJsonFileSafe(configPath);
+  if (parsed.invalid) {
+    throw new Error(`配置文件 JSON 格式无效，已停止写入: ${configPath}`);
+  }
+  const doc: Record<string, any> = parsed.data ? { ...parsed.data } : {};
+  if (format === 'zcode') {
+    const prevMcp = doc.mcp && typeof doc.mcp === 'object' && !Array.isArray(doc.mcp) ? { ...doc.mcp } : {};
+    const prevServers =
+      prevMcp.servers && typeof prevMcp.servers === 'object' && !Array.isArray(prevMcp.servers)
+        ? { ...prevMcp.servers }
+        : {};
+    prevServers.prismgate = buildExpectedJsonEntry(format, server);
+    prevMcp.servers = prevServers;
+    doc.mcp = prevMcp;
+  } else {
+    const rootKey = format === 'opencode' ? 'mcp' : 'mcpServers';
+    const prevBucket =
+      doc[rootKey] && typeof doc[rootKey] === 'object' && !Array.isArray(doc[rootKey]) ? { ...doc[rootKey] } : {};
+    prevBucket.prismgate = buildExpectedJsonEntry(format, server);
+    doc[rootKey] = prevBucket;
+  }
+
+  writeFileAtomic(configPath, JSON.stringify(doc, null, 2) + '\n');
+  return { targetId: def.id, label: def.label, configPath, format };
+}
+
+export function removeAgentMcp(params: {
+  targetId: AgentTargetId;
+  homeDir?: string;
+  env?: NodeJS.ProcessEnv;
+  platform?: NodeJS.Platform;
+}): {
+  targetId: AgentTargetId;
+  label: string;
+  configPath: string;
+  removed: boolean;
+} {
+  const homeDir = path.resolve(params.homeDir || os.homedir());
+  const env = params.env || process.env;
+  const platform = params.platform || process.platform;
+  const def = getAgentDef(params.targetId);
+  if (!def.mcpConfig) {
+    throw new Error(`${def.label} 未启用自动 MCP 配置`);
+  }
+
+  const configPath = path.resolve(def.mcpConfig.configPath(homeDir, env, platform));
+  if (!fs.existsSync(configPath)) {
+    return { targetId: def.id, label: def.label, configPath, removed: false };
+  }
+
+  const { format } = def.mcpConfig;
+  if (format === 'codex-toml') {
+    const existing = fs.readFileSync(configPath, 'utf8');
+    const blockRegex = new RegExp(
+      `\\n*${TOML_BEGIN_MARKER.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}[\\s\\S]*?${TOML_END_MARKER.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\n*`,
+    );
+    if (!blockRegex.test(existing)) {
+      return { targetId: def.id, label: def.label, configPath, removed: false };
+    }
+    const next = existing.replace(blockRegex, '\n').trim();
+    writeFileAtomic(configPath, next ? `${next}\n` : '');
+    return { targetId: def.id, label: def.label, configPath, removed: true };
+  }
+
+  const parsed = readJsonFileSafe(configPath);
+  if (parsed.invalid || !parsed.data) {
+    throw new Error(`配置文件 JSON 格式无效，无法自动移除: ${configPath}`);
+  }
+  if (format === 'zcode') {
+    const mcpObj = parsed.data.mcp;
+    const serversObj = mcpObj && typeof mcpObj === 'object' ? mcpObj.servers : undefined;
+    if (!serversObj || typeof serversObj !== 'object' || !Object.hasOwn(serversObj, 'prismgate')) {
+      return { targetId: def.id, label: def.label, configPath, removed: false };
+    }
+    const nextServers = { ...serversObj };
+    delete nextServers.prismgate;
+    const nextDoc = { ...parsed.data, mcp: { ...mcpObj, servers: nextServers } };
+    writeFileAtomic(configPath, JSON.stringify(nextDoc, null, 2) + '\n');
+    return { targetId: def.id, label: def.label, configPath, removed: true };
+  }
+  const rootKey = format === 'opencode' ? 'mcp' : 'mcpServers';
+  const bucket = parsed.data[rootKey];
+  if (!bucket || typeof bucket !== 'object' || !Object.hasOwn(bucket, 'prismgate')) {
+    return { targetId: def.id, label: def.label, configPath, removed: false };
+  }
+  const nextBucket = { ...bucket };
+  delete nextBucket.prismgate;
+  const nextDoc = { ...parsed.data, [rootKey]: nextBucket };
+  writeFileAtomic(configPath, JSON.stringify(nextDoc, null, 2) + '\n');
+  return { targetId: def.id, label: def.label, configPath, removed: true };
+}
+
+export function linkAllDetectedSkills(
+  options: LibraryOptions = {},
+): {
+  linked: Array<{ targetId: string; label: string; installDir: string }>;
+  skipped: string[];
+} {
+  const homeDir = path.resolve(options.homeDir || os.homedir());
+  const env = options.env || process.env;
+  const platform = options.platform || process.platform;
+  ensureAgentLibrary(options);
+
+  const linked: Array<{ targetId: string; label: string; installDir: string }> = [];
+  const skipped: string[] = [];
+  for (const def of AGENT_TARGETS) {
+    const detected = def.detectPaths(homeDir, env, platform).some((p) => fs.existsSync(p));
+    if (!detected || !def.skillDir) {
+      skipped.push(def.id);
+      continue;
+    }
+    const res = linkAgentSkill({ ...options, targetId: def.id, homeDir, env, platform });
+    linked.push({ targetId: def.id, label: def.label, installDir: res.installDir });
+  }
+  for (const custom of options.customTargets || []) {
+    try {
+      const res = linkAgentSkill({ ...options, targetId: 'custom', customDir: custom.skillsDir, homeDir, env, platform });
+      linked.push({ targetId: custom.id, label: custom.label, installDir: res.installDir });
+    } catch {
+      skipped.push(custom.id);
+    }
+  }
+  return { linked, skipped };
+}
+
+export function syncAllDetectedMcp(
+  options: LibraryOptions = {},
+): {
+  synced: Array<{ targetId: AgentTargetId; label: string; configPath: string }>;
+  skipped: AgentTargetId[];
+  conflicts: Array<{ targetId: AgentTargetId; label: string; reason: string }>;
+} {
+  const homeDir = path.resolve(options.homeDir || os.homedir());
+  const env = options.env || process.env;
+  const platform = options.platform || process.platform;
+  ensureAgentLibrary(options);
+  const server = buildMcpServerDefinition(options);
+
+  const synced: Array<{ targetId: AgentTargetId; label: string; configPath: string }> = [];
+  const skipped: AgentTargetId[] = [];
+  const conflicts: Array<{ targetId: AgentTargetId; label: string; reason: string }> = [];
+
+  for (const def of AGENT_TARGETS) {
+    const detected = def.detectPaths(homeDir, env, platform).some((p) => fs.existsSync(p));
+    if (!detected || !def.mcpConfig) {
+      skipped.push(def.id);
+      continue;
+    }
+    const current = inspectMcpConfigStatus(def, homeDir, env, platform, server);
+    if (current.status === 'synced') {
+      skipped.push(def.id);
+      continue;
+    }
+    if (current.status === 'conflict') {
+      conflicts.push({
+        targetId: def.id,
+        label: def.label,
+        reason: '配置文件存在手动 prismgate 节点或 JSON 格式异常，已跳过以避免覆盖',
+      });
+      continue;
+    }
+    const res = syncAgentMcp({ ...options, targetId: def.id, homeDir, env, platform });
+    synced.push({ targetId: def.id, label: def.label, configPath: res.configPath });
+  }
+
+  return { synced, skipped, conflicts };
+}
+
+export function inspectAgentIntegrations(options: LibraryOptions = {}): AgentIntegrationStatus[] {
+  const homeDir = path.resolve(options.homeDir || os.homedir());
+  const env = options.env || process.env;
+  const platform = options.platform || process.platform;
+  const libPaths = resolveLibraryPaths(options.libraryRoot || resolveDefaultLibraryRoot());
+  const server = buildMcpServerDefinition(options);
+
+  const builtin: AgentIntegrationStatus[] = AGENT_TARGETS.map((def) => {
+    const detected = def.detectPaths(homeDir, env, platform).some((p) => fs.existsSync(p));
+    let skillInfo: AgentIntegrationStatus['skill'];
+    if (!def.skillDir) {
+      skillInfo = {
+        supported: false,
+        status: 'unsupported',
+        skillsDir: null,
+        installDir: null,
+        linkTarget: null,
+        installedVersion: null,
+      };
+    } else {
+      const skillsDir = path.resolve(def.skillDir(homeDir, env, platform));
+      const installDir = path.join(skillsDir, PRISM_SKILL_NAME);
+      const inspected = inspectSingleSkillPath(installDir, libPaths.skillDir);
+      skillInfo = {
+        supported: true,
+        status: inspected.status,
+        skillsDir,
+        installDir,
+        linkTarget: inspected.linkTarget,
+        installedVersion: inspected.installedVersion,
+      };
+    }
+
+    const mcpInfo = inspectMcpConfigStatus(def, homeDir, env, platform, server);
+    return {
+      id: def.id,
+      label: def.label,
+      description: def.description,
+      detected,
+      skill: skillInfo,
+      mcp: mcpInfo,
+    };
+  });
+
+  const customList: AgentIntegrationStatus[] = [];
+  const seen = new Set<string>();
+  for (const item of options.customTargets || []) {
+    if (!item || typeof item.skillsDir !== 'string' || !item.skillsDir.trim()) continue;
+    let normalized: CustomSkillTarget;
+    try {
+      normalized = normalizeCustomSkillTarget(item.skillsDir, item.label);
+    } catch {
+      continue;
+    }
+    if (seen.has(normalized.id)) continue;
+    seen.add(normalized.id);
+    const installDir = path.join(normalized.skillsDir, PRISM_SKILL_NAME);
+    const inspected = inspectSingleSkillPath(installDir, libPaths.skillDir);
+    customList.push({
+      id: normalized.id,
+      label: normalized.label,
+      description: `自定义目录 · ${normalized.skillsDir}`,
+      detected: true,
+      isCustom: true,
+      skill: {
+        supported: true,
+        status: inspected.status,
+        skillsDir: normalized.skillsDir,
+        installDir,
+        linkTarget: inspected.linkTarget,
+        installedVersion: inspected.installedVersion,
+      },
+      mcp: {
+        supported: false,
+        status: 'unsupported',
+        configPath: null,
+        format: null,
+        note: '自定义目录仅管理 Skill 符号链接',
+      },
+    });
+  }
+
+  return [...builtin, ...customList];
+}
+
+// 兼容导出：installAgentSkill / uninstallAgentSkill 默认走托管库符号链接方式
+export const installAgentSkill = linkAgentSkill;
+export const uninstallAgentSkill = unlinkAgentSkill;
+
+export function buildSkillBundleInfo(options: LibraryOptions = {}) {
   const baseUrl = normalizeLocalBaseUrl(options.baseUrl);
+  const lib = ensureAgentLibrary({ ...options, baseUrl });
+  const agents = inspectAgentIntegrations({ ...options, baseUrl, libraryRoot: lib.paths.libraryRoot });
+
+  // 按「已检测优先」排序，保持内部顺序稳定
+  const sortedAgents = [...agents].sort((a, b) => Number(b.detected) - Number(a.detected));
+
   return {
     skillName: PRISM_SKILL_NAME,
     version: PRISM_SKILL_VERSION,
     baseUrl,
-    skillMarkdown: renderSkillMarkdown({ ...options, baseUrl }),
-    scriptSource: renderSkillScript({ baseUrl }),
-    targets: inspectAgentSkillTargets({ ...options, baseUrl }),
+    managedKeyReady: Boolean(typeof options.apiKeyFile === 'string' && options.apiKeyFile.trim()),
+    managedKeyFile: typeof options.apiKeyFile === 'string' && options.apiKeyFile.trim() ? options.apiKeyFile.trim() : null,
+    library: {
+      root: lib.paths.libraryRoot,
+      skillDir: lib.paths.skillDir,
+      skillFilePath: lib.paths.skillFilePath,
+      scriptFilePath: lib.paths.scriptFilePath,
+      mcpManifestPath: lib.paths.mcpManifestPath,
+    },
+    skillMarkdown: lib.skillMarkdown,
+    scriptSource: lib.scriptSource,
+    mcpManifest: lib.mcpManifest,
+    skillFiles: [
+      { path: 'SKILL.md', content: lib.skillMarkdown },
+      { path: 'scripts/prismgate.mjs', content: lib.scriptSource },
+    ],
+    agents: sortedAgents,
     quickCommands: {
       checkModels: 'node scripts/prismgate.mjs models',
-      generateImage: 'node scripts/prismgate.mjs image --prompt "极简玻璃棱镜折射彩虹光束" --aspect-ratio 16:9 --save ./prism.png',
+      generateImage:
+        'node scripts/prismgate.mjs image --prompt "极简玻璃棱镜折射彩虹光束" --aspect-ratio 16:9 --save ./prism.png',
       routePreview: 'node scripts/prismgate.mjs route --model auto/image-best --strategy balanced',
     },
   };

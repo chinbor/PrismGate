@@ -545,25 +545,42 @@ test('McpPage 使用真实端口与 PRISMGATE_* 环境变量，端口未就绪�
   assert.match(notReadyHtml, /disabled=""[^>]*>复制配置 JSON/);
 });
 
-test('McpPage 传入 skill 数据时默认展示 Agent Skills 一键安装面板，且端口未就绪时禁用安装', () => {
+test('McpPage 传入 skill 数据时默认展示 Magpie 风格托管库与 Agent 符号链接矩阵，端口未就绪时禁用链接', () => {
   const skillBundle = {
     skillName: 'prismgate',
-    version: '1.0.0',
+    version: '1.1.0',
     baseUrl: 'http://127.0.0.1:19001',
+    library: {
+      root: '/tmp/prismgate/agent-library',
+      skillDir: '/tmp/prismgate/agent-library/skills/prismgate',
+      skillFilePath: '/tmp/prismgate/agent-library/skills/prismgate/SKILL.md',
+      scriptFilePath: '/tmp/prismgate/agent-library/skills/prismgate/scripts/prismgate.mjs',
+      mcpManifestPath: '/tmp/prismgate/agent-library/mcp/prismgate.json',
+    },
     skillMarkdown: '---\nname: prismgate\n---\n# PrismGate',
     scriptSource: '// cli',
-    targets: [
+    mcpManifest: '{"mcpServers":{}}',
+    agents: [
       {
-        id: 'claude',
+        id: 'claude-code',
         label: 'Claude Code',
-        description: '写入 ~/.claude/skills/prismgate',
-        skillsDir: '/home/demo/.claude/skills',
-        installDir: '/home/demo/.claude/skills/prismgate',
-        skillFilePath: '/home/demo/.claude/skills/prismgate/SKILL.md',
+        description: 'Anthropic CLI Agent',
         detected: true,
-        installed: false,
-        upToDate: false,
-        installedVersion: null,
+        skill: {
+          supported: true,
+          status: 'unlinked',
+          skillsDir: '/home/demo/.claude/skills',
+          installDir: '/home/demo/.claude/skills/prismgate',
+          linkTarget: null,
+          installedVersion: null,
+        },
+        mcp: {
+          supported: true,
+          status: 'unconfigured',
+          configPath: '/home/demo/.claude.json',
+          format: 'mcpServers',
+          note: '合并写入',
+        },
       },
     ],
     quickCommands: {
@@ -588,13 +605,18 @@ test('McpPage 传入 skill 数据时默认展示 Agent Skills 一键安装面板
     loading: false,
     onRefresh() {},
     onCopy() {},
-    onInstallSkill() {},
-    onInstallCustomSkill() {},
+    onLinkSkill() {},
+    onSyncMcp() {},
+    onLinkCustomSkill() {},
   });
   assert.match(html, /MCP &amp; Skills/);
-  assert.match(html, /一键安装 Agent Skill/);
+  assert.match(html, /Skills（符号链接）/);
+  assert.match(html, /MCP（自动配置）/);
+  assert.match(html, /本机已发现 \(1\)/);
   assert.match(html, /Claude Code/);
-  assert.match(html, /复制 SKILL\.md/);
+  assert.match(html, /role="switch"[^>]*aria-label="Claude Code Skill 符号链接"/);
+  assert.match(html, /本机专用子密钥/);
+  assert.doesNotMatch(html, /高级选项、托管库与手动配置/);
 
   const disabledHtml = render('McpPage', {
     clientTab: 'claude',
@@ -609,7 +631,9 @@ test('McpPage 传入 skill 数据时默认展示 Agent Skills 一键安装面板
     loading: false,
     onRefresh() {},
     onCopy() {},
-    onInstallSkill() {},
+    onLinkSkill() {},
+    onSyncMcp() {},
   });
-  assert.match(disabledHtml, /disabled=""[^>]*>一键安装/);
+  assert.match(disabledHtml, /aria-label="Claude Code Skill 符号链接"[^>]*disabled=""/);
+  assert.match(disabledHtml, /端口未就绪/);
 });
