@@ -1068,7 +1068,19 @@ export function validatePrerequisites(raw) {
   return out.length ? out : undefined;
 }
 
-const ACCOUNT_PROMPT_KEYS = ['title', 'identifierLabel', 'identifierPlaceholder', 'syncLabel'];
+const ACCOUNT_PROMPT_KEYS = [
+  'title',
+  'identifierLabel',
+  'identifierPlaceholder',
+  'syncLabel',
+  'labelField',
+  'secretField',
+  'hideBaseUrl',
+  'extraFields',
+];
+const ACCOUNT_PROMPT_FIELD_KEYS = ['label', 'placeholder'];
+const ACCOUNT_PROMPT_EXTRA_KEYS = ['key', 'label', 'placeholder', 'description', 'optional'];
+const ACCOUNT_META_KEY = /^[a-zA-Z][a-zA-Z0-9_-]{0,31}$/;
 const CREDITS_DISPLAY_KEYS = ['label', 'unit', 'currency'];
 const TIER_KEYS = ['id', 'rank', 'label', 'tone'];
 const TIER_TONES = new Set(['info', 'warn', 'success', 'muted', 'accent']);
@@ -1080,14 +1092,104 @@ function optionalText(value, field, max) {
   return value.trim();
 }
 
+function validateAccountPromptField(raw, field) {
+  if (raw === undefined) return undefined;
+  if (!record(raw) || Object.keys(raw).some((k) => !ACCOUNT_PROMPT_FIELD_KEYS.includes(k)))
+    throw Error('插件 accountPrompt.' + field + ' 声明无效');
+  const out = {};
+  const label = optionalText(raw.label, 'accountPrompt.' + field + '.label', 64);
+  const placeholder = optionalText(raw.placeholder, 'accountPrompt.' + field + '.placeholder', 120);
+  if (label) out.label = label;
+  if (placeholder) out.placeholder = placeholder;
+  return Object.keys(out).length ? out : undefined;
+}
+
+function validateAccountPromptExtraFields(raw) {
+  if (raw === undefined) return undefined;
+  if (!Array.isArray(raw) || raw.length > 6) throw Error('插件 accountPrompt.extraFields 声明无效');
+  const out = raw.map((item) => {
+    if (!record(item) || Object.keys(item).some((k) => !ACCOUNT_PROMPT_EXTRA_KEYS.includes(k)))
+      throw Error('插件 accountPrompt.extraFields 条目无效');
+    const key = optionalText(item.key, 'accountPrompt.extraFields.key', 32);
+    if (!key || !ACCOUNT_META_KEY.test(key)) throw Error('插件 accountPrompt.extraFields.key 格式无效');
+    const label = optionalText(item.label, 'accountPrompt.extraFields.label', 64);
+    if (!label) throw Error('插件 accountPrompt.extraFields.label 格式无效');
+    const entry = { key, label };
+    const placeholder = optionalText(item.placeholder, 'accountPrompt.extraFields.placeholder', 120);
+    if (placeholder) entry.placeholder = placeholder;
+    const description = optionalText(item.description, 'accountPrompt.extraFields.description', 200);
+    if (description) entry.description = description;
+    if (item.optional !== undefined) {
+      if (typeof item.optional !== 'boolean') throw Error('插件 accountPrompt.extraFields.optional 无效');
+      entry.optional = item.optional;
+    }
+    return entry;
+  });
+  if (new Set(out.map((item) => item.key)).size !== out.length)
+    throw Error('插件 accountPrompt.extraFields.key 重复');
+  return out;
+}
+
 export function validateAccountPrompt(raw) {
   if (raw === undefined) return undefined;
   if (!record(raw) || Object.keys(raw).some((k) => !ACCOUNT_PROMPT_KEYS.includes(k)))
     throw Error('插件 accountPrompt 声明无效');
   const out = {};
-  for (const key of ACCOUNT_PROMPT_KEYS) {
+  for (const key of ['title', 'identifierLabel', 'identifierPlaceholder', 'syncLabel']) {
     const value = optionalText(raw[key], 'accountPrompt.' + key, key === 'identifierPlaceholder' ? 120 : 64);
     if (value) out[key] = value;
+  }
+  const labelField = validateAccountPromptField(raw.labelField, 'labelField');
+  if (labelField) out.labelField = labelField;
+  const secretField = validateAccountPromptField(raw.secretField, 'secretField');
+  if (secretField) out.secretField = secretField;
+  if (raw.hideBaseUrl !== undefined) {
+    if (typeof raw.hideBaseUrl !== 'boolean') throw Error('插件 accountPrompt.hideBaseUrl 无效');
+    out.hideBaseUrl = raw.hideBaseUrl;
+  }
+  const extraFields = validateAccountPromptExtraFields(raw.extraFields);
+  if (extraFields) out.extraFields = extraFields;
+  return Object.keys(out).length ? out : undefined;
+}
+
+export function validateAccountMeta(raw) {
+  if (raw === undefined) return undefined;
+  if (!record(raw)) throw Error('账号 meta 必须是平面字符串对象');
+  const keys = Object.keys(raw);
+  if (keys.length > 16) throw Error('账号 meta 最多 16 项');
+  const out = {};
+  for (const key of keys) {
+    if (key === 'apiKey' || key === '__proto__' || key === 'constructor' || key === 'prototype')
+      throw Error('账号 meta 键无效');
+    if (!ACCOUNT_META_KEY.test(key)) throw Error('账号 meta 键无效');
+    if (typeof raw[key] !== 'string') throw Error('账号 meta 值必须是字符串');
+    const value = raw[key].trim();
+    if (value.length > 256) throw Error('账号 meta 值最多 256 个字符');
+    out[key] = value;
+  }
+  return out;
+}
+
+export function mergeAccountMeta(previous, incoming) {
+  if (incoming === undefined) return publicAccountMeta(previous);
+  const patch = validateAccountMeta(incoming);
+  const next = { ...(publicAccountMeta(previous) || {}) };
+  for (const [key, value] of Object.entries(patch)) {
+    if (value === '') delete next[key];
+    else next[key] = value;
+  }
+  delete next.apiKey;
+  return Object.keys(next).length ? next : undefined;
+}
+
+export function publicAccountMeta(raw) {
+  if (!record(raw)) return undefined;
+  const out = {};
+  for (const [key, value] of Object.entries(raw)) {
+    if (key === 'apiKey' || !ACCOUNT_META_KEY.test(key) || typeof value !== 'string') continue;
+    const trimmed = value.trim();
+    if (!trimmed || trimmed.length > 256) continue;
+    out[key] = trimmed;
   }
   return Object.keys(out).length ? out : undefined;
 }

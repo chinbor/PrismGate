@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { evaluateEntitlement, formatUnavailableReason } from './entitlement.mjs';
+import { mergeAccountMeta, publicAccountMeta } from './validation.mjs';
 export { evaluateEntitlement, formatUnavailableReason } from './entitlement.mjs';
 export { webProvider, buildCookieHeader, normalizeBaseUrl } from './web-provider.mjs';
 export { buildSapisidAuth } from './google-web.mjs';
@@ -192,13 +193,17 @@ export function createOpenAIHttpPlugin({ id, baseUrl, capabilities = ['text'], g
     async accounts(ctx, op, args = {}) {
       const list = listAccounts(ctx);
       if (op === 'accounts') {
-        return list.map((a) => ({
-          id: a.id,
-          label: a.label,
-          enabled: a.enabled !== false,
-          status: a.enabled !== false ? 'ok' : 'disabled',
-          ...(args.includeBenefits ? { quotaSyncSupported: false } : {}),
-        }));
+        return list.map((a) => {
+          const meta = publicAccountMeta(a.meta);
+          return {
+            id: a.id,
+            label: a.label,
+            enabled: a.enabled !== false,
+            status: a.enabled !== false ? 'ok' : 'disabled',
+            ...(meta ? { meta } : {}),
+            ...(args.includeBenefits ? { quotaSyncSupported: false } : {}),
+          };
+        });
       }
       if (op === 'login') {
         const label = String(args.label || '').trim();
@@ -212,8 +217,14 @@ export function createOpenAIHttpPlugin({ id, baseUrl, capabilities = ['text'], g
           existing.baseUrl = baseUrl;
           existing.enabled = true;
           existing.revision = randomUUID();
+          const meta = mergeAccountMeta(existing.meta, args.meta);
+          if (meta) existing.meta = meta;
+          else delete existing.meta;
         } else {
-          list.push({ id: randomUUID().slice(0, 8), label, apiKey, baseUrl, enabled: true });
+          const created = { id: randomUUID().slice(0, 8), label, apiKey, baseUrl, enabled: true };
+          const meta = mergeAccountMeta(undefined, args.meta);
+          if (meta) created.meta = meta;
+          list.push(created);
         }
         saveAccounts(ctx, list);
         return { status: 'success' };
