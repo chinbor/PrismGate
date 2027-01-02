@@ -819,10 +819,21 @@ function App() {
   }, [toast]);
 
   const copyText = (text: string, label = '已复制到剪贴板') => {
-    navigator.clipboard?.writeText(text).then(
-      () => showToast(label),
-      () => showToast('复制失败，请手动选中复制'),
-    );
+    void (async () => {
+      try {
+        await api('copyText', { text });
+        showToast(label);
+        return;
+      } catch {}
+      try {
+        if (navigator.clipboard?.writeText) {
+          await navigator.clipboard.writeText(text);
+          showToast(label);
+          return;
+        }
+      } catch {}
+      showToast('复制失败，请手动选中复制');
+    })();
   };
 
   useEffect(() => {
@@ -2524,7 +2535,7 @@ function App() {
               work(async () => {
                 const fresh = await api('mcpConfig');
                 setMcpInfo(fresh);
-                showToast('MCP 配置已刷新');
+                showToast('MCP & Skills 配置已刷新');
               }, 'refresh-mcp')
             }
             onCopy={copyText}
@@ -2540,8 +2551,81 @@ function App() {
                 }
                 const fresh = await api('mcpConfig');
                 setMcpInfo(fresh);
-                showToast('已启用 MCP 工具服务');
+                showToast('已启用 MCP & Skills 服务');
               }, 'enable-mcp')
+            }
+            onLinkSkill={(targetId) =>
+              work(async () => {
+                const res = await api('linkAgentSkill', { targetId });
+                if (res?.skill) {
+                  setMcpInfo((prev: any) => (prev ? { ...prev, skill: res.skill } : prev));
+                }
+                const extra = res?.backupDir ? '（原目录已备份）' : '';
+                showToast(`已将 Skill 符号链接到 ${res?.label || targetId}${extra}`);
+              }, `link-skill-${targetId}`)
+            }
+            onUnlinkSkill={(targetId) =>
+              work(async () => {
+                const res = await api('unlinkAgentSkill', { targetId });
+                if (res?.skill) {
+                  setMcpInfo((prev: any) => (prev ? { ...prev, skill: res.skill } : prev));
+                }
+                showToast(`已取消 ${res?.label || targetId} 的 Skill 链接`);
+              }, `unlink-skill-${targetId}`)
+            }
+            onLinkAllDetectedSkills={() =>
+              work(async () => {
+                const res = await api('linkAllDetectedSkills');
+                if (res?.skill) {
+                  setMcpInfo((prev: any) => (prev ? { ...prev, skill: res.skill } : prev));
+                }
+                const count = Array.isArray(res?.linked) ? res.linked.length : 0;
+                showToast(`已为 ${count} 个已检测 Agent 链接 PrismGate Skill`);
+              }, 'link-all-skills')
+            }
+            onSyncAllDetectedMcp={() =>
+              work(async () => {
+                const res = await api('syncAllDetectedMcp');
+                if (res?.skill) {
+                  setMcpInfo((prev: any) => (prev ? { ...prev, skill: res.skill } : prev));
+                }
+                const count = Array.isArray(res?.synced) ? res.synced.length : 0;
+                const conflicts = Array.isArray(res?.conflicts) ? res.conflicts.length : 0;
+                const extra = conflicts > 0 ? `（跳过 ${conflicts} 个手动配置）` : '';
+                showToast(`已为 ${count} 个已检测 Agent 同步 PrismGate MCP${extra}`);
+              }, 'sync-all-mcp')
+            }
+            onSyncMcp={(targetId) =>
+              work(async () => {
+                const res = await api('syncAgentMcp', { targetId });
+                if (res?.skill) {
+                  setMcpInfo((prev: any) => (prev ? { ...prev, skill: res.skill } : prev));
+                }
+                showToast(`已将 PrismGate MCP 同步到 ${res?.label || targetId}`);
+              }, `sync-mcp-${targetId}`)
+            }
+            onRemoveMcp={(targetId) =>
+              work(async () => {
+                const res = await api('removeAgentMcp', { targetId });
+                if (res?.skill) {
+                  setMcpInfo((prev: any) => (prev ? { ...prev, skill: res.skill } : prev));
+                }
+                showToast(`已从 ${res?.label || targetId} 移除 PrismGate MCP`);
+              }, `remove-mcp-${targetId}`)
+            }
+            onRotateAgentKey={() =>
+              work(async () => {
+                const res = await api('rotateAgentKey');
+                if (res?.skill) {
+                  setMcpInfo((prev: any) => (prev ? { ...prev, skill: res.skill } : prev));
+                }
+                showToast('已重新生成本机专用子密钥并更新托管库');
+              }, 'rotate-agent-key')
+            }
+            onOpenSkillFolder={(dir) =>
+              work(async () => {
+                await api('openSkillFolder', { dir });
+              }, 'open-skill-folder')
             }
           />
         );

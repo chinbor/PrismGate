@@ -1,4 +1,14 @@
 import { isDeepStrictEqual } from 'node:util';
+import {
+  buildSkillBundleInfo,
+  linkAgentSkill,
+  linkAllDetectedSkills,
+  removeAgentMcp,
+  resolveDefaultLibraryRoot,
+  syncAgentMcp,
+  syncAllDetectedMcp,
+  unlinkAgentSkill,
+} from './agent-skills.js';
 import { redactDiagnostics, redactText } from './redaction.js';
 import { analytics } from './analytics.js';
 import { archivePath, archiveRows, archiveDetail, withArchive } from './archive.js';
@@ -928,6 +938,22 @@ async function dispatch(action: string, a: any): Promise<any> {
   settings.closeToBackground = settings.closeToBackground !== false;
   settings.autoLaunch = settings.autoLaunch === true;
   const httpExt = a?.product ? getHttpPlugin(installed, a.product) : null;
+  const managedAgentKeyFile = path.join(home, '.agent-mcp-key');
+  const ensureManagedAgentKeyFile = async (forceRotate = false): Promise<string> => {
+    if (!forceRotate && fs.existsSync(managedAgentKeyFile)) {
+      try {
+        const existing = fs.readFileSync(managedAgentKeyFile, 'utf8').trim();
+        if (existing) {
+          const verified = await gateway('verify', { token: existing, readOnly: true });
+          if (verified) return managedAgentKeyFile;
+        }
+      } catch {}
+    }
+    const token = String(await gateway('issueKey', { name: 'MCP & Skills 本机专用' }));
+    fs.mkdirSync(path.dirname(managedAgentKeyFile), { recursive: true });
+    fs.writeFileSync(managedAgentKeyFile, token + '\n', { encoding: 'utf8', mode: 0o600 });
+    return managedAgentKeyFile;
+  };
 
   switch (action) {
     case 'attachArchive': {
@@ -1110,11 +1136,16 @@ async function dispatch(action: string, a: any): Promise<any> {
       const config = coreConfig('core.mcp');
       const tools: { name: string }[] = require('../../../desktop/mcp-tools.json');
       const enabled = kernel.isMounted('core.mcp');
+      const baseUrl = 'http://127.0.0.1:' + (apiPort || 18998);
+      const entryPath = path.resolve(__dirname, '../mcp.mjs');
+      const nodePath = process.execPath;
+      const libraryRoot = resolveDefaultLibraryRoot(home);
+      const apiKeyFile = await ensureManagedAgentKeyFile(false);
       return {
         enabled,
-        baseUrl: 'http://127.0.0.1:' + (apiPort || 18998),
-        entryPath: path.resolve(__dirname, '../mcp.mjs'),
-        nodePath: process.execPath,
+        baseUrl,
+        entryPath,
+        nodePath,
         config,
         tools: enabled ? tools.filter(({ name }) => {
           if (name === 'generate_image') return config.exposeImage;
@@ -1122,6 +1153,152 @@ async function dispatch(action: string, a: any): Promise<any> {
           if (['generate_music', 'text_to_speech', 'transcribe_audio'].includes(name)) return config.exposeAudio;
           return true;
         }) : [],
+        skill: buildSkillBundleInfo({ libraryRoot, baseUrl, entryPath, nodePath, enabled, config, apiKeyFile }),
+      };
+    }
+    case 'rotateAgentKey': {
+      const config = coreConfig('core.mcp');
+      const enabled = kernel.isMounted('core.mcp');
+      const baseUrl = 'http://127.0.0.1:' + (apiPort || 18998);
+      const entryPath = path.resolve(__dirname, '../mcp.mjs');
+      const nodePath = process.execPath;
+      const libraryRoot = resolveDefaultLibraryRoot(home);
+      const apiKeyFile = await ensureManagedAgentKeyFile(true);
+      return {
+        rotated: true,
+        skill: buildSkillBundleInfo({ libraryRoot, baseUrl, entryPath, nodePath, enabled, config, apiKeyFile }),
+      };
+    }
+    case 'installAgentSkill':
+    case 'linkAgentSkill': {
+      const config = coreConfig('core.mcp');
+      const enabled = kernel.isMounted('core.mcp');
+      const baseUrl = 'http://127.0.0.1:' + (apiPort || 18998);
+      const entryPath = path.resolve(__dirname, '../mcp.mjs');
+      const nodePath = process.execPath;
+      const libraryRoot = resolveDefaultLibraryRoot(home);
+      const targetId = typeof a?.targetId === 'string' ? a.targetId.trim() : '';
+      const customDir = typeof a?.customDir === 'string' ? a.customDir : undefined;
+      const apiKeyFile = await ensureManagedAgentKeyFile(false);
+      const result = linkAgentSkill({
+        targetId: targetId as any,
+        customDir,
+        libraryRoot,
+        baseUrl,
+        entryPath,
+        nodePath,
+        enabled,
+        config,
+        apiKeyFile,
+      });
+      return {
+        ...result,
+        skill: buildSkillBundleInfo({ libraryRoot, baseUrl, entryPath, nodePath, enabled, config, apiKeyFile }),
+      };
+    }
+    case 'uninstallAgentSkill':
+    case 'unlinkAgentSkill': {
+      const config = coreConfig('core.mcp');
+      const enabled = kernel.isMounted('core.mcp');
+      const baseUrl = 'http://127.0.0.1:' + (apiPort || 18998);
+      const entryPath = path.resolve(__dirname, '../mcp.mjs');
+      const nodePath = process.execPath;
+      const libraryRoot = resolveDefaultLibraryRoot(home);
+      const targetId = typeof a?.targetId === 'string' ? a.targetId.trim() : '';
+      const customDir = typeof a?.customDir === 'string' ? a.customDir : undefined;
+      const apiKeyFile = await ensureManagedAgentKeyFile(false);
+      const result = unlinkAgentSkill({
+        targetId: targetId as any,
+        customDir,
+      });
+      return {
+        ...result,
+        skill: buildSkillBundleInfo({ libraryRoot, baseUrl, entryPath, nodePath, enabled, config, apiKeyFile }),
+      };
+    }
+    case 'linkAllDetectedSkills': {
+      const config = coreConfig('core.mcp');
+      const enabled = kernel.isMounted('core.mcp');
+      const baseUrl = 'http://127.0.0.1:' + (apiPort || 18998);
+      const entryPath = path.resolve(__dirname, '../mcp.mjs');
+      const nodePath = process.execPath;
+      const libraryRoot = resolveDefaultLibraryRoot(home);
+      const apiKeyFile = await ensureManagedAgentKeyFile(false);
+      const result = linkAllDetectedSkills({
+        libraryRoot,
+        baseUrl,
+        entryPath,
+        nodePath,
+        enabled,
+        config,
+        apiKeyFile,
+      });
+      return {
+        ...result,
+        skill: buildSkillBundleInfo({ libraryRoot, baseUrl, entryPath, nodePath, enabled, config, apiKeyFile }),
+      };
+    }
+    case 'syncAllDetectedMcp': {
+      const config = coreConfig('core.mcp');
+      const enabled = kernel.isMounted('core.mcp');
+      const baseUrl = 'http://127.0.0.1:' + (apiPort || 18998);
+      const entryPath = path.resolve(__dirname, '../mcp.mjs');
+      const nodePath = process.execPath;
+      const libraryRoot = resolveDefaultLibraryRoot(home);
+      const apiKeyFile = await ensureManagedAgentKeyFile(false);
+      const result = syncAllDetectedMcp({
+        libraryRoot,
+        baseUrl,
+        entryPath,
+        nodePath,
+        enabled,
+        config,
+        apiKeyFile,
+      });
+      return {
+        ...result,
+        skill: buildSkillBundleInfo({ libraryRoot, baseUrl, entryPath, nodePath, enabled, config, apiKeyFile }),
+      };
+    }
+    case 'syncAgentMcp': {
+      const config = coreConfig('core.mcp');
+      const enabled = kernel.isMounted('core.mcp');
+      const baseUrl = 'http://127.0.0.1:' + (apiPort || 18998);
+      const entryPath = path.resolve(__dirname, '../mcp.mjs');
+      const nodePath = process.execPath;
+      const libraryRoot = resolveDefaultLibraryRoot(home);
+      const targetId = typeof a?.targetId === 'string' ? a.targetId.trim() : '';
+      const apiKeyFile = await ensureManagedAgentKeyFile(false);
+      const result = syncAgentMcp({
+        targetId: targetId as any,
+        libraryRoot,
+        baseUrl,
+        entryPath,
+        nodePath,
+        enabled,
+        config,
+        apiKeyFile,
+      });
+      return {
+        ...result,
+        skill: buildSkillBundleInfo({ libraryRoot, baseUrl, entryPath, nodePath, enabled, config, apiKeyFile }),
+      };
+    }
+    case 'removeAgentMcp': {
+      const config = coreConfig('core.mcp');
+      const enabled = kernel.isMounted('core.mcp');
+      const baseUrl = 'http://127.0.0.1:' + (apiPort || 18998);
+      const entryPath = path.resolve(__dirname, '../mcp.mjs');
+      const nodePath = process.execPath;
+      const libraryRoot = resolveDefaultLibraryRoot(home);
+      const targetId = typeof a?.targetId === 'string' ? a.targetId.trim() : '';
+      const apiKeyFile = await ensureManagedAgentKeyFile(false);
+      const result = removeAgentMcp({
+        targetId: targetId as any,
+      });
+      return {
+        ...result,
+        skill: buildSkillBundleInfo({ libraryRoot, baseUrl, entryPath, nodePath, enabled, config, apiKeyFile }),
       };
     }
     case 'toggleCorePlugin': {

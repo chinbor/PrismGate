@@ -1,5 +1,56 @@
-import React, { useMemo } from 'react';
-import { Badge, Button, CodeBar, EmptyState, Notice, Panel, Tag } from '../../desktop/src/components.js';
+import React, { useMemo, useState } from 'react';
+import { Badge, Button, EmptyState, Notice, Panel, Tag } from '../../desktop/src/components.js';
+import { AGENT_ICON_DATA_URIS } from './agentIcons.js';
+
+export type SkillLinkStatus = 'linked' | 'copied' | 'drifted' | 'unlinked' | 'unsupported';
+export type McpSyncStatus = 'synced' | 'outdated' | 'unconfigured' | 'conflict' | 'unsupported';
+
+export type AgentIntegrationInfo = {
+  id: string;
+  label: string;
+  description: string;
+  detected: boolean;
+  skill: {
+    supported: boolean;
+    status: SkillLinkStatus;
+    skillsDir: string | null;
+    installDir: string | null;
+    linkTarget: string | null;
+    installedVersion: string | null;
+  };
+  mcp: {
+    supported: boolean;
+    status: McpSyncStatus;
+    configPath: string | null;
+    format: string | null;
+    note: string | null;
+  };
+};
+
+export type SkillBundleInfo = {
+  skillName: string;
+  version: string;
+  baseUrl: string;
+  managedKeyReady?: boolean;
+  managedKeyFile?: string | null;
+  library?: {
+    root: string;
+    skillDir: string;
+    skillFilePath: string;
+    scriptFilePath: string;
+    mcpManifestPath: string;
+  };
+  skillMarkdown: string;
+  scriptSource: string;
+  mcpManifest?: string;
+  skillFiles?: Array<{ path: string; content: string }>;
+  agents?: AgentIntegrationInfo[];
+  quickCommands?: {
+    checkModels: string;
+    generateImage: string;
+    routePreview: string;
+  };
+};
 
 export type McpPageProps = {
   clientTab: ClientTabKey;
@@ -13,41 +64,120 @@ export type McpPageProps = {
     nodePath?: string;
     config?: Record<string, any>;
     tools?: Array<{ name: string; title?: string; description?: string; category?: string }>;
+    skill?: SkillBundleInfo;
   } | null;
   loading: boolean;
   onRefresh: () => void;
   onCopy: (text: string, msg?: string) => void;
   onOpenConfig?: () => void;
   onEnableMcp?: () => void;
+  onLinkSkill?: (targetId: string) => void;
+  onUnlinkSkill?: (targetId: string) => void;
+  onLinkAllDetectedSkills?: () => void;
+  onSyncAllDetectedMcp?: () => void;
+  onSyncMcp?: (targetId: string) => void;
+  onRemoveMcp?: (targetId: string) => void;
+  onRotateAgentKey?: () => void;
+  onOpenSkillFolder?: (dir: string) => void;
 };
 
 export type ClientTabKey = 'claude' | 'cursor' | 'generic';
+type AgentFilterKey = 'detected' | 'all';
+type ModeTabKey = 'skill' | 'mcp';
 
-const CLIENT_TABS: Array<{
-  key: ClientTabKey;
-  label: string;
-  pathHint: string;
-  note: string;
-}> = [
-  {
-    key: 'claude',
-    label: 'Claude Desktop',
-    pathHint: 'claude_desktop_config.json',
-    note: '将下方配置合并到 Claude Desktop 配置文件后重启客户端即可发现 PrismGate 工具。',
-  },
-  {
-    key: 'cursor',
-    label: 'Cursor / Windsurf',
-    pathHint: '.cursor/mcp.json 或 ~/.codeium/windsurf/mcp_config.json',
-    note: '在 Cursor MCP 设置或 Windsurf MCP 配置文件中粘贴以下 JSON，保存后自动刷新工具列表。',
-  },
-  {
-    key: 'generic',
-    label: '通用 stdio MCP',
-    pathHint: '标准 MCP stdio 协议（JSON-RPC 2.0）',
-    note: '适用于所有兼容 Model Context Protocol stdio 传输的 Agent 框架与桌面客户端。',
-  },
-];
+type GroupedAgentEntry = {
+  key: string;
+  primary: AgentIntegrationInfo;
+  members: AgentIntegrationInfo[];
+  detected: boolean;
+  path: string;
+};
+
+function normalizePathKey(p: string): string {
+  return p.trim().replace(/[\\/]+$/, '').toLowerCase();
+}
+
+function groupAgentsByPath(
+  agents: AgentIntegrationInfo[],
+  mode: ModeTabKey,
+): GroupedAgentEntry[] {
+  const map = new Map<string, GroupedAgentEntry>();
+  const order: string[] = [];
+
+  for (const agent of agents) {
+    const rawPath = mode === 'skill'
+      ? agent.skill.supported ? agent.skill.installDir : null
+      : agent.mcp.supported ? agent.mcp.configPath : null;
+    if (!rawPath) continue;
+
+    const key = normalizePathKey(rawPath);
+    const existing = map.get(key);
+    if (existing) {
+      existing.members.push(agent);
+      if (agent.detected) existing.detected = true;
+    } else {
+      map.set(key, {
+        key,
+        primary: agent,
+        members: [agent],
+        detected: agent.detected,
+        path: rawPath,
+      });
+      order.push(key);
+    }
+  }
+
+  return order
+    .map((k) => map.get(k)!)
+    .sort((a, b) => Number(b.detected) - Number(a.detected));
+}
+
+type SkillTreeNode =
+  | { kind: 'dir'; name: string; fullPath: string; children: SkillTreeNode[] }
+  | { kind: 'file'; name: string; fullPath: string };
+
+function buildSkillFileTree(files: Array<{ path: string; content: string }>): SkillTreeNode {
+  const root: Extract<SkillTreeNode, { kind: 'dir' }> = {
+    kind: 'dir',
+    name: 'prismgate',
+    fullPath: 'prismgate',
+    children: [],
+  };
+
+  for (const file of files) {
+    const parts = file.path.split('/').filter(Boolean);
+    let current = root;
+    for (let i = 0; i < parts.length; i++) {
+      const part = parts[i];
+      const isLast = i === parts.length - 1;
+      if (isLast) {
+        current.children.push({ kind: 'file', name: part, fullPath: file.path });
+      } else {
+        const dirPath = `${current.fullPath}/${part}`;
+        let sub = current.children.find(
+          (node): node is Extract<SkillTreeNode, { kind: 'dir' }> => node.kind === 'dir' && node.name === part,
+        );
+        if (!sub) {
+          sub = { kind: 'dir', name: part, fullPath: dirPath, children: [] };
+          current.children.push(sub);
+        }
+        current = sub;
+      }
+    }
+  }
+
+  const sortNodes = (nodes: SkillTreeNode[]) => {
+    nodes.sort((a, b) => {
+      if (a.kind !== b.kind) return a.kind === 'dir' ? -1 : 1;
+      return a.name.localeCompare(b.name);
+    });
+    for (const node of nodes) {
+      if (node.kind === 'dir') sortNodes(node.children);
+    }
+  };
+  sortNodes(root.children);
+  return root;
+}
 
 function isToolEnabled(toolName: string, mcpEnabled: boolean, config?: Record<string, any>): boolean {
   if (!mcpEnabled) return false;
@@ -91,9 +221,64 @@ export function resolveMcpPort(apiPort?: number, mcpInfo?: McpPageProps['mcpInfo
   return 0;
 }
 
+function AgentLogo({ id, label }: { id: string; label: string }) {
+  const src = AGENT_ICON_DATA_URIS[id];
+  if (src) {
+    return (
+      <span className="inline-flex size-7 shrink-0 items-center justify-center rounded-lg border border-edge bg-raised/80 overflow-hidden">
+        <img src={src} alt="" className="size-4 object-contain" />
+      </span>
+    );
+  }
+  return (
+    <span className="inline-flex size-7 shrink-0 items-center justify-center rounded-lg border border-edge bg-raised/80 text-[11px] font-semibold text-soft">
+      {label.slice(0, 1).toUpperCase()}
+    </span>
+  );
+}
+
+function ToggleSwitch({
+  checked,
+  disabled,
+  label,
+  title,
+  onToggle,
+}: {
+  checked: boolean;
+  disabled?: boolean;
+  label: string;
+  title?: string;
+  onToggle: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      role="switch"
+      aria-checked={checked}
+      aria-label={label}
+      title={title}
+      disabled={disabled}
+      onClick={onToggle}
+      className={
+        'relative inline-flex h-6 w-11 shrink-0 items-center rounded-full border transition-colors duration-150 focus:outline-none ' +
+        (disabled
+          ? 'cursor-not-allowed opacity-45 border-edge bg-raised'
+          : checked
+            ? 'cursor-pointer border-accent/60 bg-accent'
+            : 'cursor-pointer border-edge-strong bg-raised hover:border-accent/40')
+      }
+    >
+      <span
+        className={
+          'inline-block h-4 w-4 rounded-full bg-white shadow-sm transition-transform duration-150 ' +
+          (checked ? 'translate-x-5' : 'translate-x-1')
+        }
+      />
+    </button>
+  );
+}
+
 export function McpPage({
-  clientTab,
-  setClientTab,
   apiPort,
   mcpInfo,
   loading,
@@ -101,7 +286,24 @@ export function McpPage({
   onCopy,
   onOpenConfig,
   onEnableMcp,
+  onLinkSkill,
+  onUnlinkSkill,
+  onLinkAllDetectedSkills,
+  onSyncAllDetectedMcp,
+  onSyncMcp,
+  onRemoveMcp,
+  onRotateAgentKey,
+  onOpenSkillFolder,
 }: McpPageProps) {
+  const skill = mcpInfo?.skill;
+  const agents = Array.isArray(skill?.agents) ? skill.agents : [];
+  const hasSkillPanel = Boolean(skill);
+
+  const [modeTab, setModeTab] = useState<ModeTabKey>('skill');
+  const [filter, setFilter] = useState<AgentFilterKey>('detected');
+  const [selectedSkillFile, setSelectedSkillFile] = useState<string>('SKILL.md');
+  const [collapsedDirs, setCollapsedDirs] = useState<Record<string, boolean>>({});
+
   const enabled = mcpInfo ? mcpInfo.enabled !== false : false;
   const resolvedPort = resolveMcpPort(apiPort, mcpInfo);
   const portReady = resolvedPort > 0;
@@ -110,7 +312,47 @@ export function McpPage({
   const entryPath = mcpInfo?.entryPath || '<prismgate-mcp-entry.mjs>';
   const tools = Array.isArray(mcpInfo?.tools) ? mcpInfo.tools : [];
 
-  const activeClient = CLIENT_TABS.find((t) => t.key === clientTab) || CLIENT_TABS[0];
+  const skillGroups = useMemo(() => groupAgentsByPath(agents, 'skill'), [agents]);
+  const mcpGroups = useMemo(() => groupAgentsByPath(agents, 'mcp'), [agents]);
+  const activeGroups = modeTab === 'skill' ? skillGroups : mcpGroups;
+
+  const detectedCount = useMemo(
+    () => activeGroups.filter((g) => g.detected).length,
+    [activeGroups],
+  );
+  const linkedSkillCount = useMemo(
+    () => skillGroups.filter((g) => g.primary.skill.status === 'linked').length,
+    [skillGroups],
+  );
+  const syncedMcpCount = useMemo(
+    () =>
+      mcpGroups.filter(
+        (g) => g.primary.mcp.status === 'synced' || g.primary.mcp.status === 'outdated',
+      ).length,
+    [mcpGroups],
+  );
+  const detectedLinkableCount = useMemo(
+    () =>
+      skillGroups.filter((g) => g.detected && g.primary.skill.status !== 'linked').length,
+    [skillGroups],
+  );
+  const detectedSyncableMcpCount = useMemo(
+    () =>
+      mcpGroups.filter(
+        (g) =>
+          g.detected &&
+          g.primary.mcp.status !== 'synced' &&
+          g.primary.mcp.status !== 'conflict',
+      ).length,
+    [mcpGroups],
+  );
+
+  const effectiveFilter: AgentFilterKey =
+    filter === 'detected' && detectedCount === 0 ? 'all' : filter;
+  const visibleGroups = useMemo(
+    () => (effectiveFilter === 'detected' ? activeGroups.filter((g) => g.detected) : activeGroups),
+    [activeGroups, effectiveFilter],
+  );
 
   const configJson = useMemo(() => {
     const serverBlock = {
@@ -118,7 +360,8 @@ export function McpPage({
       args: [entryPath],
       env: {
         PRISMGATE_API_BASE: baseUrl || '<本机网关端口未就绪>',
-        PRISMGATE_API_KEY_FILE: '<前往「API 接入」签发子密钥并保存至本地文件后填入路径>',
+        PRISMGATE_API_KEY_FILE:
+          skill?.managedKeyFile || '<前往「API 接入」签发子密钥并保存至本地文件后填入路径>',
       },
     };
     return JSON.stringify(
@@ -130,210 +373,550 @@ export function McpPage({
       null,
       2,
     );
-  }, [nodePath, entryPath, baseUrl]);
+  }, [nodePath, entryPath, baseUrl, skill?.managedKeyFile]);
 
   const enabledToolCount = useMemo(
     () => tools.filter((tool) => isToolEnabled(tool.name, enabled, mcpInfo?.config)).length,
     [tools, enabled, mcpInfo?.config],
   );
 
-  return (
-    <div className="pad min-w-0 flex flex-col gap-4 lg:gap-5">
-      {/* 顶部状态卡片 */}
-      <Panel className="mb-0 min-w-0">
-        <div className="flex flex-wrap items-start sm:items-center justify-between gap-3">
-          <div className="min-w-0 space-y-1">
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="panel-title mb-0">MCP 工具桥接</span>
-              {loading && !mcpInfo ? (
-                <Badge value="检测中" tone="warn" />
-              ) : (
-                <Badge value={enabled ? '已启用' : '已停用'} tone={enabled ? 'success' : 'neutral'} />
-              )}
-              {!portReady && <Badge value="端口未就绪" tone="danger" />}
-              {tools.length > 0 && (
-                <Tag accent>
-                  {enabledToolCount} / {tools.length} 工具可用
-                </Tag>
-              )}
-            </div>
-            <p className="m-0 text-xs text-soft leading-relaxed">
-              将本机 PrismGate 多模态模型能力通过标准 stdio MCP 协议暴露给 Claude Desktop、Cursor、Windsurf 等 AI 客户端。
-            </p>
-          </div>
+  const skillFiles = useMemo(() => {
+    if (Array.isArray(skill?.skillFiles) && skill.skillFiles.length > 0) return skill.skillFiles;
+    const list: Array<{ path: string; content: string }> = [];
+    if (skill?.skillMarkdown) list.push({ path: 'SKILL.md', content: skill.skillMarkdown });
+    if (skill?.scriptSource) list.push({ path: 'scripts/prismgate.mjs', content: skill.scriptSource });
+    return list;
+  }, [skill?.skillFiles, skill?.skillMarkdown, skill?.scriptSource]);
 
-          <div className="flex max-w-full flex-wrap items-center gap-2">
-            {mcpInfo?.enabled === false && onEnableMcp && (
-              <Button size="sm" variant="primary" disabled={loading} onClick={onEnableMcp}>
-                一键启用 MCP 服务
-              </Button>
-            )}
-            {onOpenConfig && (
-              <Button size="sm" onClick={onOpenConfig}>
-                配置工具权限 ⚙
-              </Button>
-            )}
-            <Button size="sm" loading={loading} onClick={onRefresh}>
-              刷新
-            </Button>
-          </div>
-        </div>
+  const activeSkillFile =
+    skillFiles.find((f) => f.path === selectedSkillFile) || skillFiles[0] || { path: 'SKILL.md', content: '' };
+  const skillTree = useMemo(() => buildSkillFileTree(skillFiles), [skillFiles]);
 
-        {!portReady && (
-          <Notice className="mt-3 mb-0 !border-critical/35 !bg-critical/10 !text-critical">
-            <span>本机网关 API 端口未就绪（监听失败或尚未启动），已禁用复制配置；请先检查端口占用并刷新状态。</span>
-          </Notice>
-        )}
+  const toggleDir = (dirPath: string) => {
+    setCollapsedDirs((prev) => ({ ...prev, [dirPath]: !prev[dirPath] }));
+  };
 
-        <div className="mt-3">
-          <div className="text-[11px] font-medium text-muted mb-1">本机网关地址</div>
-          <CodeBar
-            className="my-0 min-w-0"
-            action={
-              <Button
-                size="sm"
-                variant="ghost"
-                disabled={!portReady}
-                onClick={() => portReady && onCopy(baseUrl, '网关地址已复制')}
-              >
-                复制
-              </Button>
-            }
+  const renderTreeNode = (node: SkillTreeNode, depth: number): React.ReactNode => {
+    if (node.kind === 'dir') {
+      const collapsed = Boolean(collapsedDirs[node.fullPath]);
+      return (
+        <div key={node.fullPath} className="space-y-0.5">
+          <button
+            type="button"
+            aria-expanded={!collapsed}
+            onClick={() => toggleDir(node.fullPath)}
+            style={{ paddingLeft: `${depth * 14 + 8}px` }}
+            className="w-full text-left pr-2 py-1 rounded-control font-mono text-xs text-soft hover:text-ink hover:bg-raised flex items-center gap-1.5 transition-colors cursor-pointer"
           >
-            {portReady ? baseUrl : '本机网关端口未就绪'}
-          </CodeBar>
+            <span className="inline-block w-3 text-center text-[10px] text-muted">{collapsed ? '▸' : '▾'}</span>
+            <span className="text-[11px] opacity-85">{collapsed ? '📁' : '📂'}</span>
+            <span className="truncate">{node.name}</span>
+          </button>
+          {!collapsed && node.children.map((child) => renderTreeNode(child, depth + 1))}
         </div>
-      </Panel>
+      );
+    }
+    const selected = node.fullPath === activeSkillFile.path;
+    return (
+      <button
+        key={node.fullPath}
+        type="button"
+        onClick={() => setSelectedSkillFile(node.fullPath)}
+        style={{ paddingLeft: `${depth * 14 + 22}px` }}
+        className={
+          'w-full text-left pr-2.5 py-1.5 rounded-control font-mono text-xs flex items-center gap-1.5 transition-colors cursor-pointer ' +
+          (selected
+            ? 'bg-accent/15 text-accent-bright border border-accent/35'
+            : 'text-soft hover:text-ink hover:bg-raised border border-transparent')
+        }
+      >
+        <span className="text-[11px] opacity-80">📄</span>
+        <span className="truncate">{node.name}</span>
+      </button>
+    );
+  };
 
-      {/* 一键客户端接入 + 工具清单：大屏双栏并行展示 */}
-      <div className="grid grid-cols-1 xl:grid-cols-12 gap-4 items-start min-w-0">
-        <Panel className="mb-0 min-w-0 space-y-3 xl:col-span-6">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="min-w-0">
-              <div className="panel-title mb-0.5">一键客户端接入</div>
-              <small className="text-muted block">选择目标客户端并复制标准 MCP stdio 配置</small>
+  return (
+    <div className="pad min-w-0 flex flex-col gap-4">
+      {/* 1. 极简页头 */}
+      <div className="flex flex-wrap items-start sm:items-center justify-between gap-3">
+        <div className="min-w-0 space-y-1">
+          <div className="flex flex-wrap items-center gap-2">
+            <h2 className="m-0 text-base font-semibold text-ink">MCP &amp; Skills</h2>
+            {loading && !mcpInfo ? (
+              <Badge value="检测中" tone="warn" />
+            ) : (
+              <Badge value={enabled ? '已启用' : '已停用'} tone={enabled ? 'success' : 'neutral'} />
+            )}
+            {!portReady && <Badge value="端口未就绪" tone="danger" />}
+            {portReady && (
+              <button
+                type="button"
+                onClick={() => onCopy(baseUrl, '网关地址已复制')}
+                title="点击复制本机网关地址"
+                className="inline-flex items-center h-5 px-2 rounded-full border border-edge bg-raised/70 font-mono text-[11px] text-soft hover:text-ink hover:border-edge-strong transition-colors cursor-pointer"
+              >
+                {baseUrl}
+              </button>
+            )}
+          </div>
+          <p className="m-0 text-xs text-soft">
+            拨开开关即可将 PrismGate 接入常用 AI Agent：Skill 以符号链接同步、MCP 自动写入配置，专用子密钥已自动就绪。
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          {mcpInfo?.enabled === false && onEnableMcp && (
+            <Button size="sm" variant="primary" disabled={loading} onClick={onEnableMcp}>
+              一键启用服务
+            </Button>
+          )}
+          {skill?.library?.root && onOpenSkillFolder && (
+            <Button size="sm" variant="ghost" onClick={() => onOpenSkillFolder(skill.library!.root)}>
+              打开托管库
+            </Button>
+          )}
+          {onOpenConfig && (
+            <Button size="sm" onClick={onOpenConfig}>
+              工具权限 ⚙
+            </Button>
+          )}
+          <Button size="sm" loading={loading} onClick={onRefresh}>
+            刷新
+          </Button>
+        </div>
+      </div>
+
+      {!portReady && (
+        <Notice className="my-0 !border-critical/35 !bg-critical/10 !text-critical">
+          <span>本机网关 API 端口未就绪，已暂停开关接入与复制配置；请先确认服务监听正常后点击刷新。</span>
+        </Notice>
+      )}
+
+      {/* 2. 主舞台：Skill / MCP 双 Tab + 自动发现与共用路径合并 */}
+      {hasSkillPanel ? (
+        <>
+          <Panel className="mb-0 min-w-0 space-y-3.5">
+            {/* 顶栏：Skill / MCP 模式切换 + 本机专用子密钥状态 */}
+            <div className="flex flex-wrap items-center justify-between gap-2.5 pb-2.5 border-b border-edge">
+              <div
+                className="inline-flex items-center gap-1 p-0.5 rounded-full border border-edge bg-raised/70"
+                role="tablist"
+                aria-label="接入方式切换"
+              >
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={modeTab === 'skill'}
+                  onClick={() => setModeTab('skill')}
+                  className={
+                    'h-7 px-3.5 rounded-full text-xs font-medium transition-colors flex items-center gap-1.5 cursor-pointer ' +
+                    (modeTab === 'skill'
+                      ? 'bg-accent/20 text-accent-bright border border-accent/40'
+                      : 'text-soft hover:text-ink border border-transparent')
+                  }
+                >
+                  <span>Skills（符号链接）</span>
+                  {linkedSkillCount > 0 && (
+                    <span className="px-1.5 py-0.2 rounded-full bg-accent/20 text-[10px] font-mono">
+                      {linkedSkillCount}
+                    </span>
+                  )}
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={modeTab === 'mcp'}
+                  onClick={() => setModeTab('mcp')}
+                  className={
+                    'h-7 px-3.5 rounded-full text-xs font-medium transition-colors flex items-center gap-1.5 cursor-pointer ' +
+                    (modeTab === 'mcp'
+                      ? 'bg-accent/20 text-accent-bright border border-accent/40'
+                      : 'text-soft hover:text-ink border border-transparent')
+                  }
+                >
+                  <span>MCP（自动配置）</span>
+                  {syncedMcpCount > 0 && (
+                    <span className="px-1.5 py-0.2 rounded-full bg-accent/20 text-[10px] font-mono">
+                      {syncedMcpCount}
+                    </span>
+                  )}
+                </button>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2 text-xs">
+                <span className="text-muted">本机专用子密钥</span>
+                <Badge
+                  value={skill?.managedKeyReady ? '已自动就绪' : '待生成'}
+                  tone={skill?.managedKeyReady ? 'success' : 'neutral'}
+                />
+                {onRotateAgentKey && (
+                  <Button size="sm" variant="ghost" disabled={loading} onClick={onRotateAgentKey}>
+                    重新生成密钥
+                  </Button>
+                )}
+              </div>
             </div>
+
+            {/* 次栏：已安装 / 全部筛选 + 当前模式的一键接入 */}
+            <div className="flex flex-wrap items-center justify-between gap-2.5">
+              <div className="flex flex-wrap items-center gap-2">
+                <div
+                  className="inline-flex items-center gap-1 p-0.5 rounded-full border border-edge bg-raised/50"
+                  role="tablist"
+                  aria-label="Agent 筛选"
+                >
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={effectiveFilter === 'detected'}
+                    onClick={() => setFilter('detected')}
+                    className={
+                      'h-6 px-2.5 rounded-full text-[11.5px] font-medium transition-colors cursor-pointer ' +
+                      (effectiveFilter === 'detected'
+                        ? 'bg-raised text-ink border border-edge-strong'
+                        : 'text-muted hover:text-ink border border-transparent')
+                    }
+                  >
+                    本机已发现 ({detectedCount})
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={effectiveFilter === 'all'}
+                    onClick={() => setFilter('all')}
+                    className={
+                      'h-6 px-2.5 rounded-full text-[11.5px] font-medium transition-colors cursor-pointer ' +
+                      (effectiveFilter === 'all'
+                        ? 'bg-raised text-ink border border-edge-strong'
+                        : 'text-muted hover:text-ink border border-transparent')
+                    }
+                  >
+                    全部 ({activeGroups.length})
+                  </button>
+                </div>
+
+                <span className="text-[11.5px] text-muted">
+                  {modeTab === 'skill'
+                    ? '共用同一 Skill 目录的 Agent 已自动合并，一处链接同步生效'
+                    : '共用同一 MCP 配置文件的 Agent 已自动合并，增量写入不覆盖原有配置'}
+                </span>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                {modeTab === 'skill' && onLinkAllDetectedSkills && detectedLinkableCount > 0 && (
+                  <Button
+                    size="sm"
+                    variant="primary"
+                    disabled={loading || !portReady}
+                    onClick={onLinkAllDetectedSkills}
+                  >
+                    一键接入全部 Skill ({detectedLinkableCount})
+                  </Button>
+                )}
+                {modeTab === 'mcp' && onSyncAllDetectedMcp && detectedSyncableMcpCount > 0 && (
+                  <Button
+                    size="sm"
+                    variant="primary"
+                    disabled={loading || !portReady}
+                    onClick={onSyncAllDetectedMcp}
+                  >
+                    一键接入全部 MCP ({detectedSyncableMcpCount})
+                  </Button>
+                )}
+              </div>
+            </div>
+
+            {/* Agent 列表（按当前模式共用路径去重合并） */}
+            {visibleGroups.length === 0 ? (
+              <EmptyState
+                compact
+                loading={loading}
+                title={loading ? '正在扫描本机已安装的 Agent…' : '暂未检测到支持该方式的本机 Agent'}
+                description={loading ? undefined : '点击「全部」查看全部支持的 Agent 列表。'}
+              />
+            ) : (
+              <div className="rounded-control border border-edge bg-raised/25 overflow-hidden divide-y divide-edge">
+                {visibleGroups.map((group) => {
+                  const agent = group.primary;
+                  const isShared = group.members.length > 1;
+                  const combinedLabel = group.members.map((m) => m.label).join(' · ');
+
+                  if (modeTab === 'skill') {
+                    const checked = agent.skill.status === 'linked';
+                    const needsRepair =
+                      agent.skill.status === 'copied' || agent.skill.status === 'drifted';
+                    return (
+                      <div
+                        key={group.key}
+                        className="px-4 py-3 flex flex-wrap sm:flex-nowrap items-center justify-between gap-3"
+                      >
+                        <div className="min-w-0 flex-1 flex items-center gap-2.5">
+                          <div className="flex items-center -space-x-1.5 shrink-0">
+                            {group.members.map((m) => (
+                              <span key={m.id} title={m.label}>
+                                <AgentLogo id={m.id} label={m.label} />
+                              </span>
+                            ))}
+                          </div>
+                          <div className="min-w-0 flex-1">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="text-sm font-medium text-ink">{combinedLabel}</span>
+                              {group.detected && (
+                                <span
+                                  className="inline-block size-1.5 rounded-full bg-emerald-400"
+                                  title="已自动发现本机安装目录"
+                                />
+                              )}
+                              {isShared && <Tag>共用目录</Tag>}
+                              {needsRepair && <Badge value="副本可转链接" tone="warn" />}
+                            </div>
+                            <p
+                              className="m-0 mt-0.5 font-mono text-[11px] text-muted truncate"
+                              title={group.path}
+                            >
+                              {group.path}
+                            </p>
+                          </div>
+                        </div>
+
+                        <div className="flex items-center gap-2 shrink-0">
+                          {checked && onOpenSkillFolder && (
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              onClick={() => onOpenSkillFolder(group.path)}
+                            >
+                              打开目录
+                            </Button>
+                          )}
+                          <ToggleSwitch
+                            checked={checked}
+                            disabled={loading || (!checked && !portReady)}
+                            label={`${combinedLabel} Skill 符号链接`}
+                            title={
+                              checked
+                                ? '点击取消 Skill 符号链接'
+                                : needsRepair
+                                  ? '点击切换为指向托管库的符号链接'
+                                  : '点击创建 Skill 符号链接'
+                            }
+                            onToggle={() => {
+                              if (checked) onUnlinkSkill?.(agent.id);
+                              else onLinkSkill?.(agent.id);
+                            }}
+                          />
+                        </div>
+                      </div>
+                    );
+                  }
+
+                  // MCP 模式行
+                  const checked =
+                    agent.mcp.status === 'synced' || agent.mcp.status === 'outdated';
+                  const needsUpdate = agent.mcp.status === 'outdated';
+                  const conflict = agent.mcp.status === 'conflict';
+                  return (
+                    <div
+                      key={group.key}
+                      className="px-4 py-3 flex flex-wrap sm:flex-nowrap items-center justify-between gap-3"
+                    >
+                      <div className="min-w-0 flex-1 flex items-center gap-2.5">
+                        <div className="flex items-center -space-x-1.5 shrink-0">
+                          {group.members.map((m) => (
+                            <span key={m.id} title={m.label}>
+                              <AgentLogo id={m.id} label={m.label} />
+                            </span>
+                          ))}
+                        </div>
+                        <div className="min-w-0 flex-1">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="text-sm font-medium text-ink">{combinedLabel}</span>
+                            {group.detected && (
+                              <span
+                                className="inline-block size-1.5 rounded-full bg-emerald-400"
+                                title="已自动发现本机安装目录"
+                              />
+                            )}
+                            {isShared && <Tag>共用配置</Tag>}
+                            {needsUpdate && <Badge value="MCP 有更新" tone="warn" />}
+                            {conflict && <Badge value="手动配置" tone="danger" />}
+                          </div>
+                          <p
+                            className="m-0 mt-0.5 font-mono text-[11px] text-muted truncate"
+                            title={group.path}
+                          >
+                            {group.path}
+                          </p>
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-2 shrink-0">
+                        {needsUpdate && onSyncMcp && (
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            disabled={loading || !portReady}
+                            onClick={() => onSyncMcp(agent.id)}
+                          >
+                            更新
+                          </Button>
+                        )}
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          onClick={() => onCopy(group.path, '配置文件路径已复制')}
+                        >
+                          复制路径
+                        </Button>
+                        {!conflict ? (
+                          <ToggleSwitch
+                            checked={checked}
+                            disabled={loading || (!checked && !portReady)}
+                            label={`${combinedLabel} MCP 配置`}
+                            title={
+                              checked
+                                ? '点击从配置文件移除 PrismGate MCP'
+                                : '点击写入 PrismGate MCP 配置'
+                            }
+                            onToggle={() => {
+                              if (checked) onRemoveMcp?.(agent.id);
+                              else onSyncMcp?.(agent.id);
+                            }}
+                          />
+                        ) : (
+                          <span
+                            className="text-xs text-critical"
+                            title="配置文件已有手动 prismgate 节点，避免覆盖"
+                          >
+                            存在手动配置
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+
+            {/* 当前模式对应的托管库文件预览 */}
+            {modeTab === 'skill' ? (
+              <div className="grid grid-cols-1 md:grid-cols-12 rounded-panel border border-edge bg-base overflow-hidden min-w-0">
+                <div className="md:col-span-4 lg:col-span-3 border-b md:border-b-0 md:border-r border-edge bg-raised/45 p-2 space-y-0.5">
+                  {renderTreeNode(skillTree, 0)}
+                </div>
+
+                <div className="md:col-span-8 lg:col-span-9 min-w-0 flex flex-col">
+                  <div className="flex items-center justify-between gap-2 px-3 py-1.5 border-b border-edge bg-raised/60">
+                    <span className="text-[11px] font-mono text-muted">
+                      prismgate/{activeSkillFile.path}
+                    </span>
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      disabled={!activeSkillFile.content}
+                      onClick={() =>
+                        activeSkillFile.content &&
+                        onCopy(activeSkillFile.content, `${activeSkillFile.path} 已复制`)
+                      }
+                    >
+                      复制
+                    </Button>
+                  </div>
+                  <pre className="m-0 p-3 max-h-[300px] overflow-auto font-mono text-[11.5px] leading-relaxed text-ink">
+                    <code>{activeSkillFile.content || '正在生成文件内容…'}</code>
+                  </pre>
+                </div>
+              </div>
+            ) : (
+              <div className="rounded-panel border border-edge bg-base overflow-hidden min-w-0">
+                <div className="flex items-center justify-between gap-2 px-3 py-1.5 border-b border-edge bg-raised/60">
+                  <span className="text-[11px] font-mono text-muted">
+                    mcp/prismgate.json · 标准 MCP stdio 配置
+                  </span>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    disabled={!portReady}
+                    onClick={() => portReady && onCopy(configJson, 'MCP 配置 JSON 已复制')}
+                  >
+                    复制
+                  </Button>
+                </div>
+                <pre className="m-0 p-3 max-h-[300px] overflow-auto font-mono text-[11.5px] leading-relaxed text-ink">
+                  <code>{configJson}</code>
+                </pre>
+              </div>
+            )}
+          </Panel>
+        </>
+      ) : (
+        /* 向后兼容：无 skill 数据时直接展示标准 MCP JSON 与工具清单 */
+        <Panel className="mb-0 min-w-0 space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs font-semibold text-ink">标准 MCP stdio 配置</span>
             <Button
               size="sm"
               variant="primary"
               disabled={!portReady}
-              onClick={() => portReady && onCopy(configJson, `${activeClient.label} 配置 JSON 已复制`)}
+              onClick={() => portReady && onCopy(configJson, '配置 JSON 已复制')}
             >
               复制配置 JSON
             </Button>
           </div>
-
-          {/* 轻量客户端标签 */}
-          <div className="flex flex-wrap gap-1.5" role="tablist" aria-label="MCP 客户端类型">
-            {CLIENT_TABS.map((tab) => {
-              const active = tab.key === clientTab;
-              return (
-                <button
-                  key={tab.key}
-                  type="button"
-                  role="tab"
-                  aria-selected={active}
-                  onClick={() => setClientTab(tab.key)}
-                  className={
-                    'inline-flex items-center h-7 px-3 rounded-full text-xs font-medium border transition-colors duration-150 ' +
-                    (active
-                      ? 'bg-accent/15 border-accent/40 text-accent-bright'
-                      : 'bg-raised border-edge text-soft hover:text-ink hover:border-edge-strong')
-                  }
-                >
-                  {tab.label}
-                </button>
-              );
-            })}
-          </div>
-
-          <div className="rounded-control border border-edge bg-raised/55 px-3 py-2 text-xs text-soft leading-relaxed space-y-1">
-            <div>
-              <span className="text-muted">配置位置：</span>
-              <code className="text-[11px]">{activeClient.pathHint}</code>
-            </div>
-            <div>{activeClient.note}</div>
-          </div>
-
-          {/* JSON 配置代码块 */}
           <div className="rounded-panel border border-edge bg-base overflow-hidden min-w-0">
-            <div className="flex items-center justify-between gap-2 px-3 py-1.5 border-b border-edge bg-raised/60">
-              <span className="text-[11px] font-mono text-muted">mcpServers.prismgate · JSON</span>
-              <Button
-                size="sm"
-                variant="ghost"
-                disabled={!portReady}
-                onClick={() => portReady && onCopy(configJson, '配置 JSON 已复制')}
-              >
-                复制
-              </Button>
-            </div>
             <pre className="m-0 p-3 overflow-x-auto font-mono text-[11.5px] leading-relaxed text-ink">
               <code>{configJson}</code>
             </pre>
           </div>
-
-          {/* 鉴权提示 */}
-          <div className="rounded-control border border-accent/25 bg-accent/[0.06] px-3 py-2 text-xs text-soft leading-relaxed">
-            <span className="font-medium text-accent-bright mr-1">密钥说明：</span>
-            请先前往左侧 <strong className="text-ink font-medium">「API 接入」</strong> 页面签发专用子密钥，将其写入本机仅当前用户可读的文本文件，并把绝对路径填入{' '}
-            <code className="text-[11px]">PRISMGATE_API_KEY_FILE</code>，避免在客户端配置中明文暴露密钥。
-          </div>
         </Panel>
+      )}
 
-        {/* 已暴露多模态工具清单卡片 */}
-        <Panel className="mb-0 min-w-0 xl:col-span-6">
-          <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
-            <div className="min-w-0">
-              <div className="panel-title mb-0.5">已暴露多模态工具清单</div>
-              <small className="text-muted block">客户端连接后可直接调用以下本地网关工具</small>
-            </div>
-            <span className="text-xs font-mono text-muted tabular-nums">共 {tools.length} 项</span>
+      {/* 3. 已暴露多模态能力 */}
+      <Panel className="mb-0 min-w-0 space-y-2.5">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <span className="text-xs font-semibold text-ink">已暴露多模态能力</span>
+            <Tag accent>
+              {enabledToolCount} / {tools.length} 工具可用
+            </Tag>
           </div>
-
-          {tools.length === 0 ? (
-            <EmptyState
-              compact
-              loading={loading}
-              title={loading ? '正在加载 MCP 工具清单…' : '暂无已暴露的 MCP 工具'}
-              description={loading ? undefined : '请确认 MCP 桥接服务已启用，或点击右上角刷新重新探测。'}
-            />
-          ) : (
-            <div className="divide-y divide-edge rounded-control border border-edge bg-raised/35 overflow-hidden">
-              {tools.map((tool) => {
-                const active = isToolEnabled(tool.name, enabled, mcpInfo?.config);
-                return (
-                  <div
-                    key={tool.name}
-                    className="px-3.5 py-2.5 flex flex-wrap sm:flex-nowrap items-start sm:items-center justify-between gap-2.5 min-w-0"
-                  >
-                    <div className="min-w-0 flex-1 space-y-1">
-                      <div className="flex flex-wrap items-center gap-1.5 min-w-0">
-                        <button
-                          type="button"
-                          onClick={() => onCopy(tool.name, `已复制工具名 ${tool.name}`)}
-                          className="inline-flex items-center h-6 px-2 rounded-md border border-edge bg-base font-mono text-[11.5px] text-cyan hover:border-edge-strong transition-colors"
-                          title="点击复制工具名"
-                        >
-                          {tool.name}
-                        </button>
-                        {tool.title && <span className="text-xs font-medium text-ink">{tool.title}</span>}
-                        {tool.category && <Tag>{tool.category}</Tag>}
-                      </div>
-                      {tool.description && (
-                        <p className="m-0 text-xs text-soft leading-relaxed break-words">{tool.description}</p>
-                      )}
-                    </div>
-                    <div className="shrink-0">
-                      <Badge value={active ? '已启用' : '未启用'} tone={active ? 'success' : 'neutral'} />
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
+          {onOpenConfig && (
+            <Button size="sm" variant="ghost" onClick={onOpenConfig}>
+              调整权限
+            </Button>
           )}
-        </Panel>
-      </div>
+        </div>
+
+        {tools.length === 0 ? (
+          <EmptyState compact loading={loading} title="暂无已暴露的工具" />
+        ) : (
+          <div className="flex flex-wrap gap-1.5">
+            {tools.map((tool) => {
+              const active = isToolEnabled(tool.name, enabled, mcpInfo?.config);
+              return (
+                <button
+                  key={tool.name}
+                  type="button"
+                  onClick={() => onCopy(tool.name, `已复制工具名 ${tool.name}`)}
+                  title={tool.description || tool.name}
+                  className={
+                    'inline-flex items-center gap-1.5 h-7 px-2.5 rounded-full border font-mono text-[11.5px] transition-colors cursor-pointer ' +
+                    (active
+                      ? 'border-edge bg-raised/70 text-ink hover:border-accent/50'
+                      : 'border-edge/60 bg-base/40 text-muted line-through opacity-60')
+                  }
+                >
+                  <span
+                    className={'inline-block size-1.5 rounded-full ' + (active ? 'bg-emerald-400' : 'bg-edge-strong')}
+                  />
+                  {tool.name}
+                </button>
+              );
+            })}
+          </div>
+        )}
+      </Panel>
     </div>
   );
 }
