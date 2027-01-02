@@ -31,7 +31,7 @@ import { executor, resultText, parseBackupPayload, resolveBackupPath } from './e
 import { HealthTracker } from './health.js';
 import { formatUnavailableReason, rankAccounts } from './entitlements.js';
 // @ts-expect-error SDK 校验模块没有独立的 .d.mts 声明
-import { resolvePluginConfig, validateDeclarativeManifestFields, validatePanelSchema } from '../../plugin-sdk/validation.mjs';
+import { mergeAccountMeta, publicAccountMeta, resolvePluginConfig, validateAccountMeta, validateDeclarativeManifestFields, validatePanelSchema } from '../../plugin-sdk/validation.mjs';
 import { router, fetchHttpModels, sendAsset } from './routes.js';
 import { localProviders } from './local-providers.js';
 import { PluginHost } from './plugin-host.js';
@@ -141,7 +141,7 @@ function getHttpPlugin(installed: Record<string, any>, id: string) {
 
 function httpAccounts(
   pluginId: string,
-): { id: string; label: string; apiKey: string; baseUrl?: string; enabled: boolean; revision?: string }[] {
+): { id: string; label: string; apiKey: string; baseUrl?: string; enabled: boolean; revision?: string; meta?: Record<string, string> }[] {
   return read('ext-accounts/' + pluginId) || [];
 }
 
@@ -1273,19 +1273,26 @@ async function dispatch(action: string, a: any): Promise<any> {
     }
     case 'accounts': {
       if (httpExt) {
-        return httpAccounts(httpExt.current.id).map((item) => ({
-          id: item.id,
-          label: item.label,
-          enabled: item.enabled !== false,
-          status: item.enabled !== false ? 'ok' : 'disabled',
-          alias: read('alias/' + a.product + '/' + String(item.id)) || '',
-        }));
+        return httpAccounts(httpExt.current.id).map((item) => {
+          const meta = publicAccountMeta(item.meta);
+          return {
+            id: item.id,
+            label: item.label,
+            enabled: item.enabled !== false,
+            status: item.enabled !== false ? 'ok' : 'disabled',
+            alias: read('alias/' + a.product + '/' + String(item.id)) || '',
+            ...(meta ? { meta } : {}),
+          };
+        });
       }
       const list = await pluginHost.callPlugin(a.product, action, a);
-      return list.map((item: any) => ({
-        ...item,
-        alias: read('alias/' + a.product + '/' + String(item.id)) || '',
-      }));
+      return list.map((item: any) => {
+        const meta = publicAccountMeta(item?.meta);
+        const next = { ...item, alias: read('alias/' + a.product + '/' + String(item.id)) || '' };
+        if (meta) next.meta = meta;
+        else delete next.meta;
+        return next;
+      });
     }
     case 'deviceAuthStart':
       return pluginHost.callPlugin(a.product, 'deviceAuthStart', a);
@@ -1295,34 +1302,49 @@ async function dispatch(action: string, a: any): Promise<any> {
       return res;
     }
     case 'login': {
+      const loginArgs = a?.meta !== undefined ? { ...a, meta: validateAccountMeta(a.meta) } : a;
       if (httpExt) {
-        const label = String(a.label || '').trim();
-        const apiKey = String(a.apiKey || '').trim();
+        const label = String(loginArgs.label || '').trim();
+        const apiKey = String(loginArgs.apiKey || '').trim();
         if (!label || label.length > 48) throw Error('请输入账号名称，最多 48 个字符');
         if (!apiKey || apiKey.length > 4096 || /[\r\n\0]/.test(apiKey)) throw Error('请输入有效的 API Key');
         const list = httpAccounts(httpExt.current.id);
-        const existing = a.id ? list.find((x) => x.id === a.id) : null;
+        const existing = loginArgs.id ? list.find((x) => x.id === loginArgs.id) : null;
         if (existing) {
+          const nextMeta = mergeAccountMeta(existing.meta, loginArgs.meta);
+          const sameMeta = JSON.stringify(publicAccountMeta(existing.meta) || null) === JSON.stringify(nextMeta || null);
           if (existing.label === label && existing.apiKey === apiKey && existing.enabled &&
-              existing.baseUrl === httpExt.current.runtime.baseUrl) return { status: 'success' };
+              existing.baseUrl === httpExt.current.runtime.baseUrl && sameMeta) return { status: 'success' };
           existing.label = label;
           existing.apiKey = apiKey;
           existing.revision = randomUUID();
           existing.baseUrl = httpExt.current.runtime.baseUrl;
           existing.enabled = true;
+          if (nextMeta) existing.meta = nextMeta;
+          else delete existing.meta;
         } else {
-          list.push({
+          const created: {
+            id: string;
+            label: string;
+            apiKey: string;
+            baseUrl: string;
+            enabled: boolean;
+            meta?: Record<string, string>;
+          } = {
             id: randomUUID().slice(0, 8),
             label,
             apiKey,
             baseUrl: httpExt.current.runtime.baseUrl,
             enabled: true,
-          });
+          };
+          const meta = mergeAccountMeta(undefined, loginArgs.meta);
+          if (meta) created.meta = meta;
+          list.push(created);
         }
         saveHttpAccounts(httpExt.current.id, list);
         return { status: 'success' };
       }
-      return pluginHost.callPlugin(a.product, action, a);
+      return pluginHost.callPlugin(loginArgs.product, action, loginArgs);
     }
     case 'toggleAccount': {
       if (httpExt) {

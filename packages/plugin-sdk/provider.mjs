@@ -1,5 +1,6 @@
 import { mergeAccountModels } from './entitlement.mjs';
 import { createOpenAIHttpPlugin } from './index.mjs';
+import { mergeAccountMeta, publicAccountMeta, validateAccountMeta } from './validation.mjs';
 
 function normalize(value) {
   let url;
@@ -49,12 +50,37 @@ export function provider({ id, webUrl, defaultUrl = '', guides = () => [] }) {
       return true;
     },
     async accounts(ctx, op, args) {
-      const baseUrl = op === 'login' ? normalize(args.baseUrl || defaultUrl) : defaultUrl;
+      const loginArgs = op === 'login' && args?.meta !== undefined
+        ? { ...args, meta: validateAccountMeta(args.meta) }
+        : args;
+      const baseUrl = op === 'login' ? normalize(loginArgs.baseUrl || defaultUrl) : defaultUrl;
       const adapter = sdk(ctx, baseUrl);
-      const result = await adapter.accounts(ctx, op, { ...args, baseUrl });
+      const result = await adapter.accounts(ctx, op, { ...loginArgs, baseUrl });
+      if (op === 'login' && loginArgs?.meta !== undefined) {
+        const items = list(ctx);
+        const label = String(loginArgs.label || '').trim();
+        const account = loginArgs.id
+          ? items.find((item) => item.id === loginArgs.id)
+          : [...items].reverse().find((item) => item.label === label) || items.at(-1);
+        if (account) {
+          const meta = mergeAccountMeta(account.meta, loginArgs.meta);
+          if (meta) account.meta = meta;
+          else delete account.meta;
+          if (account.meta && Object.hasOwn(account.meta, 'apiKey')) delete account.meta.apiKey;
+          ctx.store.save(key, items);
+        }
+      }
       if (op === 'accounts') {
         const items = list(ctx);
-        return result.map((a) => ({ ...a, baseUrl: items.find((item) => item.id === a.id)?.baseUrl }));
+        return result.map((a) => {
+          const stored = items.find((item) => item.id === a.id);
+          const meta = publicAccountMeta(stored?.meta || a.meta);
+          return {
+            ...a,
+            baseUrl: stored?.baseUrl,
+            ...(meta ? { meta } : {}),
+          };
+        });
       }
       return result;
     },

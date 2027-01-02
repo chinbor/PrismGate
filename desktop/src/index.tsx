@@ -1816,8 +1816,9 @@ function App() {
   }
   function login(id = '', label = '') {
     if (isHttpExt || canDeviceOAuth) {
-      I({ id });
-      setEndpoint(rows.find((r: any) => r.id === id)?.baseUrl || state(target)?.defaultUrl || '');
+      const current = rows.find((r: any) => r.id === id);
+      I({ id, meta: current?.meta && typeof current.meta === 'object' ? current.meta : {} });
+      setEndpoint(current?.baseUrl || state(target)?.defaultUrl || target?.defaultUrl || '');
       V(label);
       setSecretInput('');
       M('配置 API Key 账号');

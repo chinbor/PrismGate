@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import { Button, Field } from '../components.js';
 
 export type AccountModalsProps = {
@@ -27,6 +28,10 @@ export const ACCOUNT_MODAL_NAMES = new Set([
   '登录进度',
 ]);
 
+function extraFieldList(target: any) {
+  return Array.isArray(target?.accountPrompt?.extraFields) ? target.accountPrompt.extraFields : [];
+}
+
 export function AccountModals({
   modal,
   spec,
@@ -44,6 +49,16 @@ export function AccountModals({
   close,
   mutate,
 }: AccountModalsProps) {
+  const prompt = target?.accountPrompt;
+  const extraFields = extraFieldList(target);
+  const [extraValues, setExtraValues] = useState<Record<string, string>>(() => {
+    const initial: Record<string, string> = {};
+    for (const field of extraFields) {
+      initial[field.key] = String(info?.meta?.[field.key] || '');
+    }
+    return initial;
+  });
+
   if (modal === '创建子密钥') {
     return (
       <>
@@ -125,15 +140,20 @@ export function AccountModals({
   }
 
   if (modal === '配置 API Key 账号') {
+    const hideBaseUrl = prompt?.hideBaseUrl === true;
+    const resolvedBaseUrl = (endpoint || target?.defaultUrl || state(target)?.defaultUrl || '').trim();
+    const missingRequiredExtra = extraFields.some(
+      (field: any) => field?.optional !== true && !String(extraValues[field.key] || '').trim(),
+    );
     return (
       <>
         <Field
-          label="账号名称"
+          label={prompt?.labelField?.label || '账号名称'}
           value={spec}
           onChange={(e) => setSpec(e.target.value)}
-          placeholder="如主账号、团队 Key"
+          placeholder={prompt?.labelField?.placeholder || '如主账号、团队 Key'}
         />
-        {!target.runtime && (
+        {!target.runtime && !hideBaseUrl && (
           <Field
             label="服务地址（OpenAI 兼容）"
             value={endpoint}
@@ -142,12 +162,25 @@ export function AccountModals({
           />
         )}
         <Field
-          label="API Key"
+          label={prompt?.secretField?.label || 'API Key'}
           type="password"
           value={secretInput}
           onChange={(e) => setSecretInput(e.target.value)}
-          placeholder="sk-..."
+          placeholder={prompt?.secretField?.placeholder || 'sk-...'}
         />
+        {extraFields.map((field: any) => (
+          <div key={field.key}>
+            <Field
+              label={field.label}
+              value={extraValues[field.key] || ''}
+              onChange={(e) => setExtraValues((prev) => ({ ...prev, [field.key]: e.target.value }))}
+              placeholder={field.placeholder || ''}
+            />
+            {field.description && (
+              <small className="mb-3 -mt-2 block text-[11px] text-muted">{field.description}</small>
+            )}
+          </div>
+        ))}
         <div className="dialog-footer">
           <Button variant="ghost" onClick={close}>
             取消
@@ -156,17 +189,27 @@ export function AccountModals({
             variant="primary"
             loading={loading}
             disabled={
-              !spec.trim() || !secretInput.trim() || (!target.runtime && !endpoint.trim()) || loading
+              !spec.trim() ||
+              !secretInput.trim() ||
+              (!target.runtime && !hideBaseUrl && !endpoint.trim()) ||
+              missingRequiredExtra ||
+              loading
             }
-            onClick={() =>
+            onClick={() => {
+              const meta = extraFields.length
+                ? Object.fromEntries(
+                    extraFields.map((field: any) => [field.key, String(extraValues[field.key] || '').trim()]),
+                  )
+                : undefined;
               mutate('login', {
                 product: target.id,
                 id: info?.id || '',
                 label: spec.trim(),
                 apiKey: secretInput.trim(),
-                baseUrl: endpoint.trim(),
-              })
-            }
+                baseUrl: hideBaseUrl ? resolvedBaseUrl : endpoint.trim(),
+                ...(meta ? { meta } : {}),
+              });
+            }}
           >
             保存账号
           </Button>
@@ -175,7 +218,6 @@ export function AccountModals({
     );
   }
 
-  const prompt = target?.accountPrompt;
   if (modal === '添加账号') {
     return (
       <>

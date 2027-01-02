@@ -9,6 +9,7 @@
 import { evaluateEntitlement, formatUnavailableReason, mergeAccountModels } from './entitlement.mjs';
 import { createHash, randomUUID } from 'node:crypto';
 import { createOpenAIHttpPlugin, summarizeAccounts, cookieMap } from './index.mjs';
+import { mergeAccountMeta, publicAccountMeta, validateAccountMeta } from './validation.mjs';
 export { cookieMap };
 
 const displayLabel = value => typeof value === 'string' && value.length <= 64 &&
@@ -273,6 +274,7 @@ export function webProvider(spec) {
         modelCount: a.cachedModels?.filter(m => !m.offline).length || 0, modelsUpdatedAt: a.modelsUpdatedAt,
       }),
       ...(a.mode === 'web' && a.accountInfo ? { accountInfo: a.accountInfo } : {}),
+      ...(publicAccountMeta(a.meta) ? { meta: publicAccountMeta(a.meta) } : {}),
     };
   }
 
@@ -492,8 +494,24 @@ export function webProvider(spec) {
           throw Error('此插件仅支持网页登录');
         if (args.id && !items.some((item) => item.id === args.id && item.apiKey))
           throw Error('找不到可编辑的 API 账号');
-        const baseUrl = normalizeBaseUrl(args.baseUrl || defaultUrl);
-        return sdkFor(ctx, baseUrl).accounts(ctx, op, { ...args, baseUrl });
+        const loginArgs = args?.meta !== undefined ? { ...args, meta: validateAccountMeta(args.meta) } : args;
+        const baseUrl = normalizeBaseUrl(loginArgs.baseUrl || defaultUrl);
+        const result = await sdkFor(ctx, baseUrl).accounts(ctx, op, { ...loginArgs, baseUrl });
+        if (loginArgs?.meta !== undefined) {
+          const latest = listRaw(ctx);
+          const label = String(loginArgs.label || '').trim();
+          const account = loginArgs.id
+            ? latest.find((item) => item.id === loginArgs.id)
+            : [...latest].reverse().find((item) => item.label === label) || latest.at(-1);
+          if (account) {
+            const meta = mergeAccountMeta(account.meta, loginArgs.meta);
+            if (meta) account.meta = meta;
+            else delete account.meta;
+            if (account.meta && Object.hasOwn(account.meta, 'apiKey')) delete account.meta.apiKey;
+            saveRaw(ctx, latest);
+          }
+        }
+        return result;
       }
       if (op === 'toggleAccount') {
         const target = items.find((x) => x.id === args.id);

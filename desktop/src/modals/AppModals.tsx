@@ -79,7 +79,11 @@ export function AppModals(props: AppModalsProps) {
           : '版本回滚'
         : modal === '添加账号'
           ? props.target?.accountPrompt?.title || '添加账号'
-          : modal;
+          : modal === '配置 API Key 账号'
+            ? info?.id
+              ? '编辑账号'
+              : props.target?.accountPrompt?.title || '配置 API Key 账号'
+            : modal;
   const modalSize =
     modal === '任务与作品详情' ||
     modal === '版本回滚' ||

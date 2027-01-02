@@ -314,6 +314,19 @@ export function PluginAccountsTab({
                       </Tag>
                     </span>
                     {x.alias && <small className="block mt-0.5 text-soft">{identity || x.label}</small>}
+                    {Array.isArray(target?.accountPrompt?.extraFields) && x.meta && (
+                      <span className="mt-1 flex flex-wrap gap-1">
+                        {target.accountPrompt.extraFields.map((field: any) => {
+                          const value = typeof x.meta?.[field.key] === 'string' ? x.meta[field.key].trim() : '';
+                          if (!field?.key || !field?.label || !value) return null;
+                          return (
+                            <Tag key={field.key} className="h-5 px-1.5 text-[10.5px] leading-none">
+                              {field.label}: {value}
+                            </Tag>
+                          );
+                        })}
+                      </span>
+                    )}
                     {x.identity === null && isWebAcc && x.enabled !== false && (
                       <small className="block mt-0.5 text-muted">
                         {x.accountInfo?.identityMissingHint || target.identityMissingHint || '未识别当前账号，请打开产品网页确认账号后刷新'}

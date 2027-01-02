@@ -237,6 +237,16 @@ export interface PluginManifest {
     identifierLabel?: string;
     identifierPlaceholder?: string;
     syncLabel?: string;
+    labelField?: { label?: string; placeholder?: string };
+    secretField?: { label?: string; placeholder?: string };
+    hideBaseUrl?: boolean;
+    extraFields?: Array<{
+      key: string;
+      label: string;
+      placeholder?: string;
+      description?: string;
+      optional?: boolean;
+    }>;
   };
   creditsDisplay?: { label?: string; unit?: string; currency?: string };
   identityMissingHint?: string;
@@ -306,6 +316,7 @@ export interface AccountRecord {
   modelCount?: number;
   modelsUpdatedAt?: number;
   accountInfo?: AccountInfo;
+  meta?: Record<string, string>;
 }
 
 export interface StoredAccount extends AccountRecord {
