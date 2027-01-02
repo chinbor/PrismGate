@@ -40,6 +40,9 @@ function violations(file, source) {
   if (file !== googleAdapter) {
     rules.push(['厂商域名', vendorDomain], ['Google 页面选择器', googleSelector]);
   }
+  if (file === 'packages/plugin-sdk/web-provider.mjs') {
+    rules.push(['通用底座引用厂商适配器', /google-web|googleIdentity|currentGoogleIdentity|buildSapisidAuth/g]);
+  }
   const findings = [];
   // 同时检查正则表达式中的转义域名。
   const normalized = source.replaceAll('\\.', '.');

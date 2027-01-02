@@ -413,7 +413,7 @@ test('异步轮询未传 model 时自动从历史任务恢复纯模型 ID 传给
   assert.equal(calls[1].model, 'm');
 });
 
-test('显式转写仅匹配同名模型，自动路由优先明确分类并兼容旧 audio 目录', async t => {
+test('显式转写仅匹配同名模型，自动路由只认明确分类不再按模型名猜测', async t => {
   const ctx = context([account]);
   const list = [{ id: 'whisper-large-v3-turbo', category: 'audio' }, { id: 'legacy-tts' }, { id: 'legacy-asr' },
     { id: 'voice', category: 'speech' }, { id: 'listen', category: 'transcribe' }];
@@ -432,8 +432,8 @@ test('显式转写仅匹配同名模型，自动路由优先明确分类并兼�
   assert.equal(await post('transcriptions', 'whisper-large-v3-turbo'), 'whisper-large-v3-turbo');
   assert.equal(await post('transcriptions', 'unknown'), undefined);
   list.splice(3);
-  assert.equal(await post('speech', 'auto/tts-best'), 'legacy-tts');
-  assert.equal(await post('transcriptions', 'auto/transcribe-best'), 'whisper-large-v3-turbo');
+  assert.equal(await post('speech', 'auto/tts-best'), undefined);
+  assert.equal(await post('transcriptions', 'auto/transcribe-best'), undefined);
   assert.equal(await post('transcriptions', 'legacy-asr'), 'legacy-asr');
 });
 

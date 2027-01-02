@@ -9,8 +9,6 @@
 import { evaluateEntitlement, formatUnavailableReason, mergeAccountModels } from './entitlement.mjs';
 import { createHash, randomUUID } from 'node:crypto';
 import { createOpenAIHttpPlugin, summarizeAccounts, cookieMap } from './index.mjs';
-import { currentGoogleIdentity } from './google-web.mjs';
-export { buildSapisidAuth, currentGoogleIdentity } from './google-web.mjs';
 export { cookieMap };
 
 const displayLabel = value => typeof value === 'string' && value.length <= 64 &&
@@ -164,7 +162,7 @@ export function webProvider(spec) {
   }
   const CACHE_TTL_MS = 10 * 60_000;
   const identities = new Map();
-  const pageIdentity = spec.pageIdentity || (spec.googleIdentity && currentGoogleIdentity);
+  const pageIdentity = typeof spec.pageIdentity === 'function' ? spec.pageIdentity : null;
   function identity(ctx, profileId, refresh = false, reveal = false) {
     const account = listRaw(ctx).find(a => a.profileId === profileId);
     const version = account ? revision(account) : '';
@@ -450,7 +448,7 @@ export function webProvider(spec) {
                   items[idx].cachedIdentity = current;
                   identityChanged = true;
                 }
-              } else if (!row.identity && spec.googleIdentity) {
+              } else if (!row.identity && pageIdentity) {
                 row.identity = null;
               }
             }

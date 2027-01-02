@@ -63,7 +63,7 @@ npm run plugin:dev -- "$lab"
 
 | `permissions` 字段 | 取值与用途 |
 | --- | --- |
-| `network` | 最多 16 个域名，每项最长 128 字符，可用 `*.mist.example`。不写协议、端口或路径。非空时网页桥会校验 `webFetch` 和 `webEval` 请求目标。插件进程自己的网络请求不受此名单过滤 |
+| `network` | 最多 16 个域名，每项最长 128 字符，可用 `*.mist.example`。不写协议、端口或路径。非空时网页桥会校验 `webFetch` 和 `webEval` 请求目标，受限代码插件进程内也会对 `globalThis.fetch` 启用域名白名单守卫（不拦截原生 socket / `node:http`） |
 | `browser` | 布尔值，声明是否需要浏览器能力 |
 | `filesystem` | `none`、`plugin-data` 或 `host`。只需保存少量状态时优先用 `ctx.store` |
 | `cli` | 最多 8 个命令名，每项最长 48 字符。环境依赖的探测声明不会代替权限声明 |

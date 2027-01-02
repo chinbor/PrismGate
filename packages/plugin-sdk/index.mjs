@@ -1,7 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { evaluateEntitlement, formatUnavailableReason } from './entitlement.mjs';
 export { evaluateEntitlement, formatUnavailableReason } from './entitlement.mjs';
-export { webProvider, buildCookieHeader, buildSapisidAuth, normalizeBaseUrl } from './web-provider.mjs';
+export { webProvider, buildCookieHeader, normalizeBaseUrl } from './web-provider.mjs';
+export { buildSapisidAuth } from './google-web.mjs';
 export { provider } from './provider.mjs';
 export { SYSTEM_EVENTS, validateContributions } from './validation.mjs';
 export { createMockStore, createMockWebFetch, createMockPluginContext, assertFailoverContract } from './testing.mjs';

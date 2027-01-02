@@ -1,5 +1,16 @@
 # PrismGate 插件验收记录
 
+## 2027-01-02 · 零耦合收口与纯黑盒开发者演练（`feat/beta3-zero-coupling-hardening`）
+
+基于 `main`（`cd338abb`，`v3.0.0-beta.2`）切出新分支完成三项架构与安全边界收口，并记录完整证据：
+
+| 项 | 变更内容 | 验证证据 |
+| --- | --- | --- |
+| 项 2：剥离 `google-web` 静态依赖 | `packages/plugin-sdk/web-provider.mjs` 移除对 `./google-web.mjs` 的静态导入与再导出，仅认通用 `pageIdentity` 函数；`instantiate.mjs` 保留面向已发布旧插件的兼容过渡桥；`zero-coupling-guard.test.mjs` 新增对 `web-provider.mjs` 禁止引用厂商适配器的硬门禁 | `packages/plugin-sdk/provider-test.mjs` 5/5、`zero-coupling-guard.test.mjs`、`account-scheduler.test.mjs`、`identity-and-multi-account.test.mjs` 通过 |
+| 项 3a：清理旧音频模型名推断 | `packages/gateway/src/routes.ts` 移除 `inferredCategory` 与 `/tts\|speech/i`、`/transcribe\|whisper\|asr\|stt/i` 自动路由猜测，自动路由只匹配插件显式声明的 `category`；无前缀显式模型名直连保留同名精确匹配 | `entitlement-and-failover.test.mjs` 对应回归更新并通过 |
+| 项 3b：受限进程 `fetch` 白名单守卫 | `desktop/plugin-thread.mjs` 在受限代码插件进程启动前对 `globalThis.fetch` 安装不可覆写的 `permissions.network` 域名白名单守卫（宿主网页桥内部保留 `nativeFetch`）；`SECURITY.md` 与 `docs/plugin-development.md` 同步说明该守卫不构成 OS 级防火墙 | 新增 `tests/unit/plugin-fetch-guard.test.mjs` 通过（放行白名单、拦截黑名单、不可篡改） |
+| 项 4：纯黑盒开发者体验演练 | 路线 A：完全照 `docs/plugin-development.md` 命令生成、校验、测试并运行动态面板 `mist-desk`（含文档片段替换）。路线 B：在全新解压的 `3.0.0-beta.2` 便携包 `PrismGate.exe`（零预装）上，使用脚手架生成陌生 HTTP 提供方 `blackbox-http`，完成本地目录预览安装、配账号、签发 `pgk-` 子密钥、`GET /v1/models`、`POST /v1/chat/completions` 回环调用及卸载后目录清空 | 路线 A 一步通过；路线 B 在真实便携包 EXE 上通过（`upstreamHits=3`） |
+
 ## 2027-01-02 · Beta.2 发版审计
 
 本节为当前结论。下文保留先前各批快照，不同版本的结果不能合并统计。AutoDL 由负责人明确排除。

@@ -79,7 +79,7 @@ function localEvidence(plugin: any, account: any, model: any) {
 }
 
 type Evidence = ReturnType<typeof localEvidence>;
-type Model = CatalogModel<Evidence> & { inferredCategory?: boolean };
+type Model = CatalogModel<Evidence>;
 function summary(m: Model) {
   return {
     requiredTier: tierName(m.requiredTier ?? m.tier),
@@ -129,7 +129,6 @@ export async function fetchHttpModels(plugin: any, accountsList: any[], internal
         category: typeof m.category === 'string' ? m.category : plugin.capabilities?.[0] || 'text',
         ...Object.fromEntries(['offlineGuide', 'guideUrl', 'badge', 'canTestWhenOffline']
           .filter(key => Object.hasOwn(m, key)).map(key => [key, m[key]])),
-        ...(internal && !m.category && { inferredCategory: true }),
         ...(internal ? { evidence: localEvidence(plugin, account, m) } : {}),
       });
     }
@@ -178,14 +177,9 @@ function publicModel(model: Partial<Model> & { id: string }) {
     quota: evidence?.quota ?? { remaining: null, unit: null, source: null, asOf: null },
   };
 }
-// 显式分类优先。兼容旧目录缺失分类或将转写标为 audio 的情况，只匹配模型名。
+// 自动路由仅匹配插件显式声明的 category，不再按模型名正则或旧 audio 分类猜测。
 function categoryCandidates<T extends Model>(list: T[], kind: string) {
-  const exact = list.filter(m => m.category === kind && !m.inferredCategory);
-  const pattern = kind === 'speech' ? /tts|speech/i : kind === 'transcribe' ? /transcribe|whisper|asr|stt/i : null;
-  return [...exact, ...list.filter(m => {
-    const legacy = !m.category || m.inferredCategory || (kind === 'transcribe' && m.category === 'audio');
-    return legacy && (m.category === kind || pattern?.test(m.id.slice(m.id.indexOf('/') + 1)));
-  })];
+  return list.filter(m => m.category === kind);
 }
 
 const taskEndpoints = new Map([
@@ -349,7 +343,8 @@ export function router(run: Run, read: (id: string) => any, save: (id: string, v
     }
     if (requestKind === 'transcribe' && !ref.includes('/')) {
       const matches = (await models()).filter(m => m.id.slice(m.id.indexOf('/') + 1) === ref);
-      return choose(categoryCandidates(matches, requestKind));
+      const exact = categoryCandidates(matches, requestKind);
+      return choose(exact.length ? exact : matches);
     }
     const group = storedGroups().find((g) => 'group/' + g.name === ref);
     const manual = group?.policy === 'manual';
