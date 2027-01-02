@@ -207,16 +207,58 @@ export function inspect(dir, { marketStrict = false } = {}) {
   };
 }
 
+export function createValidationError(code, fieldPath, message, { allowed, fix, doc } = {}) {
+  const err = new Error(message);
+  err.code = code;
+  err.fieldPath = fieldPath;
+  if (allowed !== undefined) err.allowed = allowed;
+  if (fix !== undefined) err.fix = fix;
+  if (doc !== undefined) err.doc = doc;
+  return err;
+}
+
+export function formatValidationError(err) {
+  if (!err || typeof err !== 'object') {
+    return { code: 'PG_VALIDATION_ERROR', path: null, message: String(err) };
+  }
+  return {
+    code: err.code || (err instanceof SyntaxError ? 'PG_INVALID_JSON' : 'PG_VALIDATION_ERROR'),
+    path: err.fieldPath || null,
+    message: err instanceof SyntaxError ? '无效的 JSON' : err.message,
+    ...(err.allowed !== undefined ? { allowed: err.allowed } : {}),
+    ...(err.fix !== undefined ? { fix: err.fix } : {}),
+    ...(err.doc !== undefined ? { doc: err.doc } : {}),
+  };
+}
+
 function validatePackageHeader(pkg, manifest) {
   const { version, protocolVersion } = manifest;
-  if (
-    !/^(@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*$/.test(pkg.name || '') ||
-    !['prism-plugin.json', './prism-plugin.json'].includes(pkg.prismGate?.manifest) ||
-    pkg.version !== version ||
-    !/^\d+\.\d+\.\d+$/.test(version) ||
-    protocolVersion !== 1
-  )
-    throw Error('包名、版本或清单路径无效');
+  if (!/^(@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*$/.test(pkg.name || '')) {
+    throw createValidationError('PG_PACKAGE_HEADER_INVALID', 'package.json.name', '包名、版本或清单路径无效：package.json.name 格式非法', {
+      fix: '使用全小写 npm 包名，例如 prismgate-plugin-my-service',
+      doc: 'CONTRACT.md#1-清单prism-pluginjson与分发包packagejson',
+    });
+  }
+  if (!['prism-plugin.json', './prism-plugin.json'].includes(pkg.prismGate?.manifest)) {
+    throw createValidationError('PG_PACKAGE_HEADER_INVALID', 'package.json.prismGate.manifest', '包名、版本或清单路径无效：prismGate.manifest 必须指向 ./prism-plugin.json', {
+      allowed: ['prism-plugin.json', './prism-plugin.json'],
+      fix: '在 package.json 中设置 "prismGate": { "manifest": "./prism-plugin.json" }',
+      doc: 'CONTRACT.md#1-清单prism-pluginjson与分发包packagejson',
+    });
+  }
+  if (pkg.version !== version || !/^\d+\.\d+\.\d+$/.test(version)) {
+    throw createValidationError('PG_PACKAGE_HEADER_INVALID', 'prism-plugin.json.version', '包名、版本或清单路径无效：package.json 与 prism-plugin.json 的 version 必须一致且为 x.y.z', {
+      fix: '将两份文件的 version 同步为相同三段版本号，如 1.0.0',
+      doc: 'CONTRACT.md#1-清单prism-pluginjson与分发包packagejson',
+    });
+  }
+  if (protocolVersion !== 1) {
+    throw createValidationError('PG_PACKAGE_HEADER_INVALID', 'prism-plugin.json.protocolVersion', '包名、版本或清单路径无效：protocolVersion 必须为数字 1', {
+      allowed: [1],
+      fix: '在 prism-plugin.json 中设置 "protocolVersion": 1',
+      doc: 'CONTRACT.md#1-清单prism-pluginjson与分发包packagejson',
+    });
+  }
 }
 
 function validateIdentity(manifest) {
@@ -224,12 +266,35 @@ function validateIdentity(manifest) {
   if (
     typeof id !== 'string' ||
     !/^[a-z][a-z0-9-]{1,62}$/.test(id) ||
-    /^(auto|group|openai-http|node-stdio|constructor|prototype|con|prn|aux|nul|com\d|lpt\d)$/.test(id) ||
-    !name ||
-    typeof name !== 'string' ||
-    name.length > 48
-  )
-    throw Error('插件标识或名称无效');
+    /^(auto|group|openai-http|node-stdio|constructor|prototype|con|prn|aux|nul|com\d|lpt\d)$/.test(id)
+  ) {
+    throw createValidationError('PG_MANIFEST_IDENTITY_INVALID', 'prism-plugin.json.id', '插件标识或名称无效：id 须为 2-63 位小写字母开头（含数字/短横线）且不能为保留字', {
+      fix: '将 id 改为小写字母开头的非保留标识，例如 my-provider',
+      doc: 'CONTRACT.md#1-清单prism-pluginjson与分发包packagejson',
+    });
+  }
+  if (!name || typeof name !== 'string' || name.length > 48) {
+    throw createValidationError('PG_MANIFEST_IDENTITY_INVALID', 'prism-plugin.json.name', '插件标识或名称无效：name 须为 1-48 字符的非空字符串', {
+      fix: '在 prism-plugin.json 中提供 1-48 字符的显示名称 name',
+      doc: 'CONTRACT.md#1-清单prism-pluginjson与分发包packagejson',
+    });
+  }
+}
+
+function assertAllowedManifestKeys(manifest, allowed, label) {
+  const unknown = Object.keys(manifest).filter((k) => !allowed.includes(k));
+  if (unknown.length > 0) {
+    throw createValidationError(
+      'PG_MANIFEST_UNKNOWN_FIELD',
+      `prism-plugin.json.${unknown[0]}`,
+      `${label}（包含未知顶层字段：${unknown.join(', ')}）`,
+      {
+        allowed,
+        fix: `移除未知字段 ${unknown.join(', ')}，或改用已公开的 protocolVersion: 1 字段`,
+        doc: 'CONTRACT.md#1-清单prism-pluginjson与分发包packagejson',
+      },
+    );
+  }
 }
 
 function validateDeclarativeBase(pkg, manifest, kind) {
@@ -240,8 +305,7 @@ function validateDeclarativeBase(pkg, manifest, kind) {
     ...(kind === 'panel' && manifest.entry !== undefined ? ['entry'] : []),
   ];
   validateIdentity(manifest);
-  if (Object.keys(manifest).some((k) => !allowed.includes(k)))
-    throw Error(`${kind === 'theme' ? '主题' : '面板'}插件清单格式无效`);
+  assertAllowedManifestKeys(manifest, allowed, `${kind === 'theme' ? '主题' : '面板'}插件清单格式无效`);
   validateCommonDocs(manifest);
 }
 
@@ -274,8 +338,7 @@ export function validateMiddlewarePlugin(pkg, manifest) {
   validatePackageHeader(pkg, manifest);
   const allowed = [...COMMON_MANIFEST_FIELDS, 'middleware', 'entry'];
   validateIdentity(manifest);
-  if (Object.keys(manifest).some((k) => !allowed.includes(k)))
-    throw Error('中间件插件清单格式无效');
+  assertAllowedManifestKeys(manifest, allowed, '中间件插件清单格式无效');
   if (!isCodeManifest(manifest) || manifest.entry !== 'index.mjs')
     throw Error('中间件插件必须声明 entry 为 index.mjs');
   if (
@@ -305,24 +368,42 @@ export function validateCodePlugin(pkg, manifest) {
   ];
   validatePackageHeader(pkg, manifest);
   validateIdentity(manifest);
+  assertAllowedManifestKeys(manifest, allowed, '代码插件清单格式无效');
+  if (!isCodeManifest(manifest) || manifest.runtime !== undefined) {
+    throw createValidationError('PG_CODE_MANIFEST_INVALID', 'prism-plugin.json.entry', '代码插件清单格式无效（须声明 entry 且不得同时声明 runtime）', {
+      fix: '为代码提供方声明 "entry": "index.mjs" 并移除 runtime 字段',
+      doc: 'CONTRACT.md#1-清单prism-pluginjson与分发包packagejson',
+    });
+  }
   if (
-    !isCodeManifest(manifest) ||
-    manifest.runtime !== undefined ||
-    Object.keys(manifest).some((k) => !allowed.includes(k)) ||
     !Array.isArray(capabilities) ||
     !capabilities.length ||
     new Set(capabilities).size !== capabilities.length ||
     capabilities.some((c) => !CAPABILITIES.includes(c))
-  )
-    throw Error('代码插件清单格式无效');
+  ) {
+    throw createValidationError('PG_MANIFEST_CAPABILITIES_INVALID', 'prism-plugin.json.capabilities', '代码插件清单格式无效：capabilities 必须为非空、不重复的有效能力数组', {
+      allowed: CAPABILITIES,
+      fix: '在 capabilities 中声明至少一项允许的能力，如 ["text"]',
+      doc: 'CONTRACT.md#1-清单prism-pluginjson与分发包packagejson',
+    });
+  }
   if (
     !Array.isArray(pkg.files) ||
     !pkg.files.length ||
     pkg.files.length > 40 ||
     !pkg.files.every(safeFile) ||
     !['README.md', 'prism-plugin.json', entry].every((f) => pkg.files.includes(f))
-  )
-    throw Error('代码插件 package.json files 列表无效（须包含 README.md、prism-plugin.json 与入口文件，最多 40 个文件）');
+  ) {
+    throw createValidationError(
+      'PG_MANIFEST_FILES_INVALID',
+      'package.json.files',
+      '代码插件 package.json files 列表无效（须包含 README.md、prism-plugin.json 与入口文件，最多 40 个文件）',
+      {
+        fix: `确保 package.json.files 包含 ["README.md", "prism-plugin.json", ${JSON.stringify(entry)}]`,
+        doc: 'CONTRACT.md#1-清单prism-pluginjson与分发包packagejson',
+      },
+    );
+  }
   validateCommonDocs(manifest);
   return manifest;
 }
@@ -341,16 +422,26 @@ export function validate(pkg, manifest) {
     ...PROVIDER_DECLARATIVE_FIELDS,
   ];
   validateIdentity(manifest);
+  assertAllowedManifestKeys(manifest, allowed, '仅支持有效的声明式 HTTP 插件');
+  if (adapter !== 'openai-http' || runtime?.type !== adapter) {
+    throw createValidationError('PG_HTTP_MANIFEST_INVALID', 'prism-plugin.json.runtime', '仅支持有效的声明式 HTTP 插件（adapter 与 runtime.type 均须为 openai-http）', {
+      allowed: ['openai-http'],
+      fix: '设置 "adapter": "openai-http" 及 "runtime": { "type": "openai-http", "baseUrl": "https://..." }',
+      doc: 'CONTRACT.md#1-清单prism-pluginjson与分发包packagejson',
+    });
+  }
   if (
-    Object.keys(manifest).some((k) => !allowed.includes(k)) ||
-    adapter !== 'openai-http' ||
-    runtime?.type !== adapter ||
     !Array.isArray(capabilities) ||
     !capabilities.length ||
     new Set(capabilities).size !== capabilities.length ||
     capabilities.some((c) => !CAPABILITIES.includes(c))
-  )
-    throw Error('仅支持有效的声明式 HTTP 插件');
+  ) {
+    throw createValidationError('PG_MANIFEST_CAPABILITIES_INVALID', 'prism-plugin.json.capabilities', '仅支持有效的声明式 HTTP 插件：capabilities 必须为非空、不重复的有效能力数组', {
+      allowed: CAPABILITIES,
+      fix: '在 capabilities 中声明至少一项允许的能力，如 ["text"]',
+      doc: 'CONTRACT.md#1-清单prism-pluginjson与分发包packagejson',
+    });
+  }
   validateCommonDocs(manifest);
   runtime.baseUrl = validateHttpRuntimeUrl(runtime.baseUrl);
   return manifest;

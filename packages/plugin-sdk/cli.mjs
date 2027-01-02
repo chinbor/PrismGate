@@ -10,8 +10,10 @@ import {
   validateThemePlugin,
   validateMiddlewarePlugin,
   evaluateCheckResult,
+  formatValidationError,
 } from './check.mjs';
 import { serve } from './host.mjs';
+import { runBlackboxContractTest } from './testing.mjs';
 
 const {
   positionals: [command, ...args],
@@ -22,6 +24,7 @@ const {
     watch: { type: 'boolean' },
     strict: { type: 'boolean' },
     security: { type: 'boolean' },
+    json: { type: 'boolean' },
     ...Object.fromEntries(
       ['baseUrl', 'dir', 'name', 'family', 'port', 'template'].map((key) => [key, { type: 'string' }]),
     ),
@@ -489,9 +492,10 @@ jobs:
 
 本目录是独立的 PrismGate 外部插件仓库（\`id: ${id}\`，\`protocolVersion: 1\`）。所有 AI Agent（Codex、Claude Code、Gemini、Cursor、Copilot 等）在本仓库开发时必须遵守：
 
-1. **严格黑盒与零宿主耦合**：只消费公开的 \`protocolVersion: 1\` 清单规范与宿主注入上下文（\`ctx.store\`、\`ctx.config\`、\`ctx.accounts\`、\`ctx.webFetch\` 等），禁止假设或修改本机相邻的 \`PrismGate\` 宿主源码。
+1. **严格黑盒与零宿主耦合**：只消费公开的 \`@prismgate/plugin-sdk\` 契约（\`CONTRACT.md\`）与宿主注入上下文（\`ctx.store\`、\`ctx.config\`、\`ctx.accounts\`、\`ctx.webFetch\` 等），**严禁查阅、假设或修改本机相邻的 \`PrismGate\` 宿主源码**。
 2. **在现有通用原语内完成交互**：登录凭据与附加属性用 \`accountPrompt.extraFields\`（\`string / password / number / boolean / select / textarea\`），全局配置用 \`configSchema\`，账号权益用通用 \`metrics[]\` / \`quotas[]\` / \`note\`，复杂运维或动态流程用插件动态面板（\`panelQuery / panelAction\`）。
-3. **凭据与安全隔离**：严禁把真实密钥、Token、Cookie、邮箱写入代码、测试、日志或持久化任务记录；发布前必须通过 \`node check.mjs --strict --security\` 与离线单测 \`npm test\`。
+3. **能力不足时的唯一合法动作（\`PROTOCOL_GAP.md\`）**：若穷尽上述原语仍认为协议存在通用缺口，**禁止触碰宿主代码**；请在插件根目录输出结构化 \`PROTOCOL_GAP.md\`（说明已尝试原语、契约条款、至少 2-3 个不同品类的通用性与最小复现）并立即停止任务，交由宿主维护者单独立项评估。
+4. **验证与凭据隔离**：严禁把真实密钥、Token、Cookie、邮箱写入代码、测试、日志或持久化任务记录；发布前必须通过 \`node check.mjs --strict --security\`（或 \`prismgate check --strict --security --json\`）、\`prismgate test\` 与离线单测 \`npm test\`。
 `;
   const pluginPointerMd = `@AGENTS.md\n\n请先完整阅读并严格遵循本仓库根目录的 \`AGENTS.md\`（外部黑盒插件禁止修改或耦合 PrismGate 宿主源码）。\n`;
   writeFileSync(join(dir, 'AGENTS.md'), pluginAgentsMd, { flag: 'wx', encoding: 'utf8' });
@@ -504,20 +508,47 @@ jobs:
     try {
       const m = inspect(targetDir, { marketStrict: Boolean(values.strict) });
       evaluateCheckResult(m, { strict: Boolean(values.strict), security: Boolean(values.security) });
-      const extra = m.bundleSha256
-        ? ` [codePlugin · ${m.fileList.length} 文件 · sha256=${m.bundleSha256.slice(0, 12)}...]`
-        : m.pluginKind === 'theme'
-          ? ' [theme]'
-          : m.pluginKind === 'panel'
-            ? m.codePlugin ? ' [dynamic-panel]' : ' [panel]'
-            : m.pluginKind === 'middleware'
-              ? ' [middleware]'
-              : ' [openai-http]';
-      console.log(`✔ ${m.id}@${m.version} 校验通过${extra}`);
-      printSecurity(m.security, { security: Boolean(values.security), strict: Boolean(values.strict) });
+      if (values.json) {
+        console.log(
+          JSON.stringify(
+            {
+              ok: true,
+              id: m.id,
+              version: m.version,
+              pluginKind: m.pluginKind || 'provider',
+              codePlugin: Boolean(m.codePlugin),
+              ...(m.bundleSha256 ? { bundleSha256: m.bundleSha256, fileCount: m.fileList?.length ?? 0 } : {}),
+              security: m.security || { level: 'pass', findings: [] },
+            },
+            null,
+            2,
+          ),
+        );
+      } else {
+        const extra = m.bundleSha256
+          ? ` [codePlugin · ${m.fileList.length} 文件 · sha256=${m.bundleSha256.slice(0, 12)}...]`
+          : m.pluginKind === 'theme'
+            ? ' [theme]'
+            : m.pluginKind === 'panel'
+              ? m.codePlugin ? ' [dynamic-panel]' : ' [panel]'
+              : m.pluginKind === 'middleware'
+                ? ' [middleware]'
+                : ' [openai-http]';
+        console.log(`✔ ${m.id}@${m.version} 校验通过${extra}`);
+        printSecurity(m.security, { security: Boolean(values.security), strict: Boolean(values.strict) });
+      }
       process.exitCode = 0;
     } catch (e) {
-      console.error('✖ 校验失败：' + (e instanceof SyntaxError ? '无效的 JSON' : e.message));
+      const formatted = formatValidationError(e);
+      if (values.json) {
+        console.log(JSON.stringify({ ok: false, error: formatted }, null, 2));
+      } else {
+        console.error(`✖ 校验失败 [${formatted.code}]：${formatted.message}`);
+        if (formatted.path) console.error(`  path: ${formatted.path}`);
+        if (formatted.allowed) console.error(`  allowed: ${Array.isArray(formatted.allowed) ? formatted.allowed.join(', ') : formatted.allowed}`);
+        if (formatted.fix) console.error(`  fix: ${formatted.fix}`);
+        if (formatted.doc) console.error(`  doc: ${formatted.doc}`);
+      }
       process.exitCode = 1;
     }
   };
@@ -530,6 +561,33 @@ jobs:
         timer = setTimeout(runOnce, 120);
       }
     });
+  }
+} else if (command === 'test') {
+  const targetDir = resolve(args[0] || process.cwd());
+  try {
+    const result = await runBlackboxContractTest(targetDir, {
+      strict: Boolean(values.strict),
+      security: Boolean(values.security),
+    });
+    if (values.json) {
+      console.log(JSON.stringify(result, null, 2));
+    } else {
+      console.log(`✔ ${result.id}@${result.version} 黑盒契约测试通过 [${result.pluginKind}]`);
+      for (const item of result.checks) {
+        console.log(`  ✔ ${item.name} (${item.clause}): ${item.detail}`);
+      }
+    }
+    process.exitCode = 0;
+  } catch (e) {
+    const formatted = formatValidationError(e);
+    if (values.json) {
+      console.log(JSON.stringify({ ok: false, error: formatted }, null, 2));
+    } else {
+      console.error(`✖ 黑盒契约测试失败 [${formatted.code}]：${formatted.message}`);
+      if (formatted.path) console.error(`  path: ${formatted.path}`);
+      if (formatted.fix) console.error(`  fix: ${formatted.fix}`);
+    }
+    process.exitCode = 1;
   }
 } else if (command === 'serve' && args.length) {
   const key = process.env.PRISMGATE_CLIENT_KEY;
@@ -546,7 +604,7 @@ jobs:
   process.once('SIGINT', () => server.close());
 } else {
   console.error(
-    '用法:\n  prismgate new <id> [--template http|web|theme|panel|panel-dynamic|middleware] [--name 名称] [--baseUrl URL]\n  prismgate check [目录] [--strict] [--security] [--watch]\n  prismgate serve <目录...> [--port 端口] [--watch]',
+    '用法:\n  prismgate new <id> [--template http|web|theme|panel|panel-dynamic|middleware] [--name 名称] [--baseUrl URL]\n  prismgate check [目录] [--strict] [--security] [--json] [--watch]\n  prismgate test [目录] [--strict] [--security] [--json]\n  prismgate serve <目录...> [--port 端口] [--watch]',
   );
   process.exitCode = 1;
 }

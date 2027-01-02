@@ -5,7 +5,12 @@
  * `models()`、`accounts()`、`benefits`（`readAccountInfo`）与 `execute()`。
  */
 
+import { resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { evaluateCheckResult, inspect } from './check.mjs';
 import { contextCapabilities, submissionEvidence } from './context.mjs';
+import { instantiate } from './instantiate.mjs';
+import { validatePanelSchema, validatePluginKind } from './validation.mjs';
 
 function cloneValue(value) {
   if (value === null || value === undefined || typeof value !== 'object') return value;
@@ -359,4 +364,103 @@ export function assertFailoverContract(response, expected = {}) {
     throw new Error(`retryAfterMs 必须为正数，实际为 ${response.retryAfterMs}`);
   }
   return response;
+}
+
+/**
+ * 官方黑盒 Mock Host 契约测试（脱离 Electron 与 PrismGate 宿主源码运行）。
+ * 覆盖清单与安全校验、真实 instantiate 加载、完整 Mock ctx 注入与生命周期冒烟。
+ * @param {string} dir 插件目录
+ * @param {{ strict?: boolean, security?: boolean }} [options]
+ */
+export async function runBlackboxContractTest(dir, { strict = false, security = false } = {}) {
+  const absDir = resolve(dir);
+  const checks = [];
+  const record = (name, clause, ok, detail) => {
+    checks.push({ name, clause, ok: Boolean(ok), detail });
+  };
+
+  const manifest = inspect(absDir, { marketStrict: strict });
+  const securityReport = evaluateCheckResult(manifest, { strict, security });
+  record('manifest-and-security', 'CONTRACT.md#1', true, `${manifest.id}@${manifest.version} (${securityReport.level})`);
+
+  const pluginKind = validatePluginKind(manifest.pluginKind);
+  const isCode = Boolean(manifest.codePlugin);
+  if (!isCode) {
+    record('declarative-contract', 'CONTRACT.md#1', true, `声明式 ${pluginKind} 清单校验通过`);
+    return { ok: true, id: manifest.id, version: manifest.version, pluginKind, codePlugin: false, checks };
+  }
+
+  const entryPath = resolve(absDir, manifest.entry || 'index.mjs');
+  const mod = await import(`${pathToFileURL(entryPath).href}?t=${Date.now()}`);
+  const plugin = instantiate(mod.default ?? mod);
+  const ctx = createMockPluginContext({
+    id: manifest.id,
+    name: manifest.name,
+    manifest,
+    accounts: [{ id: 'mock-acc-1', profileId: 'mock-prof-1', label: 'Mock Account', enabled: true, status: 'ok' }],
+    webFetch: async () => ({ ok: true, status: 200, json: () => ({ models: [], choices: [{ message: { role: 'assistant', content: 'ok' } }] }) }),
+  });
+
+  if (pluginKind === 'panel') {
+    const queryFn = plugin?.panelQuery ?? mod.panelQuery;
+    if (typeof queryFn !== 'function') {
+      throw new Error('动态面板插件必须导出 panelQuery(ctx, args)');
+    }
+    const schema = await queryFn(ctx, {});
+    validatePanelSchema(schema);
+    record('panel-query-schema', 'CONTRACT.md#3.2', true, `blocks=${schema.blocks.length}`);
+  } else if (pluginKind === 'middleware') {
+    const mwFn = plugin?.middleware ?? mod.middleware;
+    if (typeof mwFn !== 'function') {
+      throw new Error('中间件插件必须导出 middleware(ctx, hook, payload)');
+    }
+    const firstHook = manifest.middleware?.hooks?.[0] || 'pre-route';
+    await mwFn(ctx, firstHook, { action: 'execute', request: { body: {} } });
+    record('middleware-dry-run', 'CONTRACT.md#3.3', true, `hook=${firstHook}`);
+  } else {
+    if (!plugin || typeof plugin.status !== 'function' || typeof plugin.accounts !== 'function' || typeof plugin.models !== 'function') {
+      throw new Error('代码提供方必须导出标准 PrismGatePlugin（包含 status / accounts / models）');
+    }
+    const st = await plugin.status(ctx);
+    if (!st || typeof st !== 'object' || typeof st.running !== 'boolean' || !st.account || typeof st.account.state !== 'string') {
+      throw new Error('status(ctx) 必须返回包含 running(boolean) 与 account.state 的状态对象');
+    }
+    record('provider-status', 'CONTRACT.md#3.1', true, `running=${st.running}, state=${st.account.state}`);
+
+    const accList = await plugin.accounts(ctx, 'accounts', {});
+    if (!Array.isArray(accList)) {
+      throw new Error('accounts(ctx, "accounts", {}) 必须返回数组');
+    }
+    record('provider-accounts', 'CONTRACT.md#3.1', true, `count=${accList.length}`);
+
+    const modelList = await plugin.models(ctx);
+    if (!Array.isArray(modelList)) {
+      throw new Error('models(ctx) 必须返回数组');
+    }
+    record('provider-models', 'CONTRACT.md#3.1', true, `count=${modelList.length}`);
+
+    if (typeof plugin.execute === 'function' && modelList.length > 0) {
+      const sampleModel = modelList[0]?.id || 'mock-model';
+      const execRes = await plugin.execute(ctx, {
+        model: sampleModel,
+        kind: modelList[0]?.category || 'text',
+        accountId: 'mock-acc-1',
+        profileId: 'mock-prof-1',
+        body: { messages: [{ role: 'user', content: 'ping' }] },
+      });
+      if (!execRes || typeof execRes !== 'object') {
+        throw new Error('execute(ctx, req) 必须返回结果对象');
+      }
+      record('provider-execute-smoke', 'CONTRACT.md#4', true, `status=${execRes.status ?? 'n/a'}`);
+    }
+  }
+
+  return {
+    ok: checks.every((c) => c.ok),
+    id: manifest.id,
+    version: manifest.version,
+    pluginKind,
+    codePlugin: true,
+    checks,
+  };
 }

@@ -1,6 +1,10 @@
 # PrismGate 插件开发与发布
 
-适用于 **PrismGate 3.0.0-beta.2**。准备 Node.js 24、npm 和 PrismGate 源码。SDK 尚未发布到 npm，直接用仓库内的工具。以下 PowerShell 命令都在 **PrismGate 仓库根目录**运行。
+适用于 **PrismGate 3.0.0-beta.2**（`protocolVersion: 1`）。**外部插件开发完全黑盒，不需要查阅或修改 PrismGate 宿主源码。**
+
+- **完整公开行为契约**（生命周期、RPC 全表、`execute` 信封、错误码与 `PROTOCOL_GAP.md` 缺口上报协议）：见 [CONTRACT.md](../packages/plugin-sdk/CONTRACT.md)。
+- **仓外独立开发（推荐）**：在宿主侧运行 `npm run plugin:pack-sdk` 打出 `@prismgate/plugin-sdk` `.tgz` 包，在独立插件仓安装后直接使用 `npx prismgate new | check | test | serve`，无需克隆宿主源码。
+- **本仓快捷命令**：以下 PowerShell 示例也可在 PrismGate 仓库根目录通过 `npm run plugin:*` 直接运行。
 
 ## 先跑一个动态面板
 
@@ -9,7 +13,8 @@
 ```powershell
 $lab = Join-Path ([IO.Path]::GetTempPath()) ("mist-desk-" + [guid]::NewGuid())
 npm run plugin:new -- mist-desk --template panel-dynamic --name "雾灯台" --dir "$lab"
-npm run plugin:check -- "$lab" --strict --security
+npm run plugin:check -- "$lab" --strict --security --json
+npm run plugin:test -- "$lab" --strict --security
 npm test --prefix "$lab"
 npm run plugin:dev -- "$lab"
 ```
@@ -68,7 +73,7 @@ npm run plugin:dev -- "$lab"
 | `filesystem` | `none`、`plugin-data` 或 `host`。只需保存少量状态时优先用 `ctx.store` |
 | `cli` | 最多 8 个命令名，每项最长 48 字符。环境依赖的探测声明不会代替权限声明 |
 
-只申请实际需要的权限。外部代码提供方声明了权限、未要求 `host` 文件系统且没有 CLI 命令时，宿主以 Node 权限模式限制文件访问，`plugin-data` 允许写入专属目录。动态面板和中间件始终走受限启动路径。不要把域名和命令声明当成对任意网络请求或进程行为的强制过滤。具体启动参数见 [PluginHost](../packages/gateway/src/plugin-host.ts)。
+只申请实际需要的权限。外部代码提供方声明了权限、未要求 `host` 文件系统且没有 CLI 命令时，宿主以 Node 权限模式限制文件访问，`plugin-data` 允许写入专属目录。动态面板和中间件始终走受限启动路径。不要把域名和命令声明当成对任意网络请求或进程行为的强制过滤。权限与进程生命周期契约见 [CONTRACT.md](../packages/plugin-sdk/CONTRACT.md#1-清单prism-pluginjson与分发包packagejson)。
 
 ## 实现四种形态
 
@@ -155,7 +160,7 @@ export function onEvent(ctx, event) {
 
 - `views` 和 `commands` 各最多 128 项。每项必填 `id` 和 `title`，各最长 128 字符。ID 在各自列表内唯一，用英文字母开头，后接字母、数字、`_`、`.` 或 `-`。视图可加 `icon`、`placement` 和有限数值 `order`。宿主会为面板补上同 ID 的视图声明。仅列出视图不会生成面板内容。
 - 命令可带 `category`、`shortcut`、`description`。`keywords` 最多 10 项，每项去掉首尾空白后 1–32 个字符，允许内部空格。`shortcut` 用于提示，不要依赖它自动注册全局热键。
-- `pageKey` 跳转到已启用的[宿主页面](../desktop/src/workbench/kernel.ts)，如 `tasks`、`plugins`、`settings`。`panelId` 只能是本面板插件的 ID。`actionId` 只能由动态面板使用，与 `pageKey` 互斥。两个面板引用均以英文字母开头，最长 64 字符。命令调用 `panelAction` 时传空对象作为 `payload`，同时指定 `panelId` 会再打开面板。没有目标时打开插件详情。
+- `pageKey` 跳转到已启用的宿主内置页面（如 `overview`、`plugins`、`routes`、`tasks`、`usage`、`api`、`settings`、`playground`、`mcp`；完整列表见 [CONTRACT.md](../packages/plugin-sdk/CONTRACT.md)）。`panelId` 只能是本面板插件的 ID。`actionId` 只能由动态面板使用，与 `pageKey` 互斥。两个面板引用均以英文字母开头，最长 64 字符。命令调用 `panelAction` 时传空对象作为 `payload`，同时指定 `panelId` 会再打开面板。没有目标时打开插件详情。
 - 顶层 `provides`、`requires`、`optionalDependencies` 各是最多 128 项的去重名称数组，单项 1–128 字符，不能含空白或 NUL。启用插件的 ID 和 `provides` 都可满足 `requires`。缺少必需项时，`ctx.contributions.list().missingDependencies` 给出提示。可选依赖缺失时自行降级。宿主不代装依赖，也不注入其他插件实例。
 - `contributes.events` 可订阅 `account.changed`、`quota.changed`、`task.started`、`task.finished`、`task.failed`、`theme.changed`、`plugin.lifecycle`。启用的代码插件在独立事件进程中处理 `onEvent(ctx, event)`，事件含 `type`、毫秒 `timestamp` 和脱敏后的 `payload`。默认超时 5 秒。若有默认导出，须在实例化后的对象上提供 `onEvent`。不要靠模块全局变量与主进程共享状态。
 
@@ -186,7 +191,7 @@ return { status: 202, state: 'processing', remote: jobId, keepAliveMs: 720_000 }
 
 插件应在提交前登记最小必要信息，将查询结果绑定原账号和本地任务，避免记录输入素材、凭据或原始日志。进程重启后先查已完成的结果或使用可恢复的上游编号。确实无法重连时需给出明确的状态和处置提示，不要重新提交或声称云端已停止。
 
-以视频为例，客户端向 `POST /v1/videos` 提交，随后用本地任务 ID 请求 `GET /v1/videos/{id}`。实现 `execute(ctx, req)` 时**先区分查询和首次提交**。图片、音频任务和转写也使用异步执行分支，详见 [路由](../packages/gateway/src/routes.ts) 和 [执行器](../packages/gateway/src/executor.ts)。
+以视频为例，客户端向 `POST /v1/videos` 提交，随后用本地任务 ID 请求 `GET /v1/videos/{id}`。实现 `execute(ctx, req)` 时**先区分查询和首次提交**。图片、音频任务和转写也使用异步执行分支，完整请求/响应信封与错误码契约见 [CONTRACT.md](../packages/plugin-sdk/CONTRACT.md#4-executectx-req-同步与异步信封)。
 
 1. `req.task` 有值时只用 `req.remote` 查询原上游任务。宿主保留原账号、服务地址和模型，轮询不再传生成正文。不要切号、重建任务或把本地编号当作上游编号。
 2. 首次请求确认受理后返回 `{ status: 202, remote: 'mist-job-7', body: { status: 'processing' } }`。`remote` 用可恢复的非空字符串，不能是 `.` 或 `..`。处理中必须有有效远端编号。宿主保存检查点并向客户端返回本地编号。

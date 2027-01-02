@@ -1,0 +1,11 @@
+---
+description: PrismGate 独立仓库 AI Agent 协作规范入口（零耦合、协议冻结、低干预自治与上下文发现）
+globs:
+alwaysApply: true
+---
+
+请先完整阅读并严格遵循仓库根目录的 `AGENTS.md`（唯一事实源）：
+
+1. 新会话按 `git status -sb` → `npm run agent:resume` → `docs/NOW.md` → `AGENTS.md` 启动，按需用 `npm run context -- <领域>` 发现上下文。
+2. 遵循任务信封与 5 条唯一暂停闭集，默认自主跑到可验收态并输出 6 段式异步交付包。
+3. 严守宿主与产品插件零耦合、协议冻结与「3 次法则」及 `tests/unit/protocol-contract-lock.test.mjs` 契约锁。

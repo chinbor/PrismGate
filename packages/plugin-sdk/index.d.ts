@@ -536,7 +536,12 @@ export interface PluginExecuteRequest {
   profileId?: string;
   webRevision?: string;
   kind?: string;
+  /** 本地运行标识（可选）。 */
+  runId?: string;
+  /** 轮询已有异步任务时非空；存在时插件须仅使用 remote 查询原任务，禁止重提。 */
   task?: unknown;
+  /** 上游可恢复任务号；轮询时由宿主原样传回。 */
+  remote?: string;
   body?: Record<string, unknown>;
   [field: string]: unknown;
 }
@@ -630,8 +635,14 @@ export interface PrismGatePlugin {
     args?: { profileId?: string; accountId?: string; manual?: boolean; refreshInfo?: boolean; label?: string },
   ) => Promise<ExternalKeepaliveResult | SyncWebAccountResult>;
   execute?: (ctx: PluginContext, body: PluginExecuteRequest) => Promise<PluginExecuteResult>;
+  executeStream?: (ctx: PluginContext, body: PluginExecuteRequest) => AsyncIterable<unknown> | Promise<PluginExecuteResult>;
   cancel?: (ctx: PluginContext, args?: { id?: string; [key: string]: unknown }) => Promise<boolean | void>;
   testModel?: (ctx: PluginContext, args: { model: string; prompt: string; kind?: string }) => Promise<any>;
+  /** 设备授权登录起步（accountDriver: 'device-oauth'）。 */
+  deviceAuthStart?: (ctx: PluginContext, args?: Record<string, unknown>) => Promise<Record<string, unknown>>;
+  /** 设备授权登录轮询（accountDriver: 'device-oauth'）。 */
+  deviceAuthPoll?: (ctx: PluginContext, args?: Record<string, unknown>) => Promise<Record<string, unknown>>;
+  /** 账号管理入口；标准 op 闭集含 accounts（列表） / addAccount / updateAccount / toggleAccount / removeAccount / sync / revealIdentity（设备授权可含 login / poll / submitCode）。 */
   accounts: (ctx: PluginContext, op: string, args?: Record<string, unknown>) => Promise<any>;
 }
 

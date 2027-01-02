@@ -22,6 +22,8 @@
     }
   },
   "files": [
+    "CONTRACT.md",
+    "README.md",
     "index.mjs",
     "instantiate.mjs",
     "google-web.mjs",
