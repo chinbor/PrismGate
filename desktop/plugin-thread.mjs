@@ -7,6 +7,56 @@ import path from 'node:path';
 const { entryPath, manifest, dir, home } = workerData;
 import { contextCapabilities, instantiate } from '../packages/plugin-sdk/instantiate.mjs';
 
+const nativeFetch = globalThis.fetch;
+
+function hostMatches(hostname, patterns) {
+  const host = String(hostname || '').toLowerCase().replace(/^\[|\]$/g, '');
+  if (!host || !Array.isArray(patterns)) return false;
+  return patterns.some((raw) => {
+    const p = String(raw || '').trim().toLowerCase();
+    if (!p) return false;
+    if (p.startsWith('*.')) {
+      const suffix = p.slice(1);
+      return host.endsWith(suffix) && host.length > suffix.length;
+    }
+    return host === p.replace(/^\[|\]$/g, '');
+  });
+}
+
+// 受限代码插件进程启用 globalThis.fetch 域名白名单守卫（宿主桥内部仍使用 nativeFetch）。
+const perms = manifest?.permissions;
+if (
+  perms &&
+  typeof perms === 'object' &&
+  perms.filesystem !== 'host' &&
+  !perms.cli?.length &&
+  Array.isArray(perms.network)
+) {
+  const allowedHosts = [...perms.network];
+  const guardedFetch = (input, init) => {
+    const rawUrl = typeof input === 'string' ? input : input instanceof URL ? input.href : input?.url;
+    let target;
+    try {
+      target = new URL(String(rawUrl || ''));
+    } catch {
+      throw Error('插件网络请求地址无效');
+    }
+    const isLoopback = ['127.0.0.1', 'localhost', '::1', '[::1]'].includes(target.hostname.toLowerCase());
+    if (target.protocol !== 'https:' && !(target.protocol === 'http:' && isLoopback)) {
+      throw Error('插件仅允许发起 HTTPS 或白名单内的本机 HTTP 请求');
+    }
+    if (!hostMatches(target.hostname, allowedHosts)) {
+      throw Error('插件网络权限拒绝访问: ' + target.hostname);
+    }
+    return nativeFetch(input, init);
+  };
+  Object.defineProperty(globalThis, 'fetch', {
+    value: guardedFetch,
+    writable: false,
+    configurable: false,
+  });
+}
+
 const extension = manifest.pluginKind === 'middleware' || manifest.pluginKind === 'panel';
 const mod = await import(pathToFileURL(entryPath).href);
 const entry = mod.default ?? mod;
@@ -44,7 +94,7 @@ async function callWebBridge(endpoint, payload) {
     bridgeUrl = bridgeUrl || `http://127.0.0.1:${info.port}`;
     bridgeToken = bridgeToken || info.token;
   }
-  const r = await fetch(`${bridgeUrl}${endpoint}`, {
+  const r = await nativeFetch(`${bridgeUrl}${endpoint}`, {
     method: 'POST',
     headers: { Authorization: 'Bearer ' + bridgeToken, 'Content-Type': 'application/json' },
     body: JSON.stringify({ product: manifest.id, ...payload }),

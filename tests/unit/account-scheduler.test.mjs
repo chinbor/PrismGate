@@ -97,7 +97,7 @@ test('SDK 身份、权益与模型发现按版本去重，限制并发并保留�
     running--;
   }
   const sdk = webProvider({
-    id: 'example', webUrl: 'https://example.invalid/', googleIdentity: true,
+    id: 'example', webUrl: 'https://example.invalid/', pageIdentity: () => null,
     async execute() { assert.fail('禁止派发'); },
     async externalIdentity() { await count('identity'); return null; },
     async readAccountInfo() { await count('benefits'); return { credits: 10 }; },

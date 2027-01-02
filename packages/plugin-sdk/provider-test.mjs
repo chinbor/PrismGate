@@ -221,8 +221,10 @@ test('已脱敏邮箱仅可展示，分项配额保留两位小数和硬限制�
 
 test('通用 GPU 名称与配额标点保留，控制字符、HTML 和过长字段被过滤', async () => {
   const { createMockPluginContext } = await import('./testing.mjs');
-  const { webProvider, buildSapisidAuth } = await import('./web-provider.mjs');
-  assert.equal(buildSapisidAuth, (await import('./google-web.mjs')).buildSapisidAuth);
+  const webMod = await import('./web-provider.mjs');
+  const { webProvider } = webMod;
+  assert.equal('buildSapisidAuth' in webMod, false);
+  assert.equal('currentGoogleIdentity' in webMod, false);
   const ctx = createMockPluginContext({ id: 'demo', accounts: [{ id: 'a' }] });
   const valid = ['RTX 4090D', 'H100', 'MI300X', 'GPU / 80 GB'];
   const labels = ['推理 · 图像/天 (Pro)', '配额（每小时）'];

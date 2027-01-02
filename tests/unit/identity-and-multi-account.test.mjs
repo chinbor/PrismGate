@@ -17,7 +17,7 @@ test('webProvider 持久化已脱敏 cachedIdentity，重启冷启动 webEval �
   const sdk = webProvider({
     id: 'demo-google',
     webUrl: 'https://demo.example.invalid/',
-    googleIdentity: true,
+    pageIdentity: () => null,
     requiredCookies: ['sid'],
     models: () => [],
   });
@@ -76,7 +76,7 @@ test('webProvider 多账号列表返回各自独立的脱敏身份与权益，�
   const sdk = webProvider({
     id: 'demo-multi',
     webUrl: 'https://multi.example.invalid/',
-    googleIdentity: true,
+    pageIdentity: () => null,
     readAccountInfo: async (_ctx, { profileId }) =>
       profileId === 'p1' ? { tier: 'Pro', computeUnits: 144.0685 } : { tier: 'Free', computeUnits: 12.5 },
     models: () => [],
